@@ -614,6 +614,7 @@ def test_target_exactly_on_an_eigenvalue_of_a_large_pencil_converges():
     exact = 2 * np.cos(np.arange(1, n + 1) * np.pi / (n + 1))
     r = sx.generalized_eigenpairs(F, G, 0.0, 3)
     assert bool(r.converged) and np.isfinite(np.asarray(r.residuals)).all()
+    assert not bool(r.fallback)  # block Thomas is fine near an eigenvalue: no false breakdown
     np.testing.assert_allclose(np.asarray(r.values), np.sort(_nearest(exact, 0.0, 3)), atol=1e-12)
 
 

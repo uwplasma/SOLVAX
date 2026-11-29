@@ -16,7 +16,6 @@ from jax.scipy.linalg import lu_factor, lu_solve
 from solvax.direct import (
     block_thomas_factor,
     block_tridiag_matvec,
-    block_tridiag_relative_residual,
 )
 
 __all__ = [
@@ -254,13 +253,13 @@ class EigenpairResult(NamedTuple):
             only sees the subspace: an
             eigenvalue the iteration never captured is not counted. Zero means the selection
             may split a degenerate or tied set; ``inf`` if every Ritz value was selected.
-        fallback: True if the probe residual is above ``eps**0.75`` (or not finite), at any
-            size; the dense pivoted path then ran if ``n_blocks * m <= dense_limit``. This also
-            happens with a target near an eigenvalue, where block Thomas is fine.
+        fallback: True if ``probe_residual`` is above ``eps**0.75`` (or not finite), at any
+            size; the dense pivoted path then ran if ``n_blocks * m <= dense_limit``.
         excluded_residual: relative residual of the Ritz pair that sets ``gap`` (the nearest
             excluded one); zero if every Ritz value was selected. It may exceed ``tol`` when
             ``converged``, if that pair resolved the gap.
-        probe_residual: relative residual of the block-Thomas probe solve at the shift; above
+        probe_residual: backward error ``||b - A x|| / (||A|| ||x|| + ||b||)`` of the
+            block-Thomas probe solve at the shift; above
             ``eps**0.75`` (or not finite) it sets ``fallback``.
         hermitian_defect: the larger over ``F`` and ``G`` of ``||A - A_h|| / ||A_h||``, with
             ``A_h`` the Hermitian band the solver uses (``diag`` made Hermitian, ``lower[k]`` set
@@ -363,16 +362,20 @@ def _shifted_solver(band, dense_limit):
     """``(solve, fallback, probe residual)`` for a Hermitian band: block Thomas, else dense LU.
 
     Block Thomas does not pivot across blocks, so it breaks down on an invertible matrix with a
-    singular Schur complement such as ``[[0, 1], [1, 0]]``. A probe solve whose relative
-    residual is above ``eps**0.75``, or is not finite, selects the dense path, which is
-    compiled in only if ``n_blocks * m <= dense_limit``.
+    singular Schur complement such as ``[[0, 1], [1, 0]]``. A probe solve whose backward error
+    ``||b - A x|| / (||A|| ||x|| + ||b||)`` is above ``eps**0.75``, or is not finite, selects the
+    dense path, which is compiled in only if ``n_blocks * m <= dense_limit``. The backward error,
+    unlike ``||b - A x|| / ||b||``, stays near ``eps`` for a shift near an eigenvalue.
     """
     n, m = band[1].shape[:2]
     size = n * m
     factors = block_thomas_factor(*band)
     thomas = lambda b: _thomas(factors, b)  # noqa: E731
     probe = jnp.sin(1.0 + jnp.arange(size)).reshape(n, m).astype(band[1].dtype)
-    residual = block_tridiag_relative_residual(*band, thomas(probe), probe)
+    x = thomas(probe)
+    residual = jnp.linalg.norm(probe - block_tridiag_matvec(*band, x)) / (
+        _norm(band) * jnp.linalg.norm(x) + jnp.linalg.norm(probe)
+    )
     ok = residual <= jnp.finfo(band[1].dtype).eps ** 0.75
     if size > dense_limit:
         return thomas, ~ok, residual
@@ -567,11 +570,10 @@ def generalized_eigenpairs(
     Ritz ghosts between eigenvalues on either side of ``target`` cannot be selected. ``sigma`` is
     ``target`` moved by ``sqrt(eps) (||F|| + |target| ||G||) / ||G||``, so that a target equal to an
     eigenvalue does not give a singular factor. A probe solve checks every factorization (see
-    ``_shifted_solver``); its relative residual is ``probe_residual``, and ``fallback`` is True
-    when it is above ``eps**0.75``, which near an eigenvalue happens although block Thomas is
-    fine. A dense pivoted LU then takes over, for the solve and for the derivative solves, only
-    if ``n_blocks * m <= dense_limit``, which is 0 by default:
-    without it a breakdown gives large or non-finite residuals and ``converged=False``. Under
+    ``_shifted_solver``); its backward error is ``probe_residual``, and ``fallback`` is True
+    when it is above ``eps**0.75``. A dense pivoted LU then takes over, for the solve and for the
+    derivative solves, only if ``n_blocks * m <= dense_limit``, which is 0 by default: without it
+    a breakdown gives large or non-finite residuals and ``converged=False``. Under
     ``vmap`` a ``cond`` runs both branches, so a nonzero ``dense_limit`` pays for the dense
     factorization on every call there. ``count`` and ``dense_limit`` are static; everything
     else may be traced, so changing ``max_iter`` does not compile again.
