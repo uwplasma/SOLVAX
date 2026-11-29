@@ -31,7 +31,7 @@ Shift-invert subspace iteration. With $S=F-\sigma G$ factored once by
 {func}`~solvax.direct.block_thomas_factor`, a block of
 $p=\min(2\,\text{count}+8,\ N m)$ vectors $Y$ spans, per sweep, the block Krylov space
 $[Y,\ TY,\ \dots,\ T^5Y]$ of $T=S^{-1}G$ (orthogonalized twice; fewer blocks if it would exceed $N m$).
-Rayleigh--Ritz for $T$ on that space, through a Cholesky reduction, gives real values $\mu$; the
+Rayleigh--Ritz for $T$ on that space, through an `eigh` of the Gram matrix $V^H G V$, gives real values $\mu$; the
 $p$ largest $|\mu|$ are kept, with $\lambda=\sigma+1/\mu$. Ranking by $|\mu|$ keeps a Ritz ghost,
 a mixture of eigenvectors on both sides of `target` with $\mu\approx0$, out of the selection;
 Rayleigh--Ritz on $F$ itself cannot. The `count` Rayleigh quotients
@@ -43,8 +43,18 @@ $$
 $$
 
 with $\lVert\cdot\rVert$ the infinity norm (largest absolute row sum) of a band.
-The shift is $\sigma=\texttt{target}$ moved by $16\,\epsilon\,\lVert F\rVert/\lVert G\rVert$ so that a
-target equal to an eigenvalue does not produce a singular factor.
+The shift is $\sigma=\texttt{target}$ moved by
+$\sqrt{\epsilon}\,(\lVert F\rVert+\lvert\texttt{target}\rvert\lVert G\rVert)/\lVert G\rVert$.
+A shift a distance $\delta$ from an eigenvalue leaves a solve error of about
+$\epsilon/\delta$ in the other directions, so with the former $16\,\epsilon$ a target
+equal to an eigenvalue stalled near $10^{-4}$: the error sits in the shift-invert
+images, and the dense pivoted LU stalls the same way. On `tridiag(1, 0, 1)` with
+401 unknowns and target 0, the Gram matrix of the first sweep lost 3 of 84
+directions at the $16\,\epsilon$ offset (where its Cholesky factor was NaN) and
+none at $\sqrt{\epsilon}$. As a safeguard the Ritz step cuts directions whose Gram
+eigenvalue is below $\sqrt{\epsilon}$ of the largest; a cut direction returns as a
+zero vector ranked last, and if one were ever selected its residual is NaN and
+`converged` is False.
 
 ### Bad pivots
 
@@ -53,8 +63,14 @@ therefore fails on an invertible matrix whose Schur complement is singular, for
 example $\begin{pmatrix}0&1\\1&0\end{pmatrix}$ with one scalar block per row, or
 on an indefinite pencil whose shift lands on a diagonal block. A probe solve
 with a fixed vector is checked against the band operator after every
-factorization; its relative residual is `result.probe_residual`. If it is not
-below $\sqrt{\epsilon}$ or is not finite, `result.fallback` is True, at any size.
+factorization; its backward error
+$\lVert b-Ax\rVert_2/(\lVert A\rVert\,\lVert x\rVert_2+\lVert b\rVert_2)$ is
+`result.probe_residual`. If it is above $\epsilon^{3/4}$ or is not finite,
+`result.fallback` is True, at any size. A shift near an eigenvalue leaves the
+backward error near $\epsilon$ (about $10^{-14}$ for `tridiag(1, 0, 1)`, 401
+unknowns, target 0), although $\lVert b-Ax\rVert/\lVert b\rVert$ is about
+$3\times10^{-10}$ there; a shift $\sqrt{\epsilon}$ away from a singular Schur
+pivot gives about $6\times10^{-11}$ and is flagged.
 A dense pivoted LU of the assembled band then takes over only if
 `n_blocks * m <= dense_limit`, and the default is 0: there is no dense path
 unless it is asked for, and a breakdown shows as large or non-finite residuals
@@ -76,7 +92,7 @@ The dense path ran exactly when `fallback` is True and
 | `gap` | $\lvert\lambda-\text{target}\rvert$ of the nearest excluded Ritz value minus that of the farthest selected one |
 | `fallback` | the probe solve failed; the dense pivoted path ran if `n_blocks * m <= dense_limit` |
 | `excluded_residual` | the relative residual of the nearest excluded Ritz pair, the one that sets `gap`; zero if every Ritz value was selected |
-| `probe_residual` | relative residual of the block-Thomas probe solve at the shift |
+| `probe_residual` | backward error of the block-Thomas probe solve at the shift |
 
 `gap` is zero when the selection splits a degenerate or tied set. It sees only
 the subspace: an eigenvalue the iteration never captured is not counted.
