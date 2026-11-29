@@ -17,9 +17,22 @@ result.values, result.vectors   # (4,), (n_blocks, m, 4)
 ## Input convention
 
 `F` and `G` are SOLVAX band triples. They are real symmetric or complex
-Hermitian, and the code makes them so: it reads only `diag` and `upper[:-1]`,
-rebuilds `lower[k]` as `upper[k-1]` conjugate-transposed, and replaces `diag` by
-its Hermitian part. Transpose and conjugate transpose differ for complex input;
+Hermitian, and the solver uses the Hermitian band $A_h$: `lower[k]` is
+`upper[k-1]` conjugate-transposed and `diag` is replaced by its Hermitian part.
+It does not do so silently: `hermitian_defect` is $\lVert A-A_h\rVert/\lVert A_h\rVert$
+(the larger over `F` and `G`), counting `diag` and `lower[1:]`, and
+`converged` is False when it is above `tol`. Pass `lower=None` to say it is not
+provided; then only `diag` is checked. A real non-symmetric operator such as
+`lower=-0.2`, `diag=2`, `upper=-1` (40 points, spectrum in $[1.106, 2.894]$) gives
+defect 0.2 and `converged=False`; its Hermitian part has eigenvalues 0.36, 0.46, 0.56.
+To first order a defect $d$ moves an eigenvalue by at most
+$d\,(\lVert F\rVert+\lvert\lambda\rvert\lVert G\rVert)$, the scale of the residual,
+which is why the bound is `tol`; on the random 30 by 30 real and complex test
+pencils the measured move is at most $0.03\,d$ of that scale for $d$ from
+$10^{-12}$ to $10^{-3}$. Eigenvectors move by about $d$ divided by the relative gap
+(about $7\,d$ on the complex test pencil), which `tol` does not bound.
+`tol=None`, the default, is $\max(10^{-10}, 100\,\epsilon)$ of the pencil's dtype.
+Transpose and conjugate transpose differ for complex input;
 the Hermitian structure uses the conjugate transpose, and
 {func}`~solvax.direct.block_thomas_solve` offers `transpose=True` ($A^T$) and
 `adjoint=True` ($A^H$) separately. For a Hermitian band $A^H=A$, so the solver
@@ -31,11 +44,11 @@ Shift-invert subspace iteration. With $S=F-\sigma G$ factored once by
 {func}`~solvax.direct.block_thomas_factor`, a block of
 $p=\min(2\,\text{count}+8,\ N m)$ vectors $Y$ spans, per sweep, the block Krylov space
 $[Y,\ TY,\ \dots,\ T^5Y]$ of $T=S^{-1}G$ (orthogonalized twice; fewer blocks if it would exceed $N m$).
-Rayleigh--Ritz for $T$ on that space, through a Cholesky reduction, gives real values $\mu$; the
+Rayleigh--Ritz for $T$ on that space, through an `eigh` of the Gram matrix $V^H G V$, gives real values $\mu$; the
 $p$ largest $|\mu|$ are kept, with $\lambda=\sigma+1/\mu$. Ranking by $|\mu|$ keeps a Ritz ghost,
 a mixture of eigenvectors on both sides of `target` with $\mu\approx0$, out of the selection;
 Rayleigh--Ritz on $F$ itself cannot. The `count` Rayleigh quotients
-nearest `target`, and the nearest excluded one, must reach the relative residual
+nearest `target` must reach the relative residual
 
 $$
 \frac{\lVert F y-\lambda G y\rVert}{(\lVert F\rVert+|\lambda|\lVert G\rVert)\,\lVert y\rVert}
@@ -43,8 +56,40 @@ $$
 $$
 
 with $\lVert\cdot\rVert$ the infinity norm (largest absolute row sum) of a band.
-The shift is $\sigma=\texttt{target}$ moved by $16\,\epsilon\,\lVert F\rVert/\lVert G\rVert$ so that a
-target equal to an eigenvalue does not produce a singular factor.
+The nearest excluded one, which sets `gap`, must reach `tol` too or resolve the gap.
+For a Ritz pair $(\theta, x)$ with $x^H G x=1$ and $r=Fx-\theta Gx$ some eigenvalue
+$\lambda$ of the pencil has $\lvert\lambda-\theta\rvert\le e=\lVert r\rVert_{G^{-1}}
+=(r^H G^{-1} r)^{1/2}$ (Bai, Demmel, Dongarra, Ruhe and van der Vorst, *Templates for the
+solution of algebraic eigenvalue problems*, SIAM 2000, chapter 5, generalized Hermitian
+problem, error bounds for computed eigenvalues, eq. (5.31), which also gives the weaker
+$\lVert G^{-1}\rVert_2\lVert r\rVert_2$).
+$e$ is computed with one solve by the block-Thomas factor of $G$ per sweep. The gap is
+resolved when $e$ of the excluded pair plus the largest $e$ of the selected ones is at most
+`gap / 2`: the intervals around the selected and the excluded Ritz values are then
+disjoint, and the true gap is at least half the reported one. On a diagonal pencil with a
+cluster 0.1 behind the target this stops after one sweep instead of 12, with the excluded
+residual at $2.9\times10^{-4}$. In a near tie (gap below the excluded pair's error) the
+iteration goes on until the excluded pair reaches `tol`, as before.
+
+`start`, of shape `(n_blocks, m, k)` with `k <= p`, replaces the first `k` columns of
+the random starting block, for example by the vectors of a nearby pencil in a scan or an
+optimization loop; `start=None` is the cold start, bit for bit. A complex `start` on a
+real pencil is refused rather than cut to its real part. On a 400-point
+Laplacian with target -0.2 and three pairs, the vectors at `t = 0` start the pencil
+`t = 0.01` in 4 sweeps instead of 7. `max_iter` is traced: changing it does not compile
+again (it took 1.1 to 2.6 s per value on CPU); a non-integer value is rounded up.
+The shift is $\sigma=\texttt{target}$ moved by
+$\sqrt{\epsilon}\,(\lVert F\rVert+\lvert\texttt{target}\rvert\lVert G\rVert)/\lVert G\rVert$.
+A shift a distance $\delta$ from an eigenvalue leaves a solve error of about
+$\epsilon/\delta$ in the other directions, so with the former $16\,\epsilon$ a target
+equal to an eigenvalue stalled near $10^{-4}$: the error sits in the shift-invert
+images, and the dense pivoted LU stalls the same way. On `tridiag(1, 0, 1)` with
+401 unknowns and target 0, the Gram matrix of the first sweep lost 3 of 84
+directions at the $16\,\epsilon$ offset (where its Cholesky factor was NaN) and
+none at $\sqrt{\epsilon}$. As a safeguard the Ritz step cuts directions whose Gram
+eigenvalue is below $\sqrt{\epsilon}$ of the largest; a cut direction returns as a
+zero vector ranked last, and if one were ever selected its residual is NaN and
+`converged` is False.
 
 ### Bad pivots
 
@@ -53,8 +98,14 @@ therefore fails on an invertible matrix whose Schur complement is singular, for
 example $\begin{pmatrix}0&1\\1&0\end{pmatrix}$ with one scalar block per row, or
 on an indefinite pencil whose shift lands on a diagonal block. A probe solve
 with a fixed vector is checked against the band operator after every
-factorization; its relative residual is `result.probe_residual`. If it is not
-below $\sqrt{\epsilon}$ or is not finite, `result.fallback` is True, at any size.
+factorization; its backward error
+$\lVert b-Ax\rVert_2/(\lVert A\rVert\,\lVert x\rVert_2+\lVert b\rVert_2)$ is
+`result.probe_residual`. If it is above $\epsilon^{3/4}$ or is not finite,
+`result.fallback` is True, at any size. A shift near an eigenvalue leaves the
+backward error near $\epsilon$ (about $10^{-14}$ for `tridiag(1, 0, 1)`, 401
+unknowns, target 0), although $\lVert b-Ax\rVert/\lVert b\rVert$ is about
+$3\times10^{-10}$ there; a shift $\sqrt{\epsilon}$ away from a singular Schur
+pivot gives about $6\times10^{-11}$ and is flagged.
 A dense pivoted LU of the assembled band then takes over only if
 `n_blocks * m <= dense_limit`, and the default is 0: there is no dense path
 unless it is asked for, and a breakdown shows as large or non-finite residuals
@@ -72,11 +123,12 @@ The dense path ran exactly when `fallback` is True and
 | `residuals` | the relative residual above, per pair |
 | `orthogonality` | $\max\lvert Y^H G Y-I\rvert$ |
 | `iterations` | sweeps after the first, each applying $T$ six times |
-| `converged` | `max(residuals) <= tol` and `excluded_residual <= tol`, False if non-finite |
+| `converged` | `max(residuals)` and `hermitian_defect` at most `tol`, and `excluded_residual` at most `tol` or the gap resolved (see the algorithm), False if non-finite |
 | `gap` | $\lvert\lambda-\text{target}\rvert$ of the nearest excluded Ritz value minus that of the farthest selected one |
 | `fallback` | the probe solve failed; the dense pivoted path ran if `n_blocks * m <= dense_limit` |
-| `excluded_residual` | the relative residual of the nearest excluded Ritz pair, the one that sets `gap`; zero if every Ritz value was selected |
-| `probe_residual` | relative residual of the block-Thomas probe solve at the shift |
+| `excluded_residual` | the relative residual of the nearest excluded Ritz pair, the one that sets `gap`; zero if every Ritz value was selected; may exceed `tol` when `converged` if that pair resolved the gap |
+| `probe_residual` | backward error of the block-Thomas probe solve at the shift |
+| `hermitian_defect` | relative size of the non-Hermitian part of `diag` that was dropped (see the input convention) |
 
 `gap` is zero when the selection splits a degenerate or tied set. It sees only
 the subspace: an eigenvalue the iteration never captured is not counted.

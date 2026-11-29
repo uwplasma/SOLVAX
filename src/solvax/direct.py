@@ -203,8 +203,9 @@ def block_thomas_factor(
             precision, so bfloat16/float16 fail at tracing or execution. For
             complex bands a real ``factor_dtype`` selects the complex dtype of
             that width (``float32`` gives ``complex64``).
-        shift: if given, factor ``A - shift I`` (subtracted from ``diag``, in
-            its dtype), the operator of a shift-invert eigensolve. The solves
+        shift: if given, factor ``A - shift I`` (subtracted from ``diag`` in
+            its precision; a complex shift on real bands factors in the complex
+            dtype of that width), the operator of a shift-invert eigensolve. The solves
             then apply ``(A - shift I)^{-1}`` and, with ``transpose=True``,
             its transpose.
         normalized: return :class:`NormalizedBlockTridiagFactors`, which keep
@@ -218,8 +219,11 @@ def block_thomas_factor(
         Factors for :func:`block_thomas_solve`.
     """
     if shift is not None:
+        if jnp.iscomplexobj(shift):  # a complex shift adds the complex part, not precision
+            diag = diag.astype(jnp.result_type(diag, jnp.complex64))
         diag = diag - jnp.asarray(shift, diag.dtype) * jnp.eye(diag.shape[-1], dtype=diag.dtype)
     work = jnp.result_type(diag)
+    lower, upper = lower.astype(work), upper.astype(work)
     fdt = work if factor_dtype is None else _same_kind(factor_dtype, work)
     first_row = jnp.arange(diag.shape[0]) == 0
     last_row = jnp.arange(diag.shape[0]) == diag.shape[0] - 1
@@ -1237,9 +1241,11 @@ def block_thomas(
 ) -> jax.Array:
     """Solve a block-tridiagonal system by Schur-complement elimination.
 
-    Convenience wrapper: :func:`block_thomas_factor` then
-    :func:`block_thomas_solve`. For repeated solves with the same matrix,
-    call the two stages directly and reuse the factors.
+    Convenience wrapper: :func:`block_thomas_factor` (``normalized=True``)
+    then :func:`block_thomas_solve`. For repeated solves with the same matrix,
+    call the two stages directly and reuse the factors. The normalized factors
+    apply each Schur LU once per sweep, which matters most here: a gradient
+    runs one primal and one transposed solve on the same factors.
 
     Args:
         lower: ``L_k`` blocks, ``(n_blocks, m, m)``; ``lower[0]`` ignored.
@@ -1250,7 +1256,7 @@ def block_thomas(
     Returns:
         ``x`` with the same shape as ``rhs``.
     """
-    factors = block_thomas_factor(lower, diag, upper)
+    factors = block_thomas_factor(lower, diag, upper, normalized=True)
     return jax.lax.custom_linear_solve(
         lambda x: block_tridiag_matvec(lower, diag, upper, x),
         rhs.astype(jnp.result_type(lower, diag, upper, rhs)),

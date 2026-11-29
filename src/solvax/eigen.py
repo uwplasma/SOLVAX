@@ -11,12 +11,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import lax
-from jax.scipy.linalg import lu_factor, lu_solve, solve_triangular
+from jax.scipy.linalg import lu_factor, lu_solve
 
 from solvax.direct import (
     block_thomas_factor,
     block_tridiag_matvec,
-    block_tridiag_relative_residual,
 )
 
 __all__ = [
@@ -245,20 +244,28 @@ class EigenpairResult(NamedTuple):
         orthogonality: ``max |Y^H G Y - I|``.
         iterations: sweeps performed after the first, each applying the shift-invert operator six
             times (fewer if ``n_blocks m`` is small).
-        converged: ``max(residuals) <= tol`` and ``excluded_residual <= tol``; False if anything
-            is not finite.
+        converged: ``max(residuals) <= tol``, ``hermitian_defect <= tol``, and either
+            ``excluded_residual <= tol`` or the gap is resolved: the error bounds
+            ``e = ||r||_{G^-1}`` of the excluded pair and of the farthest-erring selected one sum
+            to at most ``gap / 2``. False if anything is not finite.
         gap: ``|lam - target|`` of the nearest excluded Ritz value minus that of the
-            farthest selected one. The iteration also converges that excluded pair to ``tol``,
-            so the gap is a converged eigenvalue distance, but it only sees the subspace: an
+            farthest selected one. When ``converged`` it is known to within ``gap / 2``, but it
+            only sees the subspace: an
             eigenvalue the iteration never captured is not counted. Zero means the selection
             may split a degenerate or tied set; ``inf`` if every Ritz value was selected.
-        fallback: True if block Thomas failed its probe solve, at any size; the dense pivoted
-            path then ran if ``n_blocks * m <= dense_limit``, and otherwise the residuals show
-            the breakdown.
+        fallback: True if ``probe_residual`` is above ``eps**0.75`` (or not finite), at any
+            size; the dense pivoted path then ran if ``n_blocks * m <= dense_limit``.
         excluded_residual: relative residual of the Ritz pair that sets ``gap`` (the nearest
-            excluded one); zero if every Ritz value was selected.
-        probe_residual: relative residual of the block-Thomas probe solve at the shift; above
-            ``sqrt(eps)`` (or not finite) it sets ``fallback``.
+            excluded one); zero if every Ritz value was selected. It may exceed ``tol`` when
+            ``converged``, if that pair resolved the gap.
+        probe_residual: backward error ``||b - A x|| / (||A|| ||x|| + ||b||)`` of the
+            block-Thomas probe solve at the shift; above
+            ``eps**0.75`` (or not finite) it sets ``fallback``.
+        hermitian_defect: the larger over ``F`` and ``G`` of ``||A - A_h|| / ||A_h||``, with
+            ``A_h`` the Hermitian band the solver uses (``diag`` made Hermitian, ``lower[k]`` set
+            to ``upper[k-1]^H``); ``A - A_h`` counts ``diag`` and ``lower[1:]``, and only ``diag``
+            when ``lower`` is None. Above ``tol`` ``converged`` is False: the pairs are those of
+            the Hermitian part, not of the input.
     """
 
     values: jax.Array
@@ -271,6 +278,7 @@ class EigenpairResult(NamedTuple):
     fallback: jax.Array
     excluded_residual: jax.Array
     probe_residual: jax.Array
+    hermitian_defect: jax.Array
 
 
 def _hermitian(band):
@@ -279,6 +287,14 @@ def _hermitian(band):
     upper = upper.at[-1].set(0)
     adjoint = lambda a: jnp.conj(jnp.swapaxes(a, -1, -2))  # noqa: E731
     return jnp.roll(adjoint(upper), 1, axis=0), (diag + adjoint(diag)) / 2, upper
+
+
+def _defect(band):
+    """``||band - _hermitian(band)|| / ||_hermitian(band)||`` over ``diag`` and ``lower[1:]``
+    (``lower=None``: ``diag`` only)."""
+    h = _hermitian(band)
+    off = () if band[0] is None else (band[0].at[0].set(0) - h[0],)
+    return _norm((band[1] - h[1], *off)) / _norm(h)
 
 
 def _shift(F, G, sigma):
@@ -300,11 +316,19 @@ def _dense(band):
 
 
 def _ritz(Fp, Gp):
-    """Eigenpairs of the Hermitian pencil ``(Fp, Gp)`` with ``Gp`` positive definite."""
-    L = jnp.linalg.cholesky((Gp + jnp.conj(Gp.T)) / 2)
-    M = solve_triangular(L, jnp.conj(solve_triangular(L, Fp, lower=True).T), lower=True)
-    theta, W = jnp.linalg.eigh((M + jnp.conj(M.T)) / 2)
-    return theta, solve_triangular(L, W, lower=True, trans="C")
+    """Eigenpairs of the Hermitian pencil ``(Fp, Gp)`` with ``Gp`` positive semidefinite.
+
+    ``Gp`` is the Gram matrix of a Krylov basis. A safeguard against a basis that has lost rank,
+    where a Cholesky factor would be NaN: ``Gp = U s U^H`` and the directions with
+    ``s <= sqrt(eps) max(s)`` are cut. They come back as zero vectors with ``theta = 0`` and rank
+    last; if one were ever selected, its residual is NaN and ``converged`` is False.
+    """
+    herm = lambda a: (a + jnp.conj(a.T)) / 2  # noqa: E731
+    s, U = jnp.linalg.eigh(herm(Gp))
+    keep = s > jnp.sqrt(jnp.finfo(s.dtype).eps) * s.max()
+    Q = U * jnp.where(keep, 1 / jnp.sqrt(jnp.where(keep, s, 1)), 0)
+    theta, W = jnp.linalg.eigh(herm(jnp.conj(Q.T) @ Fp @ Q))
+    return theta, Q @ W
 
 
 def _thomas(factors, b):
@@ -338,17 +362,21 @@ def _shifted_solver(band, dense_limit):
     """``(solve, fallback, probe residual)`` for a Hermitian band: block Thomas, else dense LU.
 
     Block Thomas does not pivot across blocks, so it breaks down on an invertible matrix with a
-    singular Schur complement such as ``[[0, 1], [1, 0]]``. A probe solve whose relative
-    residual is not below ``sqrt(eps)``, or is not finite, selects the dense path, which is
-    compiled in only if ``n_blocks * m <= dense_limit``.
+    singular Schur complement such as ``[[0, 1], [1, 0]]``. A probe solve whose backward error
+    ``||b - A x|| / (||A|| ||x|| + ||b||)`` is above ``eps**0.75``, or is not finite, selects the
+    dense path, which is compiled in only if ``n_blocks * m <= dense_limit``. The backward error,
+    unlike ``||b - A x|| / ||b||``, stays near ``eps`` for a shift near an eigenvalue.
     """
     n, m = band[1].shape[:2]
     size = n * m
     factors = block_thomas_factor(*band)
     thomas = lambda b: _thomas(factors, b)  # noqa: E731
     probe = jnp.sin(1.0 + jnp.arange(size)).reshape(n, m).astype(band[1].dtype)
-    residual = block_tridiag_relative_residual(*band, thomas(probe), probe)
-    ok = residual <= jnp.sqrt(jnp.finfo(band[1].dtype).eps)
+    x = thomas(probe)
+    residual = jnp.linalg.norm(probe - block_tridiag_matvec(*band, x)) / (
+        _norm(band) * jnp.linalg.norm(x) + jnp.linalg.norm(probe)
+    )
+    ok = residual <= jnp.finfo(band[1].dtype).eps ** 0.75
     if size > dense_limit:
         return thomas, ~ok, residual
     lu = jax.lax.cond(
@@ -372,7 +400,13 @@ def _cluster_tol(values, nF, nG):
 _KRYLOV_BLOCKS = 6  # shift-invert applications per Rayleigh-Ritz step
 
 
-def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit):
+def _gap_resolved(distance, error, count):
+    """Error intervals of the excluded pair (``error[count]``) and the selected ones are disjoint
+    with margin: their radii sum to at most half the gap of the sorted ``distance``."""
+    return error[count] + error[:count].max() <= (distance[count] - distance[count - 1]) / 2
+
+
+def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit, start=None):
     """Shift-invert subspace iteration; returns the result and each value's Ritz separation."""
     n, m = F[1].shape[:2]
     size = n * m
@@ -380,8 +414,9 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit):
     real = jnp.zeros((), dtype).real.dtype
     nF, nG = _norm(F), _norm(G)
     target = jnp.asarray(target, real)
-    # A shift that is exactly an eigenvalue makes the factorization singular: nudge it.
-    sigma = target + 16 * jnp.finfo(real).eps * (nF + jnp.abs(target) * nG) / nG
+    # A shift on an eigenvalue makes the factorization singular, and one within delta of it
+    # leaves a solve error of about eps / delta in the other directions: nudge by sqrt(eps).
+    sigma = target + jnp.sqrt(jnp.finfo(real).eps) * (nF + jnp.abs(target) * nG) / nG
     solve, fallback, probe = _shifted_solver(_shift(F, G, sigma), dense_limit)
     matvec = lambda A, X: block_tridiag_matvec(*A, X)  # noqa: E731
     width = min(2 * count + 8, size)
@@ -390,6 +425,7 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit):
     adjoint = lambda a: jnp.conj(a.T)  # noqa: E731
     apply = lambda A, Z: matvec(A, Z.reshape(n, m, -1)).reshape(size, -1)  # noqa: E731
     invert = lambda Z: solve(Z.reshape(n, m, -1)).reshape(size, -1)  # noqa: E731
+    g_factors = block_thomas_factor(*G)  # G is positive definite: no pivoting across blocks
 
     def sweep(Y):
         """Rayleigh-Ritz for ``S = (F - sigma G)^-1 G`` on the block Krylov space of ``Y``.
@@ -418,16 +454,32 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit):
         order = jnp.argsort(jnp.abs(theta - target))[:keep]
         R = FX[:, order] - GX[:, order] * theta[order]
         scale = (nF + jnp.abs(theta[order]) * nG) * jnp.linalg.norm(X[:, order], axis=0)
-        return SV @ C, theta, order, jnp.linalg.norm(R, axis=0) / scale, X[:, order]
+        # ``||r||_{G^-1}`` with ``x^H G x = 1`` bounds ``|theta - lam|`` for some eigenvalue lam.
+        GiR = _thomas(g_factors, R.reshape(n, m, -1)).reshape(size, -1)
+        error = jnp.sqrt(jnp.maximum(jnp.real(jnp.sum(jnp.conj(R) * GiR, 0)), 0))
+        res = jnp.linalg.norm(R, axis=0) / scale
+        return SV @ C, theta, order, res, X[:, order], error
 
-    start = jax.random.normal(jax.random.PRNGKey(0), (size, width), dtype)
-    running = lambda k, res: (k < max_iter) & ~(res.max() <= tol) & jnp.isfinite(res.max())  # noqa: E731
-    iterations, _, theta, order, res, X = jax.lax.while_loop(
-        lambda s: running(s[0], s[4]),
+    def done(theta, res, error):
+        """Selected pairs at ``tol``; the excluded one at ``tol`` or resolving the gap."""
+        if keep == count:
+            return res.max() <= tol
+        resolved = _gap_resolved(jnp.sort(jnp.abs(theta - target)), error, count)
+        return (res[:count].max() <= tol) & ((res[count] <= tol) | resolved)
+
+    Y = jax.random.normal(jax.random.PRNGKey(0), (size, width), dtype)
+    if start is not None:  # warm start: the given columns first, the random block after them
+        start = jnp.asarray(start, dtype).reshape(size, -1)
+        Y = Y.at[:, : start.shape[1]].set(start)
+    finite = lambda res: jnp.isfinite(res.max())  # noqa: E731
+    running = lambda s: (s[0] < max_iter) & ~done(s[2], s[4], s[6]) & finite(s[4])  # noqa: E731
+    iterations, _, theta, order, res, X, error = jax.lax.while_loop(
+        running,
         lambda s: (s[0] + 1, *sweep(s[1])),
-        (jnp.zeros((), jnp.int32), *sweep(start)),
+        (jnp.zeros((), jnp.int32), *sweep(Y)),
     )
-    converged, excluded = res.max() <= tol, res[count] if keep > count else jnp.zeros((), real)
+    converged = done(theta, res, error) & finite(res)
+    excluded = res[count] if keep > count else jnp.zeros((), real)
     perm = jnp.argsort(theta[order[:count]])  # ascending values among the selected
     sel, res = order[:count][perm], res[:count][perm]
     vectors, values = X[:, :count][:, perm].reshape(n, m, count), theta[sel]
@@ -439,7 +491,7 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit):
     others = jnp.where(others > _cluster_tol(values, nF, nG)[:, None], others, jnp.inf)
     result = EigenpairResult(
         values, vectors, res, jnp.abs(gram - jnp.eye(count)).max(), iterations,
-        converged, gap, fallback, excluded, probe,
+        converged, gap, fallback, excluded, probe, jnp.zeros((), res.dtype),
     )  # fmt: skip
     return result, others.min(axis=1)
 
@@ -491,37 +543,45 @@ def _attach_jvp(dense_limit, primals, tangents):
     return (values, vectors), _first_order(F, G, dF, dG, values, vectors, sep, dense_limit)
 
 
-@partial(jax.jit, static_argnames=("count", "max_iter", "dense_limit"))
+@partial(jax.jit, static_argnames=("count", "dense_limit"))
 def generalized_eigenpairs(
-    F, G, target, count: int = 8, tol: float = 1e-10, max_iter: int = 100, dense_limit: int = 0
+    F,
+    G,
+    target,
+    count: int = 8,
+    tol: float | None = None,
+    max_iter: int = 100,
+    dense_limit: int = 0,
+    start=None,
 ) -> EigenpairResult:
     """The ``count`` eigenpairs of ``F y = lam G y`` nearest ``target`` (block-tridiagonal pencil).
 
     ``F`` and ``G`` are SOLVAX band triples ``(lower, diag, upper)`` of shape
     ``(n_blocks, m, m)``: real symmetric or complex Hermitian, with ``G`` positive definite.
-    Both may depend on the parameters being differentiated. Only ``diag`` and ``upper[:-1]``
-    are read. The pencil is made Hermitian by construction: ``lower`` is rebuilt as
-    ``lower[k] = upper[k-1]^H`` (the conjugate transpose, not the transpose) and ``diag`` is
-    replaced by its Hermitian part.
+    Both may depend on the parameters being differentiated. ``lower`` may be None (not
+    provided). The solver uses the Hermitian band: ``lower[k] = upper[k-1]^H`` (the conjugate
+    transpose, not the transpose) and ``diag`` replaced by its Hermitian part. What that changes
+    in the input is returned as ``hermitian_defect``, and ``converged`` is False above ``tol``.
 
     The method is shift-invert subspace iteration over ``min(2 count + 8, n_blocks m)`` vectors,
-    factoring ``F - sigma G`` with :func:`block_thomas_factor`. Each sweep applies the
-    shift-invert operator ``S = (F - sigma G)^-1 G`` six times (a block Krylov space; fewer if
-    it would exceed ``n_blocks m``) and extracts the pairs by Rayleigh-Ritz for ``S``, ranked by
-    ``|mu|``, so that Ritz ghosts between eigenvalues on either side of ``target`` cannot be
-    selected. ``sigma`` is ``target`` moved by ``16 eps ||F|| / ||G||``, so that a target equal to
-    an eigenvalue does not give a singular factor. A probe solve checks every factorization (see
-    ``_shifted_solver``); its relative residual is ``probe_residual``, and ``fallback`` is True
-    when it fails. A dense pivoted LU then takes over only if ``n_blocks * m <= dense_limit``,
-    which is 0 by default: without it a breakdown gives large or non-finite residuals and
-    ``converged=False``. Under ``vmap`` a ``cond`` runs both branches, so a nonzero
-    ``dense_limit`` pays for the dense factorization on every call there. ``count``,
-    ``max_iter`` and ``dense_limit`` are static; everything else may be traced.
+    factoring ``F - sigma G`` with :func:`block_thomas_factor`. Each sweep applies the shift-invert
+    operator ``S = (F - sigma G)^-1 G`` six times (a block Krylov space; fewer if it would exceed
+    ``n_blocks m``) and extracts the pairs by Rayleigh-Ritz for ``S``, ranked by ``|mu|``, so that
+    Ritz ghosts between eigenvalues on either side of ``target`` cannot be selected. ``sigma`` is
+    ``target`` moved by ``sqrt(eps) (||F|| + |target| ||G||) / ||G||``, so that a target equal to an
+    eigenvalue does not give a singular factor. A probe solve checks every factorization (see
+    ``_shifted_solver``); its backward error is ``probe_residual``, and ``fallback`` is True
+    when it is above ``eps**0.75``. A dense pivoted LU then takes over, for the solve and for the
+    derivative solves, only if ``n_blocks * m <= dense_limit``, which is 0 by default: without it
+    a breakdown gives large or non-finite residuals and ``converged=False``. Under
+    ``vmap`` a ``cond`` runs both branches, so a nonzero ``dense_limit`` pays for the dense
+    factorization on every call there. ``count`` and ``dense_limit`` are static; everything
+    else may be traced, so changing ``max_iter`` does not compile again.
 
     Derivatives are implicit, so the iteration is not differentiated, and are valid only when
     ``converged`` is True. They support ``jax.jvp``, ``jax.grad`` and ``jax.jacfwd/jacrev``.
     The second derivative of ``values`` is tested; that of ``vectors`` is not. ``target``,
-    ``tol`` and the diagnostics have zero derivative.
+    ``tol``, ``max_iter``, ``start`` and the diagnostics have zero derivative.
 
     * ``values``: ``d lam = Re y^H (dF - lam dG) y``. For a degenerate or clustered selected
       set the individual values are not differentiable but their sum is:
@@ -548,19 +608,40 @@ def generalized_eigenpairs(
         G: mass band triple, positive definite.
         target: real number to search near.
         count: number of eigenpairs, at most ``n_blocks * m``.
-        tol: relative residual to stop at.
-        max_iter: maximum sweeps (see ``iterations``).
+        tol: relative residual to stop at; None (the default) means ``max(1e-10, 100 eps)``
+            of the pencil's dtype (1e-10 in float64, 1.2e-5 in float32).
+        max_iter: maximum sweeps (see ``iterations``); a non-integer value is rounded up.
         dense_limit: largest ``n_blocks * m`` for which the dense fallback is compiled; 0 (the
             default) compiles none.
+        start: optional ``(n_blocks, m, k)`` warm start, ``k <= min(2 count + 8, n_blocks m)``,
+            for example the ``vectors`` of a nearby pencil; it replaces the first ``k`` columns of
+            the random starting block. None (the default) is the cold start. A non-finite
+            entry makes every value NaN and ``converged`` False; a complex ``start`` on a real
+            pencil raises ValueError.
     """
+    defect = jax.lax.stop_gradient(jnp.maximum(_defect(F), _defect(G)))
+    if tol is None:
+        tol = max(1e-10, 100 * float(jnp.finfo(jnp.result_type(F[1], G[1])).eps))
     F, G = _hermitian(F), _hermitian(G)
     if not 1 <= count <= F[1].shape[0] * F[1].shape[1]:
         raise ValueError("count must lie in [1, n_blocks * m]")
     stop = lambda t: jax.tree_util.tree_map(jax.lax.stop_gradient, t)  # noqa: E731
-    solved = _subspace_iteration(stop(F), stop(G), target, count, tol, max_iter, dense_limit)
+    start = None if start is None else jnp.asarray(start)
+    if start is not None and jnp.iscomplexobj(start) and not jnp.iscomplexobj(F[1]):
+        raise ValueError("start is complex but the pencil is real")
+    if start is not None and not (start.ndim == 3 and start.shape[:2] == F[1].shape[:2]):
+        raise ValueError("start must have shape (n_blocks, m, k)")
+    if start is not None and start.shape[2] > min(2 * count + 8, F[1].size // F[1].shape[2]):
+        raise ValueError("start has more columns than the subspace, min(2 count + 8, n_blocks m)")
+    start = None if start is None else stop(start)
+    solved = _subspace_iteration(stop(F), stop(G), target, count, tol, max_iter, dense_limit, start)
     result, sep = stop(solved)
     values, vectors = _attach(F, G, result.values, result.vectors, sep, dense_limit)
-    return result._replace(values=values, vectors=vectors)
+    defect = defect.astype(result.residuals.dtype)
+    return result._replace(
+        values=values, vectors=vectors, hermitian_defect=defect,
+        converged=result.converged & (defect <= tol),
+    )  # fmt: skip
 
 
 class InverseIterationInfo(NamedTuple):
