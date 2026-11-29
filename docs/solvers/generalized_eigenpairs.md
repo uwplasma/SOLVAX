@@ -76,12 +76,14 @@ therefore fails on an invertible matrix whose Schur complement is singular, for
 example $\begin{pmatrix}0&1\\1&0\end{pmatrix}$ with one scalar block per row, or
 on an indefinite pencil whose shift lands on a diagonal block. A probe solve
 with a fixed vector is checked against the band operator after every
-factorization; its relative residual is `result.probe_residual`. If it is above
-$\epsilon^{3/4}$ or is not finite, `result.fallback` is True, at any size. Near an
-eigenvalue (within about $10^{-4}$ relative) the probe exceeds this although block
-Thomas is fine, so with `dense_limit > 0` the solve, and the derivative solves,
-then use the dense LU; a shift on a singular Schur pivot, $\sqrt{\epsilon}$ away,
-gives a probe of about $2.5\times10^{-9}$ and reaches it too.
+factorization; its backward error
+$\lVert b-Ax\rVert_2/(\lVert A\rVert\,\lVert x\rVert_2+\lVert b\rVert_2)$ is
+`result.probe_residual`. If it is above $\epsilon^{3/4}$ or is not finite,
+`result.fallback` is True, at any size. A shift near an eigenvalue leaves the
+backward error near $\epsilon$ (about $10^{-14}$ for `tridiag(1, 0, 1)`, 401
+unknowns, target 0), although $\lVert b-Ax\rVert/\lVert b\rVert$ is about
+$3\times10^{-10}$ there; a shift $\sqrt{\epsilon}$ away from a singular Schur
+pivot gives about $6\times10^{-11}$ and is flagged.
 A dense pivoted LU of the assembled band then takes over only if
 `n_blocks * m <= dense_limit`, and the default is 0: there is no dense path
 unless it is asked for, and a breakdown shows as large or non-finite residuals
@@ -103,7 +105,7 @@ The dense path ran exactly when `fallback` is True and
 | `gap` | $\lvert\lambda-\text{target}\rvert$ of the nearest excluded Ritz value minus that of the farthest selected one |
 | `fallback` | the probe solve failed; the dense pivoted path ran if `n_blocks * m <= dense_limit` |
 | `excluded_residual` | the relative residual of the nearest excluded Ritz pair, the one that sets `gap`; zero if every Ritz value was selected |
-| `probe_residual` | relative residual of the block-Thomas probe solve at the shift |
+| `probe_residual` | backward error of the block-Thomas probe solve at the shift |
 | `hermitian_defect` | relative size of the non-Hermitian part of `diag` that was dropped (see the input convention) |
 
 `gap` is zero when the selection splits a degenerate or tied set. It sees only
