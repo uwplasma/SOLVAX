@@ -1525,3 +1525,11 @@ def test_complex_shift_on_real_bands_keeps_its_imaginary_part():
     x = block_thomas_solve(block_thomas_factor(lower, diag, upper, shift=shift), rhs)
     assert jnp.iscomplexobj(x)
     np.testing.assert_allclose(np.asarray(x).ravel(), exact, rtol=1e-12, atol=1e-12)
+
+
+def test_shift_keeps_the_band_precision():
+    """A float64 shift does not promote float32 bands; a complex one only adds the complex part."""
+    lower = diag = upper = jnp.ones((3, 2, 2), jnp.float32) * jnp.eye(2, dtype=jnp.float32)
+    for shift, dtype in ((np.float64(0.5), jnp.float32), (0.5 + 1j, jnp.complex64)):
+        factors = block_thomas_factor(lower, 4 * diag, upper, shift=jnp.asarray(shift))
+        assert factors.delta_lu.dtype == dtype
