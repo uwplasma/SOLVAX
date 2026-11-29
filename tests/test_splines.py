@@ -11,6 +11,8 @@ J. Numer. Anal. 17 (1980) 238). SciPy's ``CubicSpline`` and
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -19,8 +21,12 @@ import pytest
 from solvax import (
     cubic_spline,
     cubic_spline_antiderivative,
+    cubic_spline_coefficients,
     cubic_spline_evaluate,
     cubic_spline_integrate,
+    piecewise_bicubic_evaluate,
+    piecewise_cubic_evaluate,
+    tensor_spline_coefficients,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -107,6 +113,13 @@ def test_monotone_matches_pchip_and_does_not_overshoot():
         np.testing.assert_allclose(
             cubic_spline_evaluate(spline, q, derivative=k), ref(q, k), atol=1e-12
         )
+    # At a knot the curvature jumps; the right interval is taken, as in SciPy,
+    # and the derivative in the point follows the same interval.
+    right = ref.derivative(2)(x[1:-1] + 1e-12)
+    np.testing.assert_allclose(cubic_spline_evaluate(spline, x, derivative=2), ref(x, 2), atol=1e-9)
+    np.testing.assert_allclose(ref(x[1:-1], 2), right, atol=1e-9)
+    slope_of = jax.vmap(jax.grad(lambda p: cubic_spline_evaluate(spline, p, derivative=1)))
+    np.testing.assert_allclose(slope_of(x[1:-1]), right, atol=1e-9)
     inside = np.asarray(cubic_spline_evaluate(spline, q[(q >= 0) & (q <= 4)]))
     assert np.all(np.diff(inside) >= -1e-15) and inside.min() >= 0 and inside.max() <= 2
     wavy = RNG.normal(size=(x.size, 3))
@@ -254,6 +267,9 @@ def test_integral_matches_scipy_and_its_derivative_is_the_value(bc):
     integral = jax.jit(cubic_spline_integrate)
     np.testing.assert_allclose(integral(spline, a, b), expected, atol=1e-12)
     np.testing.assert_allclose(jax.vmap(integral, (None, 0, 0))(spline, a, b), expected, atol=1e-12)
+    grid = cubic_spline_integrate(spline, a[:, None], b)  # limits broadcast to (3, 3)
+    assert grid.shape == (3, 3, 2) and cubic_spline_integrate(spline, 0.1, b).shape == (3, 2)
+    np.testing.assert_allclose(grid[[0, 1, 2], [0, 1, 2]], expected, atol=1e-12)
     grad_b = jax.grad(lambda b: cubic_spline_integrate(spline, 0.1, b)[0])(1.3)
     np.testing.assert_allclose(grad_b, cubic_spline_evaluate(spline, 1.3)[0], atol=1e-13)
     grad_a = jax.grad(lambda a: cubic_spline_integrate(spline, a, 1.3)[1])(0.1)
@@ -271,7 +287,8 @@ def test_integral_of_a_cubic_is_exact_and_differentiates_in_the_data():
         ref = interpolate.CubicSpline(X, part(y)).integrate(0.2, 1.7)
         np.testing.assert_allclose(part(complex_integral), ref, atol=1e-13)
     loss = lambda y: cubic_spline_integrate(cubic_spline(X, y, bc="natural"), 0.1, 1.9) ** 2  # noqa: E731
-    y, v, eps = np.cos(X), RNG.normal(size=X.size), 1e-6
+    # The loss is quadratic in y, so the central difference is exact up to rounding.
+    y, v, eps = np.cos(X), RNG.normal(size=X.size), 1e-3
     fd = (loss(y + eps * v) - loss(y - eps * v)) / (2 * eps)
     np.testing.assert_allclose(np.vdot(jax.grad(loss)(y), v), fd, rtol=1e-8)
 
@@ -316,3 +333,418 @@ def test_antiderivative_is_the_integral_from_the_first_knot(bc):
     np.testing.assert_allclose(scalar(q), F(spline, q)[:, 0], atol=1e-14)
     slope = jax.vmap(jax.grad(lambda p: cubic_spline_antiderivative(spline, p)[1]))(q)
     np.testing.assert_allclose(slope, cubic_spline_evaluate(spline, q)[:, 1], atol=1e-13)
+
+
+def _exact_natural(x, y):
+    """Natural-spline power coefficients in exact rational arithmetic (moment form)."""
+    n = len(x)
+    h = [x[i + 1] - x[i] for i in range(n - 1)]
+    d = [(y[i + 1] - y[i]) / h[i] for i in range(n - 1)]
+    lower, diag, upper = [Fraction(0)] * n, [Fraction(1)] * n, [Fraction(0)] * n
+    rhs = [Fraction(0)] * n
+    for i in range(1, n - 1):
+        lower[i], diag[i], upper[i] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
+        rhs[i] = 6 * (d[i] - d[i - 1])
+    for i in range(1, n):
+        w = lower[i] / diag[i - 1]
+        diag[i] -= w * upper[i - 1]
+        rhs[i] -= w * rhs[i - 1]
+    m = [Fraction(0)] * n
+    m[-1] = rhs[-1] / diag[-1]
+    for i in range(n - 2, -1, -1):
+        m[i] = (rhs[i] - upper[i] * m[i + 1]) / diag[i]
+    return [
+        [(m[i + 1] - m[i]) / (6 * h[i]) for i in range(n - 1)],
+        [m[i] / 2 for i in range(n - 1)],
+        [d[i] - h[i] * (2 * m[i] + m[i + 1]) / 6 for i in range(n - 1)],
+        [y[i] for i in range(n - 1)],
+    ]
+
+
+def _block_errors(c, exact):
+    exact = np.array([[float(v) for v in row] for row in exact])
+    return np.abs(np.asarray(c) - exact).max(axis=1) / np.abs(exact).max(axis=1)
+
+
+@pytest.mark.parametrize("bc", ["not-a-knot", "natural", "clamped", "periodic", "monotone"])
+def test_coefficients_match_scipy_ppoly(bc):
+    y = RNG.normal(size=(X.size, 2))
+    if bc == "periodic":
+        y[-1] = y[0]
+    if bc == "monotone":
+        spline, ref = cubic_spline(X, y, monotone=True), interpolate.PchipInterpolator(X, y)
+    else:
+        spline, ref = cubic_spline(X, y, bc=bc), interpolate.CubicSpline(X, y, bc_type=bc)
+    c = jax.jit(cubic_spline_coefficients)(spline)  # the spline knows how it was fitted
+    assert c.shape == ref.c.shape
+    scale = np.abs(ref.c).max(axis=(1, 2), keepdims=True)
+    np.testing.assert_allclose(c / scale, ref.c / scale, atol=1e-12)
+
+
+def test_coefficients_against_exact_arithmetic_on_a_fine_grid():
+    """Data that vary over 500 knot spacings: the highest coefficient carries
+    rounding of order eps (f / (h**3 f3)) in either form, f3 the third
+    derivative; the moment form keeps the constant smaller."""
+    x = np.cumsum(np.r_[0.0, np.random.default_rng(11).uniform(0.5, 1.5, 39)])
+    y = np.sin(0.002 * x) + 0.3 * np.cos(0.0014 * x)
+    exact = _exact_natural([Fraction(v) for v in x], [Fraction(v) for v in y])
+    spline = cubic_spline(x, y, bc="natural")
+    chosen = _block_errors(cubic_spline_coefficients(spline), exact)
+    as_c1 = spline._replace(smooth=jnp.asarray(False))  # same slopes, coefficients from them
+    slope_form = _block_errors(cubic_spline_coefficients(as_c1), exact)
+    assert np.all(chosen[:3] <= slope_form[:3]), (chosen, slope_form)
+    assert chosen[0] < 1e-11 and chosen[1] < 2e-12 and chosen[2] < 1e-15, chosen
+
+
+def test_tensor_product_cross_block_against_exact_arithmetic():
+    """Two natural splines in turn, as in NEO_JAX's spl2d. The bound 4.3e-10 on
+    the d_x^3 d_y^3 block, relative to its maximum, is the error of NEO_JAX's
+    own second-derivative code measured at frequency 0.01 against exact
+    arithmetic when the replacement was attempted."""
+    t = np.arange(24.0)
+    f = np.sin(0.01 * t[:, None] + 0.02 * t[None, :]) + np.cos(0.013 * t[:, None] * t[None, :])
+    along_x = cubic_spline_coefficients(cubic_spline(t, f, bc="natural"))  # (4, 23, 24)
+    both = cubic_spline_coefficients(cubic_spline(t, jnp.moveaxis(along_x, 2, 0), bc="natural"))
+    ft = [Fraction(v) for v in t]
+    rows = [_exact_natural(ft, [Fraction(v) for v in f[:, j]])[0] for j in range(t.size)]
+    cross = [_exact_natural(ft, [rows[j][i] for j in range(t.size)])[0] for i in range(t.size - 1)]
+    error = _block_errors(np.asarray(both[0, :, 0, :]).T, cross).max()
+    assert error < 4.3e-10, error
+    tensor = tensor_spline_coefficients(t, t, f, bc=("natural", "natural"))  # (4, 23, 4, 23)
+    np.testing.assert_allclose(tensor, jnp.moveaxis(both, (0, 1), (2, 3)), rtol=1e-8, atol=1e-14)
+
+
+@pytest.mark.parametrize(("freq", "neo"), [(0.01, 4.31e-10), (0.07, 9.84e-13)])
+def test_tensor_cross_block_on_the_neo_jax_grid(freq, neo):
+    """The 9 x 7 grid (spacings 0.1, 0.2) and data of NEO_JAX's spline tests.
+    ``neo`` is the error of NEO_JAX's spl2d there against exact arithmetic; the
+    two differ by the order of the rounding, up to a factor 1.4 either way over
+    frequencies 0.003 to 0.3. Differencing secants before the moment solve gave
+    2.7 and 2.3 times ``neo``, slope-formed coefficients ten times."""
+    x, y = np.arange(9) * 0.1, np.arange(7) * 0.2
+    f = np.sin(np.arange(63.0).reshape(9, 7) * freq)
+    fx, fy = [Fraction(v) for v in x], [Fraction(v) for v in y]
+    rows = [_exact_natural(fx, [Fraction(v) for v in f[:, j]])[0] for j in range(y.size)]
+    cross = [_exact_natural(fy, [rows[j][i] for j in range(y.size)])[0] for i in range(x.size - 1)]
+    c = tensor_spline_coefficients(x, y, f, bc=("natural", "natural"))
+    cross = np.array([[float(v) for v in row] for row in cross])
+    error = np.abs(np.asarray(c[0, :, 0, :]) - cross).max() / np.abs(cross).max()
+    assert error <= 1.5 * neo, error
+
+
+def test_coefficients_of_a_batch_of_mixed_splines_under_vmap():
+    """A stack of C2 and monotone fits: each keeps its own coefficient form."""
+    y = np.stack([np.sin(X), np.cumsum(np.random.default_rng(3).uniform(size=X.size))])
+    fits = [cubic_spline(X, y[0]), cubic_spline(X, y[1], monotone=True)]
+    stack = jax.tree_util.tree_map(lambda *a: jnp.stack(a), *fits)
+    c = jax.vmap(cubic_spline_coefficients)(stack)
+    refs = [interpolate.CubicSpline(X, y[0]), interpolate.PchipInterpolator(X, y[1])]
+    for k in range(2):
+        np.testing.assert_allclose(c[k], refs[k].c, atol=1e-12 * np.abs(refs[k].c).max())
+        v = jax.vmap(piecewise_cubic_evaluate, (None, 0, None))(X, c, P)[k]
+        np.testing.assert_allclose(v, cubic_spline_evaluate(fits[k], P), atol=1e-12)
+
+
+def test_coefficient_gradients_and_joint_evaluation():
+    y = np.sin(X)
+    loss = lambda y: jnp.sum(cubic_spline_coefficients(cubic_spline(X, y)) ** 2)  # noqa: E731
+    v, eps = RNG.normal(size=X.size), 1e-6
+    fd = (loss(y + eps * v) - loss(y - eps * v)) / (2 * eps)
+    np.testing.assert_allclose(np.vdot(jax.grad(loss)(y), v), fd, rtol=1e-6)
+    batched = jax.vmap(lambda y: cubic_spline_coefficients(cubic_spline(X, y)))(
+        np.stack([y, 2 * y])
+    )
+    np.testing.assert_allclose(batched[1], 2 * batched[0], atol=1e-12)
+    spline = cubic_spline(X, RNG.normal(size=(X.size, 3)), bc="periodic")
+    joint = cubic_spline_evaluate(spline, P, derivative=(0, 1, 2))  # eager: same operations
+    for k, value in enumerate(joint):
+        np.testing.assert_array_equal(value, cubic_spline_evaluate(spline, P, derivative=k))
+    fused = jax.jit(lambda p: cubic_spline_evaluate(spline, p, derivative=(0, 1)))(P)
+    np.testing.assert_allclose(fused[1], joint[1], atol=1e-14 * np.abs(joint[1]).max())
+    with pytest.raises(ValueError, match="tuple"):
+        cubic_spline_evaluate(spline, P, derivative=(0, 3))
+
+
+@pytest.mark.parametrize("bc", ["not-a-knot", "natural", "clamped", "periodic", "monotone"])
+@pytest.mark.parametrize("uniform", [False, True])
+def test_stored_coefficients_evaluate_as_the_spline(bc, uniform):
+    x = np.linspace(0.0, 2.0, 15) if uniform else X
+    y = RNG.normal(size=(x.size, 2))
+    if bc == "periodic":
+        y[-1] = y[0]
+    monotone = bc == "monotone"
+    spline = cubic_spline(x, y, monotone=True) if monotone else cubic_spline(x, y, bc=bc)
+    c = cubic_spline_coefficients(spline)
+    q = np.r_[P, x]  # inside, at the knots and beyond the ends
+    stored = jax.jit(
+        lambda c, q: piecewise_cubic_evaluate(
+            x, c, q, derivative=(0, 1, 2), uniform=uniform, periodic=bc == "periodic"
+        )
+    )(c, q)
+    for k, value in enumerate(stored):
+        ref = cubic_spline_evaluate(spline, q, derivative=k)
+        keep = slice(None, P.size) if (monotone and k == 2) else slice(None)  # C1: jumps at knots
+        np.testing.assert_allclose(value[keep], ref[keep], atol=1e-11 * (1 + np.abs(ref).max()))
+    periodic = bc == "periodic"
+    one = lambda c, p: piecewise_cubic_evaluate(x, c, p, uniform=uniform, periodic=periodic)[0]  # noqa: E731
+    gp = jax.vmap(jax.grad(one, argnums=1), (None, 0))(c, q[:5])
+    slope = cubic_spline_evaluate(spline, q[:5], derivative=1)[:, 0]
+    np.testing.assert_allclose(gp, slope, atol=1e-11 * (1 + np.abs(slope).max()))
+    v, eps = RNG.normal(size=c.shape), 1e-2  # linear in c: the difference is exact
+    gc = jax.grad(one)(c, 0.37)
+    fd = (one(c + eps * v, 0.37) - one(c - eps * v, 0.37)) / (2 * eps)
+    np.testing.assert_allclose(np.vdot(gc, v), fd, rtol=1e-8)
+    if uniform and not periodic:  # far points must not overflow the interval index
+        far = np.array([1e12, -1e12])
+        np.testing.assert_array_equal(
+            piecewise_cubic_evaluate(x, c, far, uniform=True), piecewise_cubic_evaluate(x, c, far)
+        )
+    if uniform:
+        with pytest.raises(ValueError, match="equally spaced"):
+            piecewise_cubic_evaluate(
+                X, cubic_spline_coefficients(cubic_spline(X, X)), q, uniform=True
+            )
+    for bad in (True, 0.0, (1, False)):
+        with pytest.raises(ValueError, match="tuple"):
+            piecewise_cubic_evaluate(x, c, q, derivative=bad)
+
+
+@pytest.mark.parametrize("method", ["akima", "makima"])
+@pytest.mark.parametrize("n", [2, 3, 5, 11])
+def test_akima_slopes_match_scipy(method, n):
+    """SciPy's Akima1DInterpolator, extrapolated with its end cubics as here."""
+    rng = np.random.default_rng(n)
+    x = np.sort(np.r_[0.0, rng.uniform(0.0, 2.0, n - 2), 2.0])
+    y = np.stack([rng.normal(size=n), np.r_[-1, -1, -1, 0, 1, 1, 1, 1, 1, 0, 0][:n]], axis=1)
+    p = np.r_[np.linspace(-0.3, 2.3, 41), x]
+    spline = jax.jit(lambda x, y: cubic_spline(x, y, slopes=method))(x, y)
+    ref = interpolate.Akima1DInterpolator(x, y, method=method, extrapolate=True)
+    if n == 2:  # the line, as SciPy >= 1.16; older SciPy returns other slopes here
+        ref = interpolate.CubicHermiteSpline(x, y, np.diff(y, axis=0)[[0, 0]] / (x[1] - x[0]))
+    for k in range(2):
+        np.testing.assert_allclose(
+            cubic_spline_evaluate(spline, p, derivative=k), ref(p, k), atol=1e-12
+        )
+    np.testing.assert_allclose(cubic_spline_coefficients(spline), ref.c, atol=1e-11)
+    np.testing.assert_allclose(
+        cubic_spline_integrate(spline, 0.1, 1.9), ref.integrate(0.1, 1.9), atol=1e-12
+    )
+    one = jax.vmap(lambda y: cubic_spline_evaluate(cubic_spline(x, y, slopes=method), p), 1, 1)(y)
+    np.testing.assert_allclose(one, cubic_spline_evaluate(spline, p), atol=1e-14)
+
+
+def test_akima_reproduces_a_quadratic_on_uniform_knots():
+    """Equal weights on equal spacing: the slope is the mean secant, exact on a parabola."""
+    x = np.linspace(0.0, 1.0, 11)
+    p = np.linspace(0.0, 1.0, 201)
+    spline = cubic_spline(x, 1.0 - x**2, slopes="akima")
+    np.testing.assert_allclose(cubic_spline_evaluate(spline, p), 1.0 - p**2, atol=1e-13)
+
+
+def test_given_slopes_match_scipy_hermite_and_differentiate():
+    rng = np.random.default_rng(21)
+    y = np.exp(1j * X) + rng.normal(size=X.size)  # complex data, real knots
+    dydx = rng.normal(size=X.size) + 1j * rng.normal(size=X.size)
+    spline = cubic_spline(X, y, slopes=dydx)
+    for part in (np.real, np.imag):
+        ref = interpolate.CubicHermiteSpline(X, part(y), part(dydx))
+        for k in range(3):
+            got = part(cubic_spline_evaluate(spline, P, derivative=k))
+            np.testing.assert_allclose(got, ref(P, k), atol=1e-11 * (1 + np.abs(ref(P, k)).max()))
+        np.testing.assert_allclose(part(cubic_spline_coefficients(spline)), ref.c, atol=1e-11)
+    two = cubic_spline(X[:2], y[:2], slopes=dydx[:2])  # the minimum knot count
+    np.testing.assert_allclose(two.slopes, dydx[:2])
+    with pytest.raises(ValueError, match="slopes"):
+        cubic_spline(X, y, bc="natural", slopes=dydx)
+    with pytest.raises(ValueError, match="slopes"):
+        cubic_spline(X, y, slopes="spline")
+    with pytest.raises(ValueError, match="real"):
+        cubic_spline(X, y, slopes="akima")
+
+
+@pytest.mark.parametrize("slopes", ["akima", "makima", "given"])
+def test_slope_modes_against_finite_differences(slopes):
+    rng = np.random.default_rng(31)
+    y, s = np.sin(X) + 0.1 * rng.normal(size=X.size), rng.normal(size=X.size)
+    p = np.linspace(0.05, 1.95, 7)
+
+    def loss(x, y, p, s):
+        spline = cubic_spline(x, y, slopes=s if slopes == "given" else slopes)
+        return jnp.sum(jnp.sin(cubic_spline_evaluate(spline, p)))
+
+    args = [X, y, p, s]
+    grads = jax.jit(jax.grad(loss, argnums=(0, 1, 2, 3)))(*args)
+    for arg, g in enumerate(grads if slopes == "given" else grads[:3]):
+        v, eps = rng.normal(size=np.shape(args[arg])), 1e-6
+        plus, minus = list(args), list(args)
+        plus[arg], minus[arg] = args[arg] + eps * v, args[arg] - eps * v
+        fd = (loss(*plus) - loss(*minus)) / (2 * eps)
+        np.testing.assert_allclose(np.vdot(g, v), fd, rtol=1e-7, atol=1e-9)
+        _, tangent = jax.jvp(
+            lambda a, arg=arg: loss(*args[:arg], a, *args[arg + 1 :]), (args[arg],), (v,)
+        )
+        np.testing.assert_allclose(tangent, np.vdot(g, v), rtol=1e-12)
+
+
+GX = np.sort(np.r_[0.0, np.random.default_rng(41).uniform(0.0, 2.0, 7), 2.0])  # 9 knots
+GY = np.sort(np.r_[-1.0, np.random.default_rng(42).uniform(-1.0, 1.0, 5), 1.0])  # 7 knots
+ORDERS = [(i, j) for i in range(3) for j in range(3)]
+
+
+def _nested(x, y, f, bc, px, py, i, j):
+    """Nested 1-D SciPy splines on the grid px x py: along x, then along y."""
+    along_x = interpolate.CubicSpline(x, f, bc_type=bc[0], axis=0)(px, i)
+    return interpolate.CubicSpline(y, along_x, bc_type=bc[1], axis=1)(py, j)
+
+
+@pytest.mark.parametrize(
+    "bc",
+    [
+        ("not-a-knot", "not-a-knot"),
+        ("periodic", "periodic"),
+        ("periodic", "natural"),
+        ("clamped", "not-a-knot"),
+    ],
+)
+def test_tensor_spline_against_nested_scipy(bc):
+    rng = np.random.default_rng(43)
+    f = rng.normal(size=(GX.size, GY.size, 2))
+    for axis in (0, 1):
+        if bc[axis] == "periodic":
+            f[(slice(None),) * axis + (-1,)] = f[(slice(None),) * axis + (0,)]
+    c = jax.jit(lambda x, y, f: tensor_spline_coefficients(x, y, f, bc=bc))(GX, GY, f)
+    assert c.shape == (4, GX.size - 1, 4, GY.size - 1, 2)
+    px, py = np.linspace(-0.2, 2.2, 13), np.linspace(-1.3, 1.3, 11)  # beyond the ends
+    periodic = tuple(b == "periodic" for b in bc)
+    ev = jax.jit(
+        lambda c, px, py, d: piecewise_bicubic_evaluate(
+            GX, GY, c, px, py, derivative=d, periodic=periodic
+        ),
+        static_argnums=3,
+    )
+    grid = ev(c, px[:, None], py[None, :], tuple(ORDERS))
+    for (i, j), got in zip(ORDERS, grid, strict=True):
+        ref = _nested(GX, GY, f, bc, px, py, i, j)
+        np.testing.assert_allclose(got, ref, atol=1e-11 * (1 + np.abs(ref).max()))
+        scattered = ev(c, px[:11], py, (i, j))  # one point per pair: the diagonal of the grid
+        np.testing.assert_allclose(
+            scattered, ref[np.arange(11), np.arange(11)], atol=1e-11 * (1 + np.abs(ref).max())
+        )
+
+
+def test_tensor_spline_matches_rect_bivariate_spline_and_bicubics():
+    """FITPACK's interpolating bicubic (s=0) is the not-a-knot spline on each axis;
+    a not-a-knot spline reproduces any bicubic polynomial (de Boor 2001, ch. XVII)."""
+    rng = np.random.default_rng(44)
+    a = rng.normal(size=(4, 4))
+    poly = lambda x, y: np.polynomial.polynomial.polyval2d(x, y, a)  # noqa: E731
+    xx, yy = np.meshgrid(GX, GY, indexing="ij")
+    f = np.stack([poly(xx, yy), np.sin(2 * xx) * np.cos(3 * yy)], axis=-1)
+    c = tensor_spline_coefficients(GX, GY, f)
+    px, py = rng.uniform(-0.2, 2.2, 50), rng.uniform(-1.2, 1.2, 50)
+    rbs = interpolate.RectBivariateSpline(GX, GY, f[..., 1], s=0)
+    for i, j in ORDERS:
+        got = piecewise_bicubic_evaluate(GX, GY, c, px, py, derivative=(i, j))
+        exact = np.polynomial.polynomial.polyval2d(
+            px,
+            py,
+            np.polynomial.polynomial.polyder(
+                np.polynomial.polynomial.polyder(a, i, axis=0), j, axis=1
+            ),
+        )
+        np.testing.assert_allclose(got[:, 0], exact, atol=1e-10 * (1 + np.abs(exact).max()))
+        inside = (px >= 0) & (px <= 2) & (py >= -1) & (py <= 1)  # FITPACK does not extrapolate
+        ref = rbs.ev(px[inside], py[inside], dx=i, dy=j)
+        np.testing.assert_allclose(got[inside, 1], ref, atol=1e-11 * (1 + np.abs(ref).max()))
+
+
+def test_tensor_spline_uniform_index_minimum_knots_and_errors():
+    x, y = np.linspace(0.0, 1.0, 5), np.linspace(0.0, 2.0, 2)  # two knots: a line in y
+    f = np.add.outer(np.sin(3 * x), 0.5 * y)
+    c = tensor_spline_coefficients(x, y, f, bc=("periodic", "not-a-knot"))
+    p, q = np.linspace(-0.5, 1.5, 9), np.linspace(-0.5, 2.5, 9)
+    for d in ORDERS:
+        searched = piecewise_bicubic_evaluate(x, y, c, p, q, derivative=d, periodic=(True, False))
+        uniform = piecewise_bicubic_evaluate(
+            x, y, c, p, q, derivative=d, periodic=(True, False), uniform=(True, True)
+        )
+        np.testing.assert_allclose(uniform, searched, atol=1e-12)
+    np.testing.assert_allclose(
+        piecewise_bicubic_evaluate(x, y, c, 0.3, q, derivative=(0, 1)), 0.5, atol=1e-13
+    )
+    c = tensor_spline_coefficients(x, y, f, bc=("akima", "monotone"))
+    ref = interpolate.Akima1DInterpolator(x, f, extrapolate=True)(0.37)
+    np.testing.assert_allclose(piecewise_bicubic_evaluate(x, y, c, 0.37, y), ref, atol=1e-13)
+    for bad in ((0, 3), (1,), 0):
+        with pytest.raises(ValueError, match="pair"):
+            piecewise_bicubic_evaluate(x, y, c, p, q, derivative=bad)
+    empty = piecewise_bicubic_evaluate(x, y, c[..., None], np.zeros((0, 3)), 0.5)
+    assert empty.shape == (0, 3, 1)
+
+
+def test_tensor_spline_derivatives_jit_and_vmap():
+    rng = np.random.default_rng(45)
+    f = rng.normal(size=(GX.size, GY.size))
+    f[-1] = f[0]
+    bc = ("periodic", "not-a-knot")
+    px, py = rng.uniform(0.05, 1.95, 6), rng.uniform(-0.95, 0.95, 6)
+
+    def loss(x, y, f, px, py):
+        c = tensor_spline_coefficients(x, y, f, bc=bc)
+        v = piecewise_bicubic_evaluate(
+            x, y, c, px, py, derivative=((0, 0), (1, 1)), periodic=(True, False)
+        )
+        return jnp.sum(jnp.sin(v[0]) + 0.1 * v[1])
+
+    args = [GX, GY, f, px, py]
+    grads = jax.jit(jax.grad(loss, argnums=range(5)))(*args)
+    for arg, g in enumerate(grads):
+        v, eps = rng.normal(size=np.shape(args[arg])), 1e-6
+        if arg == 0:
+            v[[0, -1]] = 0.0  # the period is fixed by the end knots
+        if arg == 2:
+            v[-1] = v[0]
+        plus, minus = list(args), list(args)
+        plus[arg], minus[arg] = args[arg] + eps * v, args[arg] - eps * v
+        fd = (loss(*plus) - loss(*minus)) / (2 * eps)
+        np.testing.assert_allclose(np.vdot(g, v), fd, rtol=1e-6, atol=1e-8)
+        _, t = jax.jvp(
+            lambda a, arg=arg: loss(*args[:arg], a, *args[arg + 1 :]), (args[arg],), (v,)
+        )
+        np.testing.assert_allclose(t, np.vdot(g, v), rtol=1e-11, atol=1e-13)
+    fs = rng.normal(size=(3, GX.size, GY.size))
+
+    def one(f):
+        return piecewise_bicubic_evaluate(GX, GY, tensor_spline_coefficients(GX, GY, f), px, py)
+
+    together = piecewise_bicubic_evaluate(
+        GX, GY, tensor_spline_coefficients(GX, GY, np.moveaxis(fs, 0, -1)), px, py
+    )
+    np.testing.assert_allclose(jax.vmap(one)(fs), np.moveaxis(together, -1, 0), atol=1e-13)
+
+
+@pytest.mark.parametrize("bc", [("monotone", "monotone"), ("not-a-knot", "akima")])
+def test_tensor_spline_with_slope_rules_is_the_bicubic_hermite_patch(bc):
+    """A slope rule is not linear, so it is applied to the knot values and to the
+    x-slopes along y (the corner data f, f_x, f_y, f_xy of a bicubic Hermite patch),
+    as NTX's interp2d_at does; the reference nests SciPy's 1-D Hermite splines."""
+    rng = np.random.default_rng(46)
+    f = rng.normal(size=(GX.size, GY.size))
+    rules = {
+        "monotone": interpolate.PchipInterpolator,
+        "akima": lambda t, v, axis: interpolate.Akima1DInterpolator(
+            t, v, axis=axis, extrapolate=True
+        ),
+        "not-a-knot": lambda t, v, axis: interpolate.CubicSpline(t, v, axis=axis),
+    }
+    fx = rules[bc[0]](GX, f, axis=0)(GX, 1)
+    px, py = rng.uniform(-0.1, 2.1, 40), rng.uniform(-1.1, 1.1, 40)
+    c = tensor_spline_coefficients(GX, GY, f, bc=bc)
+    for i, j in ORDERS:
+        values, slopes = (rules[bc[1]](GY, g, axis=1)(py, j) for g in (f, fx))  # (nx, 40)
+        ref = [
+            interpolate.CubicHermiteSpline(GX, values[:, k], slopes[:, k])(px[k], i)
+            for k in range(40)
+        ]
+        got = piecewise_bicubic_evaluate(GX, GY, c, px, py, derivative=(i, j))
+        np.testing.assert_allclose(got, ref, atol=1e-11 * (1 + np.abs(ref).max()))
