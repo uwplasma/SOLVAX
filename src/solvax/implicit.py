@@ -100,6 +100,9 @@ def newton_krylov(
     forcing_alpha: float = 2.0,
     forcing_max: float = 0.9,
     fixed_work: bool = False,
+    line_search: bool = False,
+    max_backtracks: int = 20,
+    armijo: float = 1e-4,
 ) -> NewtonKrylovSolution:
     """Solve a nonlinear system with matrix-free Newton--GMRES.
 
@@ -137,7 +140,17 @@ def newton_krylov(
             inner GMRES slots, masking updates after convergence. This uses
             reverse-mode-compatible ``scan`` control flow for bounded-cost
             embedding in an outer scan. The default early-exit path is
-            unchanged.
+            unchanged. Exclusive with ``line_search``.
+        line_search: backtrack each step ``s`` of forcing ``eta`` by halving
+            until ``norm(F(x + s)) <= [1 - armijo (1 - eta)] norm(F(x))``,
+            updating ``eta <- 1 - (1 - eta) / 2`` with each halving
+            (Algorithm INB of Eisenstat and Walker 1994; condition (2.5) of
+            Pawlowski et al. 2006, with ``theta = 1/2``). A full step that
+            passes is taken unchanged. After ``max_backtracks`` halvings
+            without a pass the iteration stops at ``x`` unconverged, with
+            ``newton_iterations`` below ``max_steps``.
+        max_backtracks: halvings per Newton step (static).
+        armijo: the sufficient-decrease fraction ``t``.
 
     Returns:
         A :class:`NewtonKrylovSolution` with the final iterate and diagnostics.
@@ -145,8 +158,16 @@ def newton_krylov(
     References:
         S. C. Eisenstat and H. F. Walker, "Choosing the Forcing Terms in an
         Inexact Newton Method", SIAM J. Sci. Comput. 17, 16--32 (1996),
-        https://doi.org/10.1137/0917003.
+        https://doi.org/10.1137/0917003. S. C. Eisenstat and H. F. Walker,
+        "Globally Convergent Inexact Newton Methods", SIAM J. Optim. 4,
+        393--422 (1994), https://doi.org/10.1137/0804022. R. P. Pawlowski,
+        J. N. Shadid, J. P. Simonis and H. F. Walker, "Globalization
+        Techniques for Newton--Krylov Methods and Applications to the
+        Fully Coupled Solution of the Navier--Stokes Equations", SIAM Rev.
+        48, 700--721 (2006), eq. (2.5).
     """
+    if line_search and fixed_work:
+        raise ValueError("line_search uses a while_loop: not with fixed_work")
     if forcing not in ("constant", "eisenstat_walker"):
         raise ValueError(
             "forcing must be 'constant' or 'eisenstat_walker', "
@@ -202,6 +223,7 @@ def newton_krylov(
                     power=forcing_alpha,
                     eta_min=0.0,
                     eta_max=forcing_max,
+                    tolerance=tolerance,
                 )
                 current_forcing = jnp.where(
                     newton_iterations == 0,
@@ -222,17 +244,46 @@ def newton_krylov(
                 max_restarts=linear_max_restarts,
                 fixed_work=fixed_work,
             )
-            next_x = jax.tree.map(
-                lambda value, step: value + step, x, linear_solution.x
-            )
+            if not line_search:
+                next_x = jax.tree.map(
+                    lambda value, step: value + step, x, linear_solution.x
+                )
+                taken, stop = jnp.int32(1), jnp.array(False)
+            else:
+
+                def trial(theta):
+                    return jax.tree.map(
+                        lambda value, step: value + theta * step, x, linear_solution.x
+                    )
+
+                def failing(c):
+                    theta, eta, k, trial_norm = c
+                    bound = (1 - armijo * (1 - eta)) * residual_norm
+                    return (k < max_backtracks) & ~(trial_norm <= bound)
+
+                def halve(c):
+                    theta, eta, k, _ = c
+                    theta, eta = 0.5 * theta, 1 - 0.5 * (1 - eta)
+                    return theta, eta, k + 1, norm(residual_fn(trial(theta)))
+
+                one = jnp.ones((), residual_norm.dtype)
+                theta, eta, _, trial_norm = jax.lax.while_loop(
+                    failing, halve,
+                    (one, current_forcing, jnp.int32(0), norm(residual_fn(trial(one)))),
+                )
+                ok = trial_norm <= (1 - armijo * (1 - eta)) * residual_norm
+                next_x = jax.tree.map(
+                    lambda new, old: jnp.where(ok, new, old), trial(theta), x
+                )
+                taken, stop = ok.astype(jnp.int32), ~ok
             return (
                 next_x,
                 residual_norm,
                 current_forcing,
-                newton_iterations + 1,
+                newton_iterations + taken,
                 linear_iterations + linear_solution.iterations,
                 linear_converged & linear_solution.converged,
-                jnp.array(False),
+                stop,
             )
 
         def finish_fn(_):
@@ -435,19 +486,84 @@ def recycled_linear_solve(
     return _recycled_solve(operator, solver, transpose_solver, params, b)
 
 
-def _default_tangent_solve(g: Callable, y: jax.Array) -> jax.Array:
+DENSE_TANGENT_LIMIT = 1024
+"""Largest vector size whose default root tangent forms the dense Jacobian."""
+
+
+def _default_tangent_solve(
+    g: Callable,
+    y: jax.Array,
+    dense_limit: int = DENSE_TANGENT_LIMIT,
+    *,
+    precond: tuple[Callable | None, Callable | None] | None = None,
+    rtol: float | None = None,
+    restart: int | None = None,
+    max_restarts: int = 40,
+) -> jax.Array:
     """Solve the linearised system ``g(x) = y`` for the root tangent.
 
     ``g`` is the (linear) Jacobian-vector product of ``f`` at the root. For
-    scalars a single division suffices; for small vector systems the dense
-    Jacobian is materialised and solved with :func:`jnp.linalg.solve`. For
-    large systems pass a custom ``tangent_solve`` (e.g. a Krylov solve).
+    scalars a single division suffices. Up to ``dense_limit`` unknowns, and
+    without ``precond``, the dense Jacobian is materialised and solved with
+    :func:`jnp.linalg.solve`; otherwise restarted GMRES on ``g`` runs
+    matrix-free (memory ``O(n m)`` for a cycle of ``m``) to a relative
+    residual of ``rtol`` (default ``max(1e-10, 100 eps)``), right
+    preconditioned by ``M`` and its transposed system by ``M_T`` from
+    ``precond = (M, M_T)``, and the tangent is NaN if it does not converge.
+    ``M_T=None`` with a given ``M`` uses ``jax.linear_transpose(M)``. A
+    complex vector is solved as the real system of twice the size, so ``g``
+    (and ``M``) need only be real-linear (a residual with ``conj`` is
+    handled); a complex scalar uses the division and requires a holomorphic
+    residual.
     """
     y = jnp.asarray(y)
     if y.ndim == 0:
         return y / g(jnp.ones_like(y))
-    jac = jax.jacobian(g)(jnp.zeros_like(y))
-    return jnp.linalg.solve(jac, y)
+    options = dict(rtol=rtol, restart=restart, max_restarts=max_restarts)
+    if jnp.iscomplexobj(y):
+        # Solve the real 2n system, valid for any R-linear g (holomorphic or not).
+        n = y.size
+
+        def split(w: jax.Array) -> jax.Array:
+            return jnp.concatenate([w.real.ravel(), w.imag.ravel()])
+
+        def real(fn: Callable | None) -> Callable | None:
+            if fn is None:
+                return None
+            return lambda u: split(fn((u[:n] + 1j * u[n:]).reshape(y.shape)))
+
+        pair = None if precond is None else (real(precond[0]), real(precond[1]))
+        v = _default_tangent_solve(
+            real(g), split(y), 2 * dense_limit, precond=pair, **options
+        )
+        return (v[:n] + 1j * v[n:]).reshape(y.shape)
+    if precond is None and y.size <= dense_limit:
+        jac = jax.jacobian(g)(jnp.zeros_like(y))
+        return jnp.linalg.solve(jac, y)
+    if rtol is None:
+        rtol = max(1e-10, 100 * float(jnp.finfo(y.dtype).eps))
+    m, m_t = (None, None) if precond is None else precond
+    if m is not None and m_t is None:
+
+        def m_t(v: jax.Array) -> jax.Array:
+            try:
+                return jax.linear_transpose(m, v)(v)[0]
+            except NotImplementedError as error:
+                raise ValueError(
+                    "tangent_precond: M is not linear, so M_T=None cannot "
+                    "transpose it; pass M_T"
+                ) from error
+
+    def krylov(pc: Callable | None, matvec: Callable, b: jax.Array) -> jax.Array:
+        sol = gmres(
+            matvec, b, precond=pc, rtol=rtol, max_restarts=max_restarts,
+            restart=min(50, b.size) if restart is None else restart,
+        )
+        return jnp.where(sol.converged, sol.x, jnp.nan)
+
+    return jax.lax.custom_linear_solve(
+        g, y, partial(krylov, m), transpose_solve=partial(krylov, m_t)
+    )
 
 
 def root_solve(
@@ -456,7 +572,13 @@ def root_solve(
     solver: Callable,
     *,
     tangent_solve: Callable | None = None,
-) -> jax.Array:
+    dense_limit: int = DENSE_TANGENT_LIMIT,
+    tangent_precond: tuple | Callable | None = None,
+    tangent_rtol: float | None = None,
+    tangent_restart: int | None = None,
+    tangent_max_restarts: int = 40,
+    has_aux: bool = False,
+) -> Any:
     """Differentiable root find with a user-supplied black-box rootfinder.
 
     Finds ``x`` with ``f(x) = 0`` by calling ``solver(f, x0)``, and registers
@@ -474,18 +596,374 @@ def root_solve(
         x0: initial guess passed to ``solver``.
         solver: callable ``solver(f, x0) -> x_root``, e.g. a Newton loop.
             Treated as a black box (never differentiated through), but must
-            be traceable by JAX.
+            be traceable by JAX. With ``has_aux=True`` it returns
+            ``(x_root, aux)``.
         tangent_solve: optional callable ``tangent_solve(g, y) -> x`` solving
             the linearised system ``g(x) = y``, where ``g`` is the Jacobian
             of ``f`` at the root as a linear map. Defaults to a scalar
-            division for scalar problems and a dense
-            :func:`jnp.linalg.solve` of the materialised Jacobian for small
-            vector systems.
+            division for scalar problems, a dense :func:`jnp.linalg.solve`
+            of the materialised Jacobian up to ``dense_limit`` unknowns, and
+            matrix-free restarted GMRES above it, whose tangent is NaN when
+            GMRES does not reach a relative residual of ``tangent_rtol``
+            (default ``max(1e-10, 100 eps)``). The limit is not a cost crossover; it keeps
+            the dense solve, which never gives NaN on a nonsingular
+            Jacobian, where it is affordable: unpreconditioned GMRES is
+            cheaper on a well-conditioned Jacobian but returns NaN on a hard one (even a non-normal
+            Jacobian of condition 1e2), where the remedy is
+            ``dense_limit=n``, ``tangent_precond`` or a ``tangent_solve``. Complex
+            vector roots may be non-holomorphic (``conj`` in ``f``): they
+            are solved as the real system of size ``2n``. Complex scalar
+            roots require a holomorphic ``f``.
+        dense_limit: largest number of unknowns for which the default
+            tangent forms the dense ``n x n`` Jacobian (static). Ignored
+            when ``tangent_solve`` or ``tangent_precond`` is given.
+        tangent_precond: right preconditioner of the default GMRES tangent,
+            which it then selects at every size: a pair ``(M, M_T)`` of
+            callables ``v -> M^{-1} v`` and ``v -> M^{-T} v`` (``M_T`` for
+            the transposed system of reverse mode), or a factory
+            ``x_root -> (M, M_T)`` called once with the root, so a
+            preconditioner built from the root costs no second solve.
+            ``M_T=None`` takes ``jax.linear_transpose`` of ``M``, which
+            must then be linear. ``M`` acts on arrays shaped like ``x``;
+            for a complex ``x`` it must be real-linear and ``M_T`` is its
+            adjoint (conjugate transpose), since the tangent is the real
+            ``2n`` system. Exclusive with ``tangent_solve``.
+        tangent_rtol: GMRES relative residual of the default tangent.
+        tangent_restart: GMRES cycle (default ``min(50, size)``).
+        tangent_max_restarts: GMRES cycles before the tangent is NaN.
+        has_aux: ``solver`` returns ``(x_root, aux)`` and so does this
+            function; ``aux`` (iterations, residual, status) carries a zero
+            derivative. Before JAX 0.7 an integer or boolean ``aux`` fails
+            (in ``jax.lax.custom_root``): give it a floating dtype.
 
     Returns:
         The root ``x``, differentiable w.r.t. the parameters closed over by
-        ``f``.
+        ``f``, or ``(x, aux)`` with ``has_aux=True``.
     """
-    if tangent_solve is None:
-        tangent_solve = _default_tangent_solve
-    return jax.lax.custom_root(f, x0, solver, tangent_solve)
+    if tangent_solve is not None and tangent_precond is not None:
+        raise ValueError("pass tangent_solve or tangent_precond, not both")
+    options = dict(
+        rtol=tangent_rtol, restart=tangent_restart,
+        max_restarts=tangent_max_restarts,
+    )
+    if tangent_precond is None:
+        if tangent_solve is None:
+            tangent_solve = partial(
+                _default_tangent_solve, dense_limit=dense_limit, **options
+            )
+        return jax.lax.custom_root(f, x0, solver, tangent_solve, has_aux=has_aux)
+    factory = (
+        tangent_precond if callable(tangent_precond)
+        else lambda _: tuple(tangent_precond)
+    )
+    # Solve once for the root, build the pair there, then let custom_root
+    # differentiate (to any order) with a no-op solver returning that root.
+    # The pair enters custom_root's tangent as a constant, so derivatives of
+    # M (and of values it closes over) are not taken: a converged tangent
+    # does not depend on its preconditioner.
+    found = jax.lax.stop_gradient(
+        jax.lax.custom_root(f, x0, solver, lambda g, y: y, has_aux=has_aux)
+    )
+    precond = factory(found[0] if has_aux else found)
+    tangent = partial(_default_tangent_solve, precond=precond, **options)
+    return jax.lax.custom_root(f, x0, lambda *_: found, tangent, has_aux=has_aux)
+
+
+ROOT_CONVERGED = 0
+"""Status of :func:`certified_root`: the residual reached ``tol``."""
+ROOT_MAX_ITER = 1
+"""Status of :func:`certified_root`: ``max_iter`` steps without reaching ``tol``."""
+ROOT_STAGNATED = 2
+"""Status of :func:`certified_root`: no step lowers the residual (or no sign change)."""
+
+
+class RootResult(NamedTuple):
+    """Result of :func:`certified_root`.
+
+    ``root`` is differentiable; its derivative is NaN when ``converged`` is
+    false. ``residual`` is ``max |f(root)|``. ``iterations`` is ``-1`` for a
+    user ``solver``, which does not report it.
+    """
+
+    root: jax.Array
+    residual: jax.Array
+    iterations: jax.Array
+    converged: jax.Array
+    status: jax.Array
+
+
+@jax.custom_jvp
+def _nan_unless(x: jax.Array, ok: jax.Array) -> jax.Array:
+    return x
+
+
+@_nan_unless.defjvp
+def _nan_unless_jvp(primals, tangents):
+    x, ok = primals
+    return x, tangents[0] * jnp.where(ok, 1.0, jnp.nan).astype(x.dtype)
+
+
+def _value_and_slope(f, x):
+    return jax.jvp(f, (x,), (jnp.ones_like(x),))
+
+
+def _scalar_newton(f, x0, bracket, accept, max_iter, damped):
+    """Newton for a scalar root: rtsafe bisection inside ``bracket``, else halving on ``|f|``.
+
+    ``accept(x, fx, dfx)`` is the stopping test. Inside a bracket a Newton
+    step is replaced by bisection when it leaves the sign change or is not
+    at most half the previous step (Press et al., Numerical Recipes, rtsafe),
+    so the iteration count is bounded by that of bisection.
+    """
+
+    def step(x, fx, dfx, lo, hi, dxold):
+        dx = fx / dfx
+        xn = x - dx
+        if bracket is not None:
+            a, b = jnp.minimum(lo, hi), jnp.maximum(lo, hi)
+            newton = jnp.isfinite(xn) & (xn > a) & (xn < b)
+            newton = newton & (2.0 * jnp.abs(dx) <= jnp.abs(dxold))
+            xn = jnp.where(newton, xn, 0.5 * (lo + hi))
+            fn, dfn = _value_and_slope(f, xn)
+            return xn, fn, dfn, jnp.abs(xn - x), True
+        if damped:
+
+            def halve(c):
+                t = c[0] * 0.5
+                return t, f(x - t * dx)
+
+            def worse(c):
+                t, fn = c
+                return (t > 2.0**-30) & ~(jnp.abs(fn) < jnp.abs(fx))
+
+            one = jnp.ones((), jnp.abs(x).dtype)
+            t, fn = jax.lax.while_loop(worse, halve, (one, f(xn)))
+            xn = x - t * dx
+        fn, dfn = _value_and_slope(f, xn)
+        ok = jnp.isfinite(xn) & jnp.isfinite(fn) & (jnp.abs(fn) < jnp.abs(fx))
+        if not damped:
+            ok = jnp.isfinite(xn) & jnp.isfinite(fn)
+        # Keep the last finite iterate when the step fails (f' = 0, overflow).
+        keep = ~ok
+        xn = jnp.where(keep, x, xn)
+        return xn, jnp.where(keep, fx, fn), jnp.where(keep, dfx, dfn), dxold, ok
+
+    def body(c):
+        x, fx, dfx, lo, hi, dxold, it, _ = c
+        xn, fn, dfn, dxold, ok = step(x, fx, dfx, lo, hi, dxold)
+        if bracket is not None:
+            same = jnp.sign(fn) == jnp.sign(f(lo))
+            lo, hi = jnp.where(same, xn, lo), jnp.where(same, hi, xn)
+        status = jnp.where(accept(xn, fn, dfn), ROOT_CONVERGED, jnp.where(ok, -1, ROOT_STAGNATED))
+        return xn, fn, dfn, lo, hi, dxold, it + 1, status
+
+    def cond(c):
+        return (c[7] < 0) & (c[6] < max_iter)
+
+    status0 = jnp.asarray(-1)
+    dxold = jnp.asarray(jnp.inf, jnp.abs(x0).dtype)
+    lo = hi = x0
+    if bracket is not None:
+        lo, hi = (jnp.asarray(b, x0.dtype) for b in bracket)
+        status0 = jnp.where(jnp.sign(f(lo)) == jnp.sign(f(hi)), ROOT_STAGNATED, status0)
+        out_of = (x0 < jnp.minimum(lo, hi)) | (x0 > jnp.maximum(lo, hi))
+        x0 = jnp.where(out_of, 0.5 * (lo + hi), x0)
+        dxold = jnp.abs(hi - lo)
+    fx0, dfx0 = _value_and_slope(f, x0)
+    status0 = jnp.where((status0 < 0) & accept(x0, fx0, dfx0), ROOT_CONVERGED, status0)
+    c = (x0, fx0, dfx0, lo, hi, dxold, jnp.zeros((), jnp.int32), status0)
+    x, fx, dfx, lo, hi, dxold, it, status = jax.lax.while_loop(cond, body, c)
+    # One more Newton step, kept if it lowers |f|: the stopping test alone
+    # leaves the root at tol / |f'| when Newton has just entered its basin.
+    xp, fp, _, _, _ = step(x, fx, dfx, lo, hi, jnp.asarray(jnp.inf, dxold.dtype))
+    x = jnp.where(jnp.isfinite(fp) & (jnp.abs(fp) < jnp.abs(fx)), xp, x)
+    # Float aux: JAX before 0.7 gives custom_root's integer aux an int tangent.
+    status = jnp.where(status < 0, ROOT_MAX_ITER, status)
+    return x, jnp.stack([it, status]).astype(jnp.abs(x).dtype)
+
+
+def _complex_scalar_tangent(g, y, dense_limit=DENSE_TANGENT_LIMIT):
+    """Complex scalar tangent as the real 2 x 2 system (valid without holomorphy)."""
+    return _default_tangent_solve(lambda u: g(u[0])[None], y[None], dense_limit)[0]
+
+
+def certified_root(
+    f: Callable,
+    x0: jax.Array,
+    *,
+    solver: Callable | None = None,
+    bracket: tuple | None = None,
+    tol: jax.Array | float | None = None,
+    max_iter: int = 100,
+    damped: bool = True,
+    tangent_solve: Callable | None = None,
+    dense_limit: int = DENSE_TANGENT_LIMIT,
+    tangent_precond: tuple | Callable | None = None,
+    tangent_rtol: float | None = None,
+    tangent_restart: int | None = None,
+    tangent_max_restarts: int = 40,
+) -> RootResult:
+    """Root of ``f`` with its residual and status; the derivative is NaN unless converged.
+
+    The root is differentiated by the implicit rule of :func:`root_solve`.
+    Unlike :func:`root_solve`, a solver that stops short (for instance one
+    that returns its start) is reported, and the derivative of an
+    unconverged root is NaN.
+
+    Certification is by residual. A function with no root can be reported
+    converged where ``|f|`` falls below the tolerance (``exp(z)`` far to the
+    left). A double root converges to about the square root of the
+    tolerance and its slope is unbounded. Arrays only, no pytrees. Under
+    ``vmap`` the batch iterates until its slowest member stops.
+
+    Args:
+        f: residual, ``f(x)`` of the shape of ``x``. The built-in Newton
+            iteration on a complex scalar assumes a holomorphic ``f``; the
+            derivative of the root is correct for any ``f`` (it is solved as
+            the real 2 x 2 system).
+        x0: start.
+        solver: optional ``solver(f, x0) -> x`` for arrays of any shape; it
+            then needs an explicit ``tol``. When omitted, ``x0`` must be a
+            scalar and a built-in Newton iteration runs: inside ``bracket``
+            (real roots), bisection replaces a Newton step that leaves the
+            current sign change or is not at most half the previous step, so
+            it needs no more steps than bisection; without ``bracket`` (real
+            or complex), the step is halved until ``|f|`` decreases, or taken
+            whole when ``damped=False``. Usable under ``jit`` and ``vmap``.
+        bracket: optional ``(a, b)`` with ``f(a) f(b) < 0`` (real scalars only).
+            Without a sign change the status is ``ROOT_STAGNATED``. A start
+            outside it is moved to its midpoint.
+        tol: absolute bound on ``max |f(root)|``; may be a traced value.
+            Required with ``solver``. For the built-in solver the default
+            certifies the Newton correction at the returned root,
+            ``|f| <= 100 eps max(1, |x|) |f'|``; where ``f'`` is zero or not
+            finite the root is converged only if ``f(x) == 0``.
+        max_iter: built-in iteration limit (static).
+        damped: halve Newton steps that do not lower ``|f|`` (no bracket).
+        tangent_solve, dense_limit: as in :func:`root_solve`.
+        tangent_precond, tangent_rtol, tangent_restart, tangent_max_restarts: as
+            in :func:`root_solve`. These GMRES keywords apply to vector roots; a scalar root's
+            tangent is a division (a 2 x 2 solve if complex), so a scalar
+            start with ``tangent_precond`` raises and the other three are
+            unused.
+
+    Returns:
+        :class:`RootResult` with ``status`` one of ``ROOT_CONVERGED``,
+        ``ROOT_MAX_ITER``, ``ROOT_STAGNATED``. ``residual`` is differentiable:
+        its derivative is that of ``|f|`` in the parameters at the fixed root.
+    """
+    x0 = jnp.asarray(x0)
+    if bracket is not None and (jnp.iscomplexobj(x0) or x0.ndim):
+        raise ValueError("bracket needs a real scalar start")
+    if solver is not None and tol is None:
+        raise ValueError("certified_root with solver= needs an explicit tol on max |f(root)|")
+    if solver is None and x0.ndim:
+        raise ValueError("the built-in solver is scalar; pass solver= for a vector root")
+    if tangent_precond is not None and not x0.ndim:
+        raise ValueError("tangent_precond applies to vector roots, not to a scalar start")
+    if tol is None:
+        eps = 100 * jnp.finfo(x0.dtype).eps
+
+        def accept(x, fx, dfx):
+            scale = eps * jnp.maximum(1.0, jnp.abs(x)) * jnp.abs(dfx)
+            return (fx == 0) | (jnp.isfinite(dfx) & (jnp.abs(fx) <= scale))
+
+    else:
+        tol = jax.lax.stop_gradient(tol)
+
+        def accept(x, fx, dfx):
+            return jnp.max(jnp.abs(fx)) <= tol
+
+    if solver is None:
+
+        def solve(g, x):
+            return _scalar_newton(g, x, bracket, accept, max_iter, damped)
+
+    else:
+
+        def solve(g, x):
+            return solver(g, x), jnp.full((2,), -1.0, jnp.abs(x0).dtype)
+
+    if tangent_solve is None and jnp.iscomplexobj(x0) and x0.ndim == 0:
+        tangent_solve = partial(_complex_scalar_tangent, dense_limit=dense_limit)
+    x, aux = root_solve(
+        f, x0, solve, tangent_solve=tangent_solve, dense_limit=dense_limit,
+        tangent_precond=tangent_precond, tangent_rtol=tangent_rtol,
+        tangent_restart=tangent_restart, tangent_max_restarts=tangent_max_restarts,
+        has_aux=True,
+    )
+    iterations, status = jax.lax.stop_gradient(aux).astype(jnp.int32)
+    xs = jax.lax.stop_gradient(x)
+    fr = f(xs)
+    if solver is None and tol is None:
+        dfr = _value_and_slope(f, xs)[1]
+    else:
+        dfr = jnp.zeros_like(fr)
+    residual = jnp.max(jnp.abs(fr))
+    converged = accept(xs, fr, dfr) & jnp.all(jnp.isfinite(xs))
+    status = jnp.where(converged, ROOT_CONVERGED, jnp.where(status < 0, ROOT_STAGNATED, status))
+    status = jnp.where(~converged & (status == ROOT_CONVERGED), ROOT_STAGNATED, status)
+    status = status.astype(jnp.int32)
+    return RootResult(_nan_unless(x, converged), residual, iterations, converged, status)
+
+
+def newton_krylov_root(
+    residual_fn: Callable[[jax.Array], jax.Array],
+    x0: jax.Array,
+    *,
+    precond: Callable[[jax.Array], jax.Array] | None = None,
+    precond_transpose: Callable[[jax.Array], jax.Array] | None = None,
+    tangent_precond: tuple | Callable | None = None,
+    tangent_rtol: float | None = None,
+    tangent_restart: int | None = None,
+    tangent_max_restarts: int = 40,
+    dense_limit: int = DENSE_TANGENT_LIMIT,
+    **newton_options: Any,
+) -> RootResult:
+    """:func:`newton_krylov` whose root is differentiable by the implicit rule.
+
+    The Newton iterations are not differentiated: the root goes through
+    :func:`root_solve`, so ``jax.grad``, ``jvp``, ``vmap`` and higher
+    derivatives work with the parameters closed over by ``residual_fn``. A
+    forward ``precond`` (``v -> M^{-1} v``, fixed, not state dependent) also
+    preconditions the GMRES tangent; reverse mode then needs
+    ``precond_transpose`` (``v -> M^{-T} v``), else ``jax.linear_transpose``
+    of ``precond``, which must be linear. ``tangent_precond`` (a pair or a
+    factory of the root, as in :func:`root_solve`) overrides that. Without
+    either, the tangent is the default of :func:`root_solve` (dense up to
+    ``dense_limit``, unpreconditioned GMRES above).
+
+    Arrays only. ``newton_options`` go to :func:`newton_krylov` (``rtol``,
+    ``max_steps``, ``line_search``, ...). The result follows
+    :func:`certified_root`: ``residual`` is ``max |F(root)|``, ``converged``
+    is the Newton stopping test, the root's derivative is NaN when it fails,
+    and ``status`` is ``ROOT_MAX_ITER`` after ``max_steps`` updates and
+    ``ROOT_STAGNATED`` when the iteration stopped before ``max_steps``:
+    the line search found no acceptable step (``x`` is kept), or an inner
+    GMRES did not converge (its step is taken and the iteration then stops,
+    as in :func:`newton_krylov`). A tangent GMRES that does not converge
+    leaves the status as it is and makes the derivative NaN.
+    """
+    if tangent_precond is None and precond is not None:
+        tangent_precond = (precond, precond_transpose)
+    max_steps = newton_options.get("max_steps", 20)
+
+    def solve(f, x):
+        sol = newton_krylov(f, x, precond=precond, **newton_options)
+        info = jnp.stack([sol.newton_iterations, sol.converged & jnp.all(jnp.isfinite(sol.x))])
+        return sol.x, info.astype(jnp.abs(sol.x).dtype)
+
+    x, info = root_solve(
+        residual_fn, jnp.asarray(x0), solve, dense_limit=dense_limit,
+        tangent_precond=tangent_precond, tangent_rtol=tangent_rtol,
+        tangent_restart=tangent_restart, tangent_max_restarts=tangent_max_restarts,
+        has_aux=True,
+    )
+    iterations, ok = jax.lax.stop_gradient(info)
+    converged = ok > 0
+    iterations = iterations.astype(jnp.int32)
+    status = jnp.where(
+        converged, ROOT_CONVERGED, jnp.where(iterations >= max_steps, ROOT_MAX_ITER, ROOT_STAGNATED)
+    ).astype(jnp.int32)
+    residual = jnp.max(jnp.abs(residual_fn(jax.lax.stop_gradient(x))))
+    return RootResult(_nan_unless(x, converged), residual, iterations, converged, status)
