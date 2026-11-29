@@ -112,32 +112,35 @@ def test_bad_pivot_falls_back_to_dense_and_reports():
     F = (jnp.zeros((n, 1, 1)), jnp.asarray(diag), upper)
     G = (jnp.zeros((n, 1, 1)), jnp.ones((n, 1, 1)), jnp.zeros((n, 1, 1)))
     values = sla.eigh(*_dense_pencil(F, G), eigvals_only=True)
-    result = sx.generalized_eigenpairs(F, G, 0.7, 2)
+    result = sx.generalized_eigenpairs(F, G, 0.7, 2, dense_limit=n)
     assert bool(result.fallback) and bool(result.converged)
     np.testing.assert_allclose(result.values, _nearest(values, 0.7, 2), atol=1e-12)
     # derivative through the dense path
     dF = (jnp.zeros_like(upper), jnp.asarray(rng.normal(size=(n, 1, 1))), upper * 0)
     _, dv = jax.jvp(
-        lambda t: sx.generalized_eigenpairs(_along(F, dF, t), G, 0.7, 2).values, (0.0,), (1.0,)
+        lambda t: sx.generalized_eigenpairs(_along(F, dF, t), G, 0.7, 2, dense_limit=n).values,
+        (0.0,),
+        (1.0,),
     )
     h = 1e-6
     fd = (
-        sx.generalized_eigenpairs(_along(F, dF, h), G, 0.7, 2).values
-        - sx.generalized_eigenpairs(_along(F, dF, -h), G, 0.7, 2).values
+        sx.generalized_eigenpairs(_along(F, dF, h), G, 0.7, 2, dense_limit=n).values
+        - sx.generalized_eigenpairs(_along(F, dF, -h), G, 0.7, 2, dense_limit=n).values
     ) / (2 * h)
     np.testing.assert_allclose(dv, fd, atol=1e-8)
-    # without the dense path the breakdown is reported, not hidden
-    off = sx.generalized_eigenpairs(F, G, 0.7, 2, dense_limit=0)
-    assert not bool(off.fallback) and not bool(off.converged)
+    # without the dense path (the default) the breakdown is reported, not hidden
+    off = sx.generalized_eigenpairs(F, G, 0.7, 2)
+    assert bool(off.fallback) and not bool(off.converged)
 
 
 def test_invertible_indefinite_two_by_two_pencil():
     """``[[0, 1], [1, 0]]`` has eigenvalues +-1 although its first Schur pivot is zero."""
     F = (jnp.zeros((2, 1, 1)), jnp.zeros((2, 1, 1)), jnp.array([[[1.0]], [[0.0]]]))
     G = (jnp.zeros((2, 1, 1)), jnp.ones((2, 1, 1)), jnp.zeros((2, 1, 1)))
-    result = sx.generalized_eigenpairs(F, G, 0.0, 2)
+    result = sx.generalized_eigenpairs(F, G, 0.0, 2, dense_limit=2)
     np.testing.assert_allclose(result.values, [-1.0, 1.0], atol=1e-14)
     assert bool(result.fallback) and bool(result.converged)
+    assert float(result.excluded_residual) == 0.0 and float(result.gap) == np.inf  # all selected
 
 
 def test_lower_is_ignored_and_diag_is_hermitized():
@@ -409,3 +412,160 @@ def test_target_between_an_isolated_and_an_accumulating_eigenvalue_converges():
     assert bool(result.converged) and int(result.iterations) < 100
     np.testing.assert_allclose(np.asarray(result.values), want, rtol=1e-12)
     assert float(result.gap) > 0.0
+
+
+def _kronecker_pencil(n, m):
+    """``F = T_n (x) I_m + M_n (x) T_m``, ``G = M_n (x) I_m`` with its closed-form spectrum.
+
+    ``T = tridiag(-1, 2, -1)`` and the linear finite-element mass ``M = tridiag(1, 4, 1) / 6``
+    share the eigenvectors ``s_k = sin(i k pi / (n + 1))``, with eigenvalues
+    ``lam_k = 2 - 2 cos(k pi / (n + 1))`` and ``mu_k = (4 + 2 cos(k pi / (n + 1))) / 6``
+    (LeVeque, Finite Difference Methods, 2007, section 2.10), so that
+    ``F (s_j (x) s_k) = (lam_j / mu_j + lam_k) G (s_j (x) s_k)``.
+    """
+    theta_n, theta_m = (np.arange(1, k + 1) * np.pi / (k + 1) for k in (n, m))
+    t_m = 2 * np.eye(m) - np.eye(m, k=1) - np.eye(m, k=-1)
+    ones = np.ones((n, 1, 1))
+    F = (ones * (-np.eye(m) + t_m / 6), ones * (2 * np.eye(m) + 4 * t_m / 6))
+    G = (ones * np.eye(m) / 6, ones * 4 * np.eye(m) / 6)
+    mu = (4 + 2 * np.cos(theta_n)) / 6
+    spectrum = ((2 - 2 * np.cos(theta_n)) / mu)[:, None] + (2 - 2 * np.cos(theta_m))[None, :]
+    s_n = np.sin(np.outer(np.arange(1, n + 1), theta_n))
+    s_m = np.sin(np.outer(np.arange(1, m + 1), theta_m))
+    vectors = np.einsum("ij,ck->icjk", s_n, s_m)  # (block i, component c, pair j, k)
+    triple = [tuple(jnp.asarray(a) for a in (off, d, off)) for off, d in (F, G)]
+    return *triple, spectrum, mu, vectors
+
+
+@pytest.mark.parametrize("n,m", [(200, 1), (40, 3)])
+def test_kronecker_pencil_eigenvalues_match_closed_form(n, m):
+    F, G, spectrum, _, _ = _kronecker_pencil(n, m)
+    result = sx.generalized_eigenpairs(F, G, 3.0, 4)
+    want = _nearest(spectrum.ravel(), 3.0, 4)
+    # Hermitian pencil: |lam - theta| <= ||F y - theta G y||_2 / (lambda_min(G) ||y||_2), with
+    # lambda_min(G) > 1/3; the residual is reported in the infinity norm, which bounds the
+    # 2-norm ratio within a factor sqrt(n m).
+    Fd, Gd = _dense_pencil(F, G)
+    scale = np.abs(Fd).sum(1).max() + np.abs(want) * np.abs(Gd).sum(1).max()
+    bound = 3 * np.sqrt(n * m) * np.asarray(result.residuals) * scale
+    assert bool(result.converged)
+    assert np.all(np.abs(np.asarray(result.values) - want) <= bound)
+
+
+@pytest.mark.parametrize("n,m", [(200, 1), (40, 3)])
+def test_block_thomas_on_shifted_kronecker_pencil_matches_closed_form(n, m):
+    # (F - sigma G) v = mu_j (Lam - sigma) v for every Kronecker eigenvector v.
+    F, G, spectrum, mu, vectors = _kronecker_pencil(n, m)
+    shifted = tuple(f - 3.0 * g for f, g in zip(F, G, strict=True))
+    eig = mu[:, None] * (spectrum - 3.0)
+    x = sx.block_thomas(*shifted, jnp.asarray(vectors.reshape(n, m, n * m)))
+    want = (vectors / eig).reshape(n, m, n * m)
+    # Forward error of a backward-stable solve: kappa eps per column, with a margin of 100.
+    kappa = np.abs(eig).max() / np.abs(eig).min()
+    err = np.abs(np.asarray(x) - want).max((0, 1)) / np.abs(want).max((0, 1))
+    assert err.max() < 100 * kappa * np.finfo(float).eps
+
+
+def _diagonal(lam):
+    """``F = diag(lam)``, ``G = I`` as 1 x 1 blocks: the eigenvalues are ``lam`` exactly."""
+    z = jnp.zeros((lam.size, 1, 1))
+    return (z, jnp.asarray(lam).reshape(-1, 1, 1), z), (z, jnp.ones((lam.size, 1, 1)), z)
+
+
+def test_converged_certifies_the_nearest_excluded_pair():
+    """Diagonal pencil of plan section 8.9, eigenvalues ``1e-3`` and ``linspace(1, 10, 191)``: the
+    selected pair converges in the first sweep, the excluded one at ``lam = 1`` does not, so one
+    extra sweep (``max_iter=1``) must not report ``converged``; with room to iterate it does."""
+    lam = np.concatenate([[1e-3], np.linspace(1.0, 10.0, 191)])
+    F, G = _diagonal(lam)
+    short = sx.generalized_eigenpairs(F, G, 0.0, 1, 1e-10, 1, 0)
+    assert float(short.residuals.max()) <= 1e-10 < float(short.excluded_residual)
+    assert not bool(short.converged)
+    full = sx.generalized_eigenpairs(F, G, 0.0, 1, 1e-10, 100, 0)
+    assert bool(full.converged) and float(full.excluded_residual) <= 1e-10
+    np.testing.assert_allclose(np.asarray(full.values), [1e-3], rtol=1e-12)
+    np.testing.assert_allclose(float(full.gap), 1.0 - 1e-3, rtol=1e-9)
+
+
+def test_excluded_pair_in_a_cluster_keeps_converged_false():
+    """Three values at the target, then 397 in ``[0.6, 0.61]``: the nearest excluded Ritz pair sits
+    in the cluster and converges at a ratio near one, so the selected pairs pass ``tol`` after any
+    number of sweeps while the excluded one needs about 12 (SOLVAX 0.36.2 reported ``converged``
+    at sweep 1 with an excluded residual of 2.9e-4)."""
+    F, G = _diagonal(np.concatenate([[0.4999, 0.5, 0.5001], np.linspace(0.6, 0.61, 397)]))
+    for max_iter in range(4):
+        r = sx.generalized_eigenpairs(F, G, 0.50003, 3, 1e-10, max_iter, 0)
+        assert float(r.residuals.max()) <= 1e-10 < float(r.excluded_residual)
+        assert not bool(r.converged)
+    r = sx.generalized_eigenpairs(F, G, 0.50003, 3, 1e-10, 100, 0)
+    assert bool(r.converged) and float(r.excluded_residual) <= 1e-10
+    assert int(r.iterations) + 1 <= 13
+    np.testing.assert_allclose(np.asarray(r.values), [0.4999, 0.5, 0.5001], rtol=1e-12)
+
+
+def test_excluded_residual_under_jit_vmap_and_derivatives(pencil):
+    """The new field rides through ``jit`` and ``vmap``; value derivatives are unchanged in both
+    modes; positional access to the earlier fields is unchanged."""
+    F0, F1, G0, G1 = pencil
+    run = jax.jit(lambda t: sx.generalized_eigenpairs(_along(F0, F1, t), G0, TARGET, COUNT))
+    batched = jax.vmap(run)(jnp.array([0.0, 0.1]))
+    assert batched.excluded_residual.shape == (2,)
+    assert bool((batched.excluded_residual <= 1e-10).all()) and bool(batched.converged.all())
+    r = run(0.0)
+    # positions 0-7 keep their meaning: compare with a separate eager call, read by name
+    eager = sx.generalized_eigenpairs(F0, G0, TARGET, COUNT)
+    assert len(r) == 10  # probe_residual is the tenth
+    for i, name in enumerate(sx.EigenpairResult._fields[:8]):
+        np.testing.assert_allclose(r[i], getattr(eager, name), rtol=1e-9, atol=1e-12, err_msg=name)
+    total = lambda t: run(t).values.sum()  # noqa: E731
+    h = 1e-6
+    fd = (total(h) - total(-h)) / (2 * h)
+    np.testing.assert_allclose(jax.grad(total)(0.0), fd, rtol=1e-6)
+    np.testing.assert_allclose(jax.jvp(total, (0.0,), (1.0,))[1], fd, rtol=1e-6)
+
+
+def _lu_shapes(jaxpr):
+    """Operand shapes of every ``lu`` primitive in a closed jaxpr, sub-jaxprs included."""
+    shapes = []
+    for eqn in jaxpr.eqns:
+        if eqn.primitive.name == "lu":
+            shapes.append(tuple(eqn.invars[0].aval.shape))
+        for value in eqn.params.values():
+            for sub in value if isinstance(value, (tuple, list)) else (value,):
+                sub = getattr(sub, "jaxpr", sub)  # a ClosedJaxpr holds its Jaxpr
+                if hasattr(sub, "eqns"):
+                    shapes += _lu_shapes(sub)
+    return shapes
+
+
+def test_default_compiles_no_dense_lu_under_vmap():
+    """Gate of S4: ``vmap`` over 8 targets with the default ``dense_limit`` compiles no LU of
+    size ``n_blocks * m``; a ``cond`` under ``vmap`` would run it on every call."""
+    n, m = 100, 2  # 200 unknowns, below the former default of 2048
+    rng = np.random.default_rng(4)
+    F, G = _band(rng, n, m, False), _band(rng, n, m, False, 4 * m)
+    run = lambda t: sx.generalized_eigenpairs(F, G, t, 2).values  # noqa: E731
+    jaxpr = jax.make_jaxpr(jax.vmap(run))(jnp.linspace(-1.0, 1.0, 8)).jaxpr
+    assert (n * m, n * m) not in [s[-2:] for s in _lu_shapes(jaxpr)]
+    explicit = lambda t: sx.generalized_eigenpairs(F, G, t, 2, dense_limit=n * m).values  # noqa: E731
+    jaxpr = jax.make_jaxpr(jax.vmap(explicit))(jnp.linspace(-1.0, 1.0, 8)).jaxpr
+    assert (n * m, n * m) in [s[-2:] for s in _lu_shapes(jaxpr)]  # opt-in still compiles it
+
+
+def test_probe_failure_is_reported_at_any_size():
+    """``fallback`` is the probe's verdict and ``probe_residual`` its value, with or without the
+    dense path."""
+    n = 14
+    rng = np.random.default_rng(2)
+    diag = rng.normal(size=(n, 1, 1))
+    diag[-1] = 0.7  # singular last Schur pivot at sigma = 0.7 (as in the dense fallback test)
+    F = (jnp.zeros((n, 1, 1)), jnp.asarray(diag), jnp.asarray(rng.normal(size=(n, 1, 1))))
+    G = (jnp.zeros((n, 1, 1)), jnp.ones((n, 1, 1)), jnp.zeros((n, 1, 1)))
+    bound = np.sqrt(np.finfo(float).eps)
+    for limit in (0, n):
+        r = sx.generalized_eigenpairs(F, G, 0.7, 2, dense_limit=limit)
+        assert bool(r.fallback) and not float(r.probe_residual) <= bound
+        assert bool(r.converged) == (limit == n)
+    F, G = _band(rng, 10, 3, False), _band(rng, 10, 3, False, 12)
+    r = sx.generalized_eigenpairs(F, G, 0.2, 2)
+    assert not bool(r.fallback) and float(r.probe_residual) <= bound
