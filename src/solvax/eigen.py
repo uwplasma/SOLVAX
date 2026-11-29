@@ -610,13 +610,14 @@ def generalized_eigenpairs(
         count: number of eigenpairs, at most ``n_blocks * m``.
         tol: relative residual to stop at; None (the default) means ``max(1e-10, 100 eps)``
             of the pencil's dtype (1e-10 in float64, 1.2e-5 in float32).
-        max_iter: maximum sweeps (see ``iterations``); a non-integer value is truncated.
+        max_iter: maximum sweeps (see ``iterations``); a non-integer value is rounded up.
         dense_limit: largest ``n_blocks * m`` for which the dense fallback is compiled; 0 (the
             default) compiles none.
         start: optional ``(n_blocks, m, k)`` warm start, ``k <= min(2 count + 8, n_blocks m)``,
             for example the ``vectors`` of a nearby pencil; it replaces the first ``k`` columns of
             the random starting block. None (the default) is the cold start. A non-finite
-            entry makes every value NaN and ``converged`` False.
+            entry makes every value NaN and ``converged`` False; a complex ``start`` on a real
+            pencil raises ValueError.
     """
     defect = jax.lax.stop_gradient(jnp.maximum(_defect(F), _defect(G)))
     if tol is None:
@@ -625,6 +626,9 @@ def generalized_eigenpairs(
     if not 1 <= count <= F[1].shape[0] * F[1].shape[1]:
         raise ValueError("count must lie in [1, n_blocks * m]")
     stop = lambda t: jax.tree_util.tree_map(jax.lax.stop_gradient, t)  # noqa: E731
+    start = None if start is None else jnp.asarray(start)
+    if start is not None and jnp.iscomplexobj(start) and not jnp.iscomplexobj(F[1]):
+        raise ValueError("start is complex but the pencil is real")
     if start is not None and not (start.ndim == 3 and start.shape[:2] == F[1].shape[:2]):
         raise ValueError("start must have shape (n_blocks, m, k)")
     if start is not None and start.shape[2] > min(2 * count + 8, F[1].size // F[1].shape[2]):

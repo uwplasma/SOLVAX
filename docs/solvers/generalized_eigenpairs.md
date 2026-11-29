@@ -73,10 +73,11 @@ iteration goes on until the excluded pair reaches `tol`, as before.
 
 `start`, of shape `(n_blocks, m, k)` with `k <= p`, replaces the first `k` columns of
 the random starting block, for example by the vectors of a nearby pencil in a scan or an
-optimization loop; `start=None` is the cold start, bit for bit. On a 400-point
+optimization loop; `start=None` is the cold start, bit for bit. A complex `start` on a
+real pencil is refused rather than cut to its real part. On a 400-point
 Laplacian with target -0.2 and three pairs, the vectors at `t = 0` start the pencil
 `t = 0.01` in 4 sweeps instead of 7. `max_iter` is traced: changing it does not compile
-again (it took 1.1 to 2.6 s per value on CPU).
+again (it took 1.1 to 2.6 s per value on CPU); a non-integer value is rounded up.
 The shift is $\sigma=\texttt{target}$ moved by
 $\sqrt{\epsilon}\,(\lVert F\rVert+\lvert\texttt{target}\rvert\lVert G\rVert)/\lVert G\rVert$.
 A shift a distance $\delta$ from an eigenvalue leaves a solve error of about

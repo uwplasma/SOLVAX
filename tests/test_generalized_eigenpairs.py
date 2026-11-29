@@ -731,6 +731,11 @@ def test_warm_start_from_a_nearby_pencil_takes_fewer_sweeps():
         sx.generalized_eigenpairs(F, G, target, 3, start=previous.vectors[1:])
     with pytest.raises(ValueError, match="start"):
         sx.generalized_eigenpairs(F, G, target, 3, start=jnp.zeros((n, 1, 15)))
+    # a nested list is accepted like an array; a complex start on a real pencil is refused
+    listed = sx.generalized_eigenpairs(F, G, target, 3, 1e-10, start=previous.vectors.tolist())
+    np.testing.assert_array_equal(listed.values, warm.values)
+    with pytest.raises(ValueError, match="complex"):
+        sx.generalized_eigenpairs(F, G, target, 3, start=previous.vectors * 1j)
 
 
 def test_start_has_zero_derivative_and_none_is_unchanged(pencil):
@@ -750,6 +755,7 @@ def test_max_iter_is_traced_and_does_not_recompile():
     run = jax.jit(lambda mi: sx.generalized_eigenpairs(F, G, -0.2, 2, 1e-10, mi).iterations)
     assert int(run(0)) == 0 and int(run(30)) > 0
     assert run._cache_size() == 1
+    assert int(run(0.5)) == 1  # a non-integer value is rounded up, not truncated to 0
     before = sx.generalized_eigenpairs._cache_size()
     sx.generalized_eigenpairs(F, G, -0.2, 2, 1e-10, 7)
     sx.generalized_eigenpairs(F, G, -0.2, 2, 1e-10, 9)
