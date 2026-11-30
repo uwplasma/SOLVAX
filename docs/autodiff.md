@@ -73,8 +73,8 @@ short optimization workflow.
 These are modest workload-specific improvements. Peak GPU allocator usage did
 not decrease. The XLA buffer estimate at 256 steps increased from 60.80 to
 63.35 MiB, despite the unchanged allocator peak. Allocator peaks exclude device
-context/driver memory and differ from compiler estimates. Raw samples, source
-hashes and manifests are in `benchmarks/results/checkpointed_loop_spectrax/`.
+context/driver memory and differ from compiler estimates. The interleaved samples
+are in `benchmarks/results/checkpointed_loop_spectrax/interleaved.json`.
 
 The implementation passes all 44 autodiff tests on CPU and GPU, including complex
 real-linear states, exact segments, partial tails, clamping and nonzero bounds.
