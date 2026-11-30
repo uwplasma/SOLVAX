@@ -74,6 +74,11 @@ These are modest workload-specific improvements. Peak GPU allocator usage did
 not decrease. The XLA buffer estimate at 256 steps increased from 60.80 to
 63.35 MiB, despite the unchanged allocator peak. Allocator peaks exclude device
 context/driver memory and differ from compiler estimates.
+The interleaved samples and compile times behind the 3.40%, 16.38 versus 18.39
+seconds and about 210 evaluations are recorded in
+`benchmarks/results/checkpointed_loop_spectrax/interleaved.json`. The isolated-process
+table, the 60.80 to 63.35 MiB buffer estimates and the 29.41 versus 20.81 second
+compile times were measured in the same study and are not recorded in this repository.
 
 The implementation passes all 44 autodiff tests on CPU and GPU, including complex
 real-linear states, exact segments, partial tails, clamping and nonzero bounds.
