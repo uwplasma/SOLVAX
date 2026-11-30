@@ -4,6 +4,11 @@
 .. automodule:: solvax.krylov
    :members:
    :member-order: bysource
+   :exclude-members: RECYCLE_DRIFT_ADVISORY
 ```
 
-The module constant `RECYCLE_DRIFT_ADVISORY` is listed with the members above.
+## Constants
+
+```{eval-rst}
+.. autodata:: solvax.krylov.RECYCLE_DRIFT_ADVISORY
+```

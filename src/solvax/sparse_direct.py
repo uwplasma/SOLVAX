@@ -60,6 +60,22 @@ class CsrPattern:
     Patterns compare and hash by identity, so one pattern object can be a static
     argument of a jitted function; build it once and reuse it. ``rows[e]`` is the
     row of stored entry ``e``.
+
+    Args:
+        indptr: row pointers, length ``n_rows + 1``, starting at 0, non-decreasing
+            and ending at ``len(indices)``; stored as ``int64``.
+        indices: column index of each stored entry, one-dimensional, each in
+            ``[0, n_cols)``; stored as ``int64``.
+        shape: ``(n_rows, n_cols)`` of the matrix.
+
+    Attributes:
+        indptr: the row pointers, ``int64``.
+        indices: the column indices, ``int64``.
+        rows: row index of each stored entry, ``int64``, length ``len(indices)``.
+        shape: ``(n_rows, n_cols)`` as Python ints.
+
+    Raises:
+        ValueError: if ``indptr`` or ``indices`` violate the conditions above.
     """
 
     __slots__ = ("indptr", "indices", "rows", "shape", "_token", "_structure")

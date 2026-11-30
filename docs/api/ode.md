@@ -18,7 +18,14 @@ diagnostics can use `erk_step` and `step_factor` directly.
 .. automodule:: solvax.ode
    :members:
    :member-order: bysource
+   :exclude-members: RK4_2, BS3_2, DOPRI5_4, PAIRS
 ```
 
-The tableaux `RK4_2`, `BS3_2`, `DOPRI5_4` and the registry `PAIRS` are listed
-with the members above.
+## Tableaux
+
+```{eval-rst}
+.. autodata:: solvax.ode.RK4_2
+.. autodata:: solvax.ode.BS3_2
+.. autodata:: solvax.ode.DOPRI5_4
+.. autodata:: solvax.ode.PAIRS
+```

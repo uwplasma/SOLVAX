@@ -69,4 +69,11 @@ eigenvector observables use one bordered reduced-resolvent solve.
 .. automodule:: solvax.eigen
    :members:
    :member-order: bysource
+   :exclude-members: generalized_eigenpairs
+```
+
+## Targeted generalized eigenpairs
+
+```{eval-rst}
+.. autofunction:: solvax.eigen.generalized_eigenpairs
 ```
