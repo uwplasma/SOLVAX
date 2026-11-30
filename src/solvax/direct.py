@@ -789,6 +789,12 @@ class CyclicReductionFactors(NamedTuple):
 
     Returned by :func:`block_cyclic_reduction_factor` and accepted by
     :func:`block_thomas_solve`, primal, transposed and adjoint.
+
+    Attributes:
+        levels: one :class:`CyclicReductionLevel` per reduction level, finest
+            first (empty when ``cutoff >= n_blocks``).
+        leaf: :class:`NormalizedBlockTridiagFactors` of the final reduced
+            system of at most ``cutoff`` block rows.
     """
 
     levels: tuple[CyclicReductionLevel, ...]
@@ -827,6 +833,20 @@ def block_cyclic_reduction_factor(
     invertible matrix. Arguments and the ignored ``lower[0]``/``upper[-1]``
     follow :func:`block_thomas_factor`; ``cutoff >= n_blocks`` is plain
     Thomas.
+
+    Args:
+        lower: sub-diagonal blocks, shape ``(n_blocks, m, m)``; ``lower[0]``
+            is ignored.
+        diag: diagonal blocks, shape ``(n_blocks, m, m)``.
+        upper: super-diagonal blocks, shape ``(n_blocks, m, m)``;
+            ``upper[-1]`` is ignored.
+        cutoff: positive static row count at which reduction stops and the
+            remaining system is factored by Thomas.
+        factor_dtype: optional lower precision for the odd-row LU factors and
+            the leaf, as in :func:`block_thomas_factor`.
+
+    Returns:
+        :class:`CyclicReductionFactors` for :func:`block_thomas_solve`.
     """
     if cutoff < 1:
         raise ValueError("cutoff must be positive")
@@ -1274,6 +1294,17 @@ def block_tridiag_matvec(
     block at once. ``x`` and the result share the layout of the right-hand
     side, ``(n_blocks, m)`` or ``(n_blocks, m, n_rhs)``. This independent
     operator action is also used by residual diagnostics.
+
+    Args:
+        lower: sub-diagonal blocks, shape ``(n_blocks, m, m)``; ``lower[0]``
+            is not used.
+        diag: diagonal blocks, shape ``(n_blocks, m, m)``.
+        upper: super-diagonal blocks, shape ``(n_blocks, m, m)``;
+            ``upper[-1]`` is not used.
+        x: input, shape ``(n_blocks, m)`` or ``(n_blocks, m, n_rhs)``.
+
+    Returns:
+        ``A x`` with the same leading layout as ``x``.
     """
     sub = "kij,kj...->ki..."
     y = jnp.einsum(sub, diag, x)
@@ -1294,6 +1325,18 @@ def block_tridiag_relative_residual(
     A vector right-hand side returns a scalar. Multiple right-hand sides return
     one value per final column. Every block row is included, so this diagnostic
     cannot silently omit a truncated high-mode tail.
+
+    Args:
+        lower: sub-diagonal blocks, shape ``(n_blocks, m, m)``.
+        diag: diagonal blocks, shape ``(n_blocks, m, m)``.
+        upper: super-diagonal blocks, shape ``(n_blocks, m, m)``.
+        solution: candidate ``x``, shape ``(n_blocks, m)`` or
+            ``(n_blocks, m, n_rhs)``.
+        rhs: right-hand side ``b`` with the same shape as ``solution``.
+
+    Returns:
+        Real relative residual: a scalar for a vector right-hand side, shape
+        ``(n_rhs,)`` for multiple right-hand sides.
     """
     residual = rhs - block_tridiag_matvec(lower, diag, upper, solution)
     axes = tuple(range(residual.ndim - 1)) if residual.ndim > 2 else None
@@ -2649,6 +2692,17 @@ def suggest_adjoint_window(
     The old name suggested a recommendation backed by an accuracy guarantee,
     which this rule does not provide. Returns a plain ``int`` for backward
     compatibility. Scheduled for removal one release after 0.9.x.
+
+    Args:
+        block_fn: row generator, as in :func:`localization_crossover_window`.
+        n_blocks: static number of block rows.
+        keep_lowest: source/output support ``K``.
+        threshold: criterion on the primal envelope ``rho_k``.
+        margin: extra rows kept beyond the crossing.
+
+    Returns:
+        ``int(localization_crossover_window(...))``, after emitting a
+        ``DeprecationWarning``.
     """
     warnings.warn(
         "suggest_adjoint_window is deprecated; use "

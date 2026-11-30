@@ -55,7 +55,36 @@ def _require_finite(name: str, *values: float) -> None:
 
 @dataclass(frozen=True)
 class PseudoTransientConfig:
-    """Static controls for :func:`pseudo_transient_continuation`."""
+    """Static controls for :func:`pseudo_transient_continuation`.
+
+    Attributes:
+        rtol: relative residual tolerance; converged when ``norm(F(x)) <=
+            max(atol, rtol * norm(F(x0)))``.
+        atol: absolute residual tolerance.
+        max_steps: maximum pseudo-time steps (accepted or rejected); fixes the
+            history length ``max_steps + 1``.
+        initial_dt: initial pseudo-time step ``dtau``.
+        min_dt: lower clip of ``dtau``; a GMRES failure at this value stops the
+            iteration with ``linear_converged=False``.
+        max_dt: upper clip of ``dtau``.
+        dt_growth: largest per-step growth of ``dtau`` (``>= 1``); accepted steps
+            scale ``dtau`` by the residual-reduction ratio clipped to
+            ``[dt_shrink, dt_growth]``.
+        dt_shrink: factor in ``(0, 1)`` applied to ``dtau`` after a rejected step.
+        newton_switch: once an accepted residual falls below
+            ``newton_switch * norm(F(x0))``, ``dtau`` jumps to ``max_dt``.
+        armijo: sufficient-decrease constant in ``[0, 1)``: a trial of length
+            ``theta`` needs ``norm <= (1 - armijo * theta) * norm_current``.
+        backtrack_factor: step-length reduction per backtrack, in ``(0, 1)``.
+        max_backtracks: number of step-length reductions after the full step.
+        eta_initial: initial GMRES relative tolerance (forcing term).
+        eta_min: lower clip of the Eisenstat--Walker forcing term.
+        eta_max: upper clip of the forcing term (``< 1``).
+        eta_gamma: Eisenstat--Walker ``gamma`` in ``(0, 1]``.
+        eta_power: Eisenstat--Walker exponent (positive).
+        linear_restart: GMRES restart length.
+        linear_max_restarts: GMRES restart cycles per step.
+    """
 
     rtol: float = 1.0e-8
     atol: float = 0.0
@@ -119,7 +148,20 @@ class PseudoTransientConfig:
 
 
 class PseudoTransientHistory(NamedTuple):
-    """Fixed-size iteration record; entries after ``steps`` are NaN/zero."""
+    """Fixed-size iteration record; entries after ``steps`` are NaN/zero.
+
+    Index 0 holds the initial state and index ``k`` the result of step ``k``;
+    every array has length ``max_steps + 1``.
+
+    Attributes:
+        residual_norm: residual norm after each step.
+        pseudo_dt: ``dtau`` to be used by the next step.
+        eta: forcing term to be used by the next step.
+        step_length: accepted line-search length, ``0`` for a rejected step
+            (``NaN`` at index 0).
+        accepted: whether each step was accepted.
+        linear_iterations: GMRES iterations of each step.
+    """
 
     residual_norm: jax.Array
     pseudo_dt: jax.Array
@@ -130,7 +172,26 @@ class PseudoTransientHistory(NamedTuple):
 
 
 class PseudoTransientSolution(NamedTuple):
-    """Result and diagnostics of pseudo-transient continuation."""
+    """Result and diagnostics of pseudo-transient continuation.
+
+    Attributes:
+        x: final state, a pytree shaped like ``x0``.
+        residual_norm: residual norm at ``x``.
+        steps: number of pseudo-time steps taken (``int32``).
+        linear_iterations: total GMRES iterations.
+        accepted_steps: number of accepted steps.
+        rejected_steps: number of rejected steps (failed GMRES, admissibility or
+            sufficient decrease).
+        linear_failures: number of steps whose GMRES solve did not converge.
+        residual_evaluations: total residual evaluations, including the initial one
+            and each step's linearization.
+        converged: finite ``residual_norm`` at or below the tolerance.
+        linear_converged: ``False`` only if GMRES failed at ``dtau == min_dt``,
+            which terminates the iteration.
+        pseudo_dt: ``dtau`` the next step would use.
+        eta: forcing term the next step would use.
+        history: per-step :class:`PseudoTransientHistory`.
+    """
 
     x: PyTree
     residual_norm: jax.Array
@@ -149,7 +210,20 @@ class PseudoTransientSolution(NamedTuple):
 
 @dataclass(frozen=True)
 class ContinuationConfig:
-    """Adaptive branch-parameter controls for :func:`adaptive_continuation`."""
+    """Adaptive branch-parameter controls for :func:`adaptive_continuation`.
+
+    Attributes:
+        target: branch-parameter value to reach.
+        initial_step: first parameter step magnitude.
+        min_step: continuation stops (unconverged) once a rejection shrinks the step
+            below this.
+        max_step: largest step magnitude.
+        growth: factor ``> 1`` applied after an accepted stage that needed at most
+            ``fast_steps`` nonlinear steps.
+        shrink: factor in ``(0, 1)`` applied after a rejected stage.
+        fast_steps: nonlinear-step count at or below which the step grows.
+        max_stages: maximum number of attempted stages (at least 1).
+    """
 
     target: float = 1.0
     initial_step: float = 0.1
@@ -180,7 +254,20 @@ class ContinuationConfig:
 
 @dataclass(frozen=True)
 class ContinuationStep:
-    """One attempted parameter step in an adaptive continuation."""
+    """One attempted parameter step in an adaptive continuation.
+
+    Attributes:
+        alpha_from: parameter value before the attempt.
+        alpha_to: trial parameter value.
+        step_size: signed ``alpha_to - alpha_from``.
+        accepted: whether the stage converged, its linear solves did not
+            terminally fail, and ``accept_stage`` (if any) accepted it.
+        nonlinear_steps: pseudo-transient steps of the stage.
+        linear_iterations: GMRES iterations of the stage.
+        residual_evaluations: residual evaluations of the stage.
+        residual_norm: final residual norm of the stage.
+        minimum_pseudo_dt: smallest ``dtau`` in the stage's used history.
+    """
 
     alpha_from: float
     alpha_to: float
@@ -195,7 +282,16 @@ class ContinuationStep:
 
 @dataclass(frozen=True)
 class ContinuationSolution:
-    """Final state and complete accepted/rejected continuation trajectory."""
+    """Final state and complete accepted/rejected continuation trajectory.
+
+    Attributes:
+        x: last accepted state (``x0`` if no stage was accepted).
+        alpha: last accepted parameter value.
+        converged: whether ``alpha`` reached ``target``.
+        steps: every attempted :class:`ContinuationStep`, in order.
+        last_nonlinear: :class:`PseudoTransientSolution` of the last attempted
+            stage (accepted or not), or ``None`` if none was attempted.
+    """
 
     x: PyTree
     alpha: float
@@ -253,6 +349,21 @@ def eisenstat_walker_forcing(
     outer residual tolerance; the term is kept above ``0.5*tolerance/residual_norm``
     (Kelley's rule) so the last inner solve is not run past what the outer stop
     needs.  ``eta_min`` adds an optional fixed floor.
+
+    Args:
+        residual_norm: current nonlinear residual norm.
+        previous_residual_norm: residual norm at the previous Newton step.
+        previous_eta: forcing term used for the previous step.
+        eta_min: lower clip of the result.
+        eta_max: upper clip of the result; also replaces NaN and ``+inf``.
+        gamma: Eisenstat--Walker ``gamma``.
+        power: Eisenstat--Walker exponent.
+        tolerance: outer residual tolerance for the Kelley floor; ``0`` disables
+            it.
+
+    Returns:
+        The forcing term ``eta`` in ``[eta_min, eta_max]``, in the dtype of
+        ``residual_norm`` (after promotion with the other inputs).
     """
 
     residual_norm = jnp.asarray(residual_norm)
@@ -300,6 +411,27 @@ def pseudo_transient_continuation(
 
     All nonlinear and linear limits are static, so the iteration is compatible
     with ``jax.jit`` and arbitrary matching pytrees.
+
+    Args:
+        residual_fn: residual ``F`` on a pytree; must preserve its structure.
+        x0: initial state pytree.
+        mass: optional ``mass(x, v)`` applying ``M(x)``; the linear system is
+            ``(M(x) / dtau + J(x)) dx = -F(x)``. Identity if ``None``.
+        precond: optional right preconditioner ``precond(x, rhs, dtau)`` for that
+            system.
+        admissible: optional scalar predicate on a candidate state; ``False``
+            triggers backtracking. Candidates must also be finite.
+        inner_product: GMRES inner product; defaults to the sum of ``vdot`` over
+            leaves.
+        norm: residual norm; defaults to the norm induced by ``inner_product``.
+        config: static :class:`PseudoTransientConfig`; defaults to its defaults.
+
+    Returns:
+        :class:`PseudoTransientSolution`.
+
+    Raises:
+        ValueError: if ``residual_fn`` changes the pytree structure or the state
+            has no array leaf.
     """
 
     config = PseudoTransientConfig() if config is None else config
@@ -604,6 +736,33 @@ def adaptive_continuation(
     fully JIT-able, while acceptance may inspect application-level validation
     certificates.  Rejected stages leave both the state and branch parameter
     unchanged and reduce the next step.
+
+    Args:
+        residual_fn: residual ``F(x, alpha)``; ``alpha`` is passed as a traced
+            scalar array, and the function is a static ``jit`` argument (hashable).
+        x0: state at ``alpha0``, used as the initial guess of the first stage.
+        alpha0: starting parameter value (finite); the direction toward
+            ``continuation_config.target`` is fixed from it.
+        nonlinear_config: :class:`PseudoTransientConfig` of every stage.
+        continuation_config: :class:`ContinuationConfig`.
+        mass: optional pseudo-time metric, as in
+            :func:`pseudo_transient_continuation`.
+        precond: optional ``precond(x, rhs, dtau)``, as in
+            :func:`pseudo_transient_continuation`.
+        parameterized_precond: alternative ``precond(x, rhs, dtau, alpha)``
+            receiving the stage parameter; exclusive with ``precond``.
+        admissible: optional predicate ``admissible(x, alpha)`` on candidates.
+        accept_stage: optional host-side ``accept_stage(x, alpha, solution) ->
+            bool`` that can veto a converged stage.
+        inner_product: GMRES inner product for every stage.
+        norm: residual norm for every stage.
+
+    Returns:
+        :class:`ContinuationSolution` with the last accepted state and the full
+        attempt record.
+
+    Raises:
+        ValueError: for a non-finite ``alpha0`` or both preconditioners.
     """
 
     nonlinear_config = PseudoTransientConfig() if nonlinear_config is None else nonlinear_config
@@ -686,7 +845,20 @@ def pseudo_arclength_residual(
     predictor: tuple[PyTree, jax.Array],
     inner_product: InnerProduct | None = None,
 ) -> tuple[PyTree, jax.Array]:
-    """Return the square bordered residual for a pseudo-arclength corrector."""
+    """Return the square bordered residual for a pseudo-arclength corrector.
+
+    Args:
+        residual_fn: residual ``F(x, alpha)``.
+        state: bordered state ``(x, alpha)``.
+        tangent: branch tangent ``(t_x, t_alpha)``.
+        predictor: predicted point ``(x_p, alpha_p)``.
+        inner_product: inner product for ``<t_x, x - x_p>``; defaults to the sum
+            of ``vdot`` over leaves.
+
+    Returns:
+        Tuple ``(F(x, alpha), Re(<t_x, x - x_p> + t_alpha (alpha - alpha_p)))``,
+        the second entry a real scalar.
+    """
 
     x, alpha = state
     tangent_x, tangent_alpha = tangent
@@ -787,6 +959,29 @@ def pseudo_arclength_corrector(
     complete bordered ``(x, alpha)`` state.  A ``parameterized_precond`` also
     receives the dynamic tangent and predictor, allowing repeated correctors
     to reuse one compiled executable.  Provide at most one preconditioner.
+
+    Args:
+        residual_fn: residual ``F(x, alpha)``; a static ``jit`` argument.
+        initial: initial bordered state ``(x, alpha)``.
+        tangent: branch tangent ``(t_x, t_alpha)`` (dynamic).
+        predictor: predicted point ``(x_p, alpha_p)`` (dynamic).
+        config: :class:`PseudoTransientConfig` of the bordered solve.
+        admissible: optional predicate ``admissible(x, alpha)``.
+        mass: optional metric on the bordered state.
+        precond: optional ``precond(state, rhs, dtau)`` on the bordered state.
+        parameterized_precond: alternative preconditioner
+            ``(state, rhs, dtau, tangent, predictor) -> bordered vector``;
+            exclusive with ``precond``.
+        inner_product: GMRES inner product of the bordered solve. The arclength
+            constraint itself uses the default ``vdot`` inner product.
+        norm: residual norm on the bordered residual.
+
+    Returns:
+        :class:`PseudoTransientSolution` whose ``x`` is the corrected
+        ``(x, alpha)``.
+
+    Raises:
+        ValueError: if both preconditioners are given.
     """
 
     if precond is not None and parameterized_precond is not None:

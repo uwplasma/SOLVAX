@@ -376,6 +376,18 @@ class SpluFactorization:
         x1 = lu.solve(b1)
         x2 = lu.solve(b2)
 
+    Args:
+        matrix: scipy sparse matrix in CSR or CSC format (anything with
+            ``.tocsc()``).
+        backend: ``"superlu"`` (the default) or ``"mumps"``.
+        memory_limit_bytes: required MUMPS per-process memory budget.
+        memory_safety_factor: multiplier applied to the MUMPS symbolic
+            estimate before admission. Defaults to 1.2 and must be at
+            least one. Only supported by MUMPS.
+        out_of_core: MUMPS only: write the factors to disk (ICNTL(22)), which
+            cut the peak resident memory by 62% at 66,004 unknowns. The
+            admission estimate is then MUMPS's out-of-core one.
+
     Attributes:
         shape: shape of the factored matrix.
     """
@@ -389,20 +401,7 @@ class SpluFactorization:
         memory_safety_factor: float | None = None,
         out_of_core: bool = False,
     ):
-        """Factor ``matrix`` with SuperLU or explicit MUMPS.
-
-        Args:
-            matrix: scipy sparse matrix in CSR or CSC format (anything with
-                ``.tocsc()``).
-            backend: ``"superlu"`` (the default) or ``"mumps"``.
-            memory_limit_bytes: required MUMPS per-process memory budget.
-            memory_safety_factor: multiplier applied to the MUMPS symbolic
-                estimate before admission. Defaults to 1.2 and must be at
-                least one. Only supported by MUMPS.
-            out_of_core: MUMPS only: write the factors to disk (ICNTL(22)), which
-                cut the peak resident memory by 62% at 66,004 unknowns. The
-                admission estimate is then MUMPS's out-of-core one.
-        """
+        """Factor ``matrix`` with SuperLU or explicit MUMPS (arguments: see the class)."""
         sparse, sparse_linalg = _import_scipy_sparse()
         if not sparse.issparse(matrix):
             raise TypeError(

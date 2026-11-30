@@ -5,3 +5,11 @@
    :members:
    :member-order: bysource
 ```
+
+## Gauss-Newton least squares
+
+```{eval-rst}
+.. automodule:: solvax.least_squares
+   :members:
+   :member-order: bysource
+```

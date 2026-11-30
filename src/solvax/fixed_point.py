@@ -15,7 +15,17 @@ PyTree = Any
 
 
 class FixedPointSolution(NamedTuple):
-    """Result of a fixed-point solve."""
+    """Result of a fixed-point solve.
+
+    Attributes:
+        x: final iterate.
+        residual_norm: residual norm at ``x``: ``norm(mapping(x) - x)``, or the
+            caller's ``residual_norm(x)`` when one is supplied.
+        iterations: number of fixed-point updates performed (``int32``).
+        converged: ``residual_norm <= max(atol, rtol * max(norm(x0), 1))``.
+        relaxation: final scalar relaxation factor (constant for
+            :func:`fixed_point_iteration`, the last Aitken factor otherwise).
+    """
 
     x: jax.Array
     residual_norm: jax.Array
@@ -32,7 +42,23 @@ def aitken_relaxation(
     min_relaxation: float = 0.05,
     max_relaxation: float = 100.0,
 ) -> jax.Array:
-    """Return one safeguarded vector Aitken relaxation update."""
+    """Return one safeguarded vector Aitken relaxation update.
+
+    Args:
+        previous_residual: fixed-point residual ``G(x) - x`` of the previous iterate.
+        residual: current residual; same shape as ``previous_residual``.
+        previous_relaxation: relaxation factor used for the previous update.
+        min_relaxation: lower clip of the returned factor; must be positive.
+        max_relaxation: upper clip; must be at least ``min_relaxation``.
+
+    Returns:
+        Real scalar ``-omega * Re<r_prev, dr> / ||dr||^2`` with ``dr = r - r_prev``,
+        clipped to ``[min_relaxation, max_relaxation]``; ``previous_relaxation``
+        (clipped) is kept when ``||dr||^2 <= eps`` or the candidate is not finite.
+
+    Raises:
+        ValueError: for invalid bounds or mismatched residual shapes.
+    """
 
     if min_relaxation <= 0.0 or max_relaxation < min_relaxation:
         raise ValueError("relaxation bounds must satisfy 0 < min <= max")
@@ -67,6 +93,24 @@ def anderson_weights(
     The leading axis indexes history. Reuse the returned one-dimensional
     weights with ``tensordot`` to mix mapped histories whose trailing shapes
     differ, such as coupled fields and conservative flux state.
+
+    Args:
+        residuals: residual history of shape ``(m, ...)``, leading axis is history
+            (oldest first); trailing axes are flattened.
+        regularization: non-negative Tikhonov shift, relative to the mean Gram
+            diagonal, added to the residual Gram matrix (plus ``eps``).
+        condition_limit: if given (at least 1), Gram eigenvalues below
+            ``lambda_max / condition_limit**2`` are discarded instead of solving the
+            shifted system directly.
+
+    Returns:
+        Weights of shape ``(m,)`` in the residual dtype summing to one; falls back
+        to selecting the newest entry when the solve is not finite or the weights
+        sum to (nearly) zero.
+
+    Raises:
+        ValueError: for negative ``regularization``, ``condition_limit < 1`` or an
+            empty history.
     """
 
     if regularization < 0.0:
@@ -126,6 +170,21 @@ def anderson_mixing(
     result is a residual-minimizing affine combination of the mapped points.
     Keeping map evaluation and stopping outside this primitive lets applications
     retain their own expensive subsystem solves and physical convergence gates.
+
+    Args:
+        iterates: iterate history of shape ``(m, ...)``, newest last.
+        residuals: matching residual history, same shape as ``iterates``.
+        regularization: passed to :func:`anderson_weights`.
+        damping: in ``[0, 1]``; blends ``(1 - damping) * G(x_newest) + damping *
+            accelerated``, so ``0`` returns the plain Picard update.
+        condition_limit: passed to :func:`anderson_weights`.
+
+    Returns:
+        Next iterate with the trailing shape ``iterates.shape[1:]``.
+
+    Raises:
+        ValueError: if ``damping`` is outside ``[0, 1]`` or the histories differ in
+            shape.
     """
 
     if not 0.0 <= damping <= 1.0:
@@ -171,6 +230,33 @@ def affine_fixed_point_gmres(
     one tangent or transposed FGMRES solve. The Krylov iterations are never
     recorded by reverse mode; the optional transpose controls set the adjoint
     preconditioner and accuracy independently of the primal.
+
+    Args:
+        mapping: affine map ``G`` on a pytree; must preserve the pytree structure.
+        x0: initial pytree; also the linearization point of the correction solve.
+        precond: optional (right/flexible) preconditioner passed to :func:`gmres`.
+        transpose_precond: preconditioner of the adjoint solve; defaults to
+            ``precond``.
+        inner_product: optional inner product for GMRES and the residual norms;
+            defaults to the sum of ``vdot`` over leaves.
+        restart: GMRES restart length.
+        rtol: relative tolerance on the fixed-point residual, scaled by the initial
+            residual norm ``||G(x0) - x0||``.
+        atol: absolute tolerance.
+        max_restarts: maximum number of GMRES restart cycles.
+        transpose_rtol: adjoint-solve ``rtol``; defaults to ``rtol``.
+        transpose_atol: adjoint-solve ``atol``; defaults to ``atol``.
+        transpose_max_restarts: adjoint-solve ``max_restarts``; defaults to
+            ``max_restarts``.
+
+    Returns:
+        :class:`KrylovSolution` with ``x = x0 + delta``, ``residual_norm`` the
+        re-evaluated ``||G(x) - x||``, the GMRES ``iterations``, ``converged`` true
+        when ``residual_norm <= max(atol, rtol * ||G(x0) - x0||)``, and
+        ``recycle=None``.
+
+    Raises:
+        ValueError: if ``mapping`` changes the pytree structure.
     """
 
     x0 = jax.tree.map(jnp.asarray, x0)
@@ -383,6 +469,23 @@ def aitken_fixed_point(
     For derivatives of a converged root, wrap this primal solver with
     :func:`solvax.root_solve` instead of differentiating through its stopping
     iterations.
+
+    Args:
+        mapping: fixed-point map ``x -> G(x)`` on an array.
+        x0: initial array.
+        rtol: relative tolerance scaled by ``max(norm(x0), 1)``.
+        atol: absolute tolerance.
+        max_steps: maximum number of updates; must be non-negative.
+        min_relaxation: lower bound of the Aitken factor; must be positive.
+        max_relaxation: upper bound of the Aitken factor.
+
+    Returns:
+        :class:`FixedPointSolution` with the final iterate, the re-evaluated
+        residual norm ``norm(G(x) - x)``, the update count, the convergence flag and
+        the last relaxation factor (the first update uses factor 1).
+
+    Raises:
+        ValueError: for negative ``max_steps`` or tolerances, or invalid bounds.
     """
 
     if max_steps < 0:

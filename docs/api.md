@@ -2,7 +2,12 @@
 
 The solver guides explain mathematical assumptions and usage. These pages are
 generated from the installed source and are the authoritative signature and
-field reference.
+field reference. The installed version is
+
+```{eval-rst}
+.. autodata:: solvax.__version__
+   :no-value:
+```
 
 ```{toctree}
 :maxdepth: 1

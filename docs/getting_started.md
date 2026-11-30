@@ -22,6 +22,18 @@ Equinox; SciPy remains optional for the host-side native bridge. SOLVAX does
 not depend on a second linear-operator package, which keeps installation and
 operator ownership explicit.
 
+### Supported JAX versions
+
+SOLVAX supports Python 3.10 and later with JAX 0.4.38 and later. JAX 0.5.0 to
+0.8.1 (on Python 3.10 the newest is 0.6.2) constant-fold, on CPU, a gather along
+a non-leading axis of an array captured by `jax.jit` and followed by an
+elementwise operation to wrong values, with no error
+([jax-ml/jax#33479](https://github.com/jax-ml/jax/issues/33479), fixed in JAX
+0.8.2). In SOLVAX this reaches `jax.vmap` of `csr_matvec` over captured probe
+vectors. Pass such arrays to the jitted function as arguments instead of closing
+over them, or set `XLA_FLAGS=--xla_disable_hlo_passes=constant_folding`.
+SOLVAX warns at import on these versions.
+
 ## The operator contract
 
 Most iterative SOLVAX routines accept a callable `matvec` implementing
@@ -157,6 +169,32 @@ Differentiating directly through a converged iterative method also
 differentiates its algorithm. For gradients of the mathematical solution, use
 `linear_solve`, `root_solve`, or `pcg_linear_solve`; see
 {doc}`solvers/implicit`.
+
+Derivative semantics are explicit. `pcg_linear_solve`, `linear_solve`,
+`affine_fixed_point_gmres` and `root_solve` give a converged-equation derivative
+that does not tape iterations. Raw PCG/GMRES/GCROT, relaxed/Aitken iterations
+and Newton--Krylov are primal algorithms. Direct and truncated structured
+solvers document whether their derivative is taped, implicit, exact-window or
+reverse-only.
+
+Three exceptions to transform transparency:
+
+- the exact-window reverse rule is a `custom_vjp`, so `jax.jacfwd` and `jax.jvp`
+  raise on it rather than falling back to the taped path; pass the full window,
+  or differentiate the untruncated entry point, when forward mode is needed;
+- `eigenpair_reverse` supports reverse mode but orchestrates
+  application-supplied eigensolvers on the host, so their compiled kernels sit
+  inside rather than around that dispatcher. Its condition-number gate reads
+  the pair the caller supplies and is bounded by that solver's accuracy: near
+  an exceptional point the solver degrades first and can make the condition
+  number look acceptable. Treat a value within an order of magnitude of the
+  limit as unconfirmed;
+- `solvax.native` host primitives refuse direct tracing while still composing
+  as external primals with `eigenpair_reverse`.
+
+Complex-valued GMRES/GCROT, tridiagonal solves and fixed-point acceleration use
+Hermitian inner products and real-valued safeguards. GCROT takes arrays of any
+rank but not multi-leaf pytrees; GMRES is pytree-native.
 
 ## Checking a solve
 

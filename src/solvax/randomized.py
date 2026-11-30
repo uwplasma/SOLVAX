@@ -213,6 +213,8 @@ def nystrom_preconditioner_adaptive(
         span_target: stop once ``spectrum_span`` is below this.
         initial_rank: first rank tried.
         max_rank: cap; defaults to ``n``.
+        dtype: sketch dtype passed to every :func:`nystrom_preconditioner` build;
+            ``None`` uses the default float dtype (float32/float64 per x64 mode).
 
     Returns:
         ``(preconditioner, rank)`` -- the rank actually used, so a caller can
