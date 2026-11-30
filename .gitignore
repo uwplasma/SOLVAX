@@ -8,3 +8,5 @@ build/
 docs/_build/
 .DS_Store
 benchmarks/results/quick/
+*.log
+uv.lock
