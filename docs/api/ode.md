@@ -19,3 +19,6 @@ diagnostics can use `erk_step` and `step_factor` directly.
    :members:
    :member-order: bysource
 ```
+
+The tableaux `RK4_2`, `BS3_2`, `DOPRI5_4` and the registry `PAIRS` are listed
+with the members above.

@@ -60,6 +60,9 @@ def available_cpus() -> int:
     Takes the minimum of ``os.cpu_count()``, the scheduler affinity mask, the
     cgroup CPU quota, and the Slurm, PBS, SGE and LSF allocation variables.
     Unset or malformed limits are ignored. The result is at least 1.
+
+    Returns:
+        The CPU count as a positive ``int``.
     """
     affinity = getattr(os, "sched_getaffinity", None)
     values = (os.environ.get(name, "") for name in _SCHEDULER_CPU_VARIABLES)

@@ -108,6 +108,20 @@ class TridiagonalSolveDiagnostics(NamedTuple):
     ``minimum_relative_pivot`` and the boolean fields have shape
     ``diag.shape[1:]``.  Extra right-hand-side axes are reduced when evaluating
     ``relative_residual`` so a coefficient column has one conservative status.
+
+    Attributes:
+        minimum_relative_pivot: smallest ``|modified pivot| / |diag|`` along the system
+            axis (``inf`` where the diagonal is zero but the pivot is not, ``0`` where
+            both are zero).
+        relative_residual: normwise backward residual
+            ``max|A x - rhs| / (max|rhs| + (max|diag| + max|lower| + max|upper|) max|x|)``,
+            maxima over the system axis and any extra right-hand-side axes.
+        well_conditioned: ``True`` where every modified pivot is finite and exceeds
+            ``pivot_rtol * |diag|``.
+        residual_acceptable: ``True`` where ``relative_residual`` is finite and at most
+            ``residual_rtol``.
+        fallback_used: ``True`` where the column failed either check and the fallback
+            replaced its solution; always ``False`` with ``fallback="none"``.
     """
 
     minimum_relative_pivot: jax.Array
@@ -118,7 +132,13 @@ class TridiagonalSolveDiagnostics(NamedTuple):
 
 
 class TridiagonalSolveResult(NamedTuple):
-    """Solution and diagnostics returned by :func:`tridiagonal_solve_checked`."""
+    """Solution and diagnostics returned by :func:`tridiagonal_solve_checked`.
+
+    Attributes:
+        solution: solution array with the shape of ``rhs``; columns that failed the
+            checks are replaced according to the ``fallback`` policy.
+        diagnostics: per-coefficient-column :class:`TridiagonalSolveDiagnostics`.
+    """
 
     solution: jax.Array
     diagnostics: TridiagonalSolveDiagnostics
@@ -132,6 +152,16 @@ class TridiagonalFactors(NamedTuple):
     certifies the operator supplied by the caller rather than a
     floating-point reconstruction of it. Keeping only arrays in the factor
     object makes it transparent to ``jit``, ``vmap``, and differentiation.
+
+    Attributes:
+        lower: sub-diagonal broadcast to ``diag``'s shape and the common dtype.
+        diagonal: main diagonal in the common dtype.
+        upper: super-diagonal broadcast to ``diag``'s shape and the common dtype.
+        normalized_upper: Thomas multipliers ``c'[j] = upper[j] / pivots[j]``.
+        pivots: modified pivots used by the solve; exact zeros are replaced by the
+            ``sqrt(eps)``-scaled guard.
+        unregularized_pivots: the same modified pivots before the zero guard, used
+            by the checked solve's pivot test.
     """
 
     lower: jax.Array
@@ -153,6 +183,15 @@ def tridiagonal_factor(
     returned Thomas factors can be applied to any number of right-hand sides
     with :func:`tridiagonal_solve_factored`, avoiding the elimination sweep
     whenever the coefficient bands are unchanged.
+
+    Args:
+        lower: sub-diagonal, ``lower[0]`` ignored; broadcastable to ``diag``.
+        diag: main diagonal of shape ``(n, *columns)``.
+        upper: super-diagonal, ``upper[-1]`` ignored; broadcastable to ``diag``.
+
+    Returns:
+        :class:`TridiagonalFactors` with every array of shape ``diag.shape`` in the
+        common dtype of the three bands.
     """
     lower, diag, upper = map(jnp.asarray, (lower, diag, upper))
     lower = jnp.broadcast_to(lower, diag.shape)
@@ -194,6 +233,18 @@ def tridiagonal_solve_factored(
     of trailing right-hand-side axes. The solve is a pair of linear scans and
     remains compatible with ``jit``, ``vmap``, and differentiation through
     both the factors and the right-hand side.
+
+    Args:
+        factors: factors from :func:`tridiagonal_factor`.
+        rhs: right-hand side of shape ``(n, *columns)`` or
+            ``(n, *columns, *fields)``.
+
+    Returns:
+        Solution with the shape of ``rhs`` in the common dtype of factors and
+        ``rhs``.
+
+    Raises:
+        ValueError: if ``rhs`` does not begin with the factor shape.
     """
     lower, _, _, normalized_upper, pivots, _ = map(jnp.asarray, factors)
     rhs = jnp.asarray(rhs)
@@ -251,6 +302,24 @@ def tridiagonal_solve_factored_checked(
     :func:`tridiagonal_solve_checked`. The factor object retains the exact
     coefficient bands and unregularized modified pivots for the same pivot and
     backward-residual checks, without repeating coefficient elimination.
+
+    Args:
+        factors: factors from :func:`tridiagonal_factor`.
+        rhs: right-hand side of shape ``(n, *columns)`` or
+            ``(n, *columns, *fields)``.
+        pivot_rtol: a column is well conditioned only if every unregularized pivot
+            satisfies ``|pivot| > pivot_rtol * |diag|``; must be non-negative.
+        residual_rtol: largest accepted normwise backward residual; must be
+            non-negative.
+        fallback: what a failing column returns: ``"identity"`` (its ``rhs``),
+            ``"nan"`` (NaNs) or ``"none"`` (the unmodified solution).
+
+    Returns:
+        :class:`TridiagonalSolveResult` with the (possibly replaced) solution and
+        per-column diagnostics.
+
+    Raises:
+        ValueError: for a negative tolerance or an unknown ``fallback``.
     """
     _validate_checked_policy(pivot_rtol, residual_rtol, fallback)
     lower, diagonal, upper, _, _, unregularized_pivots = map(jnp.asarray, factors)
@@ -385,6 +454,26 @@ def tridiagonal_solve_checked(
     right-hand-side axes are reduced conservatively.  The operation remains
     compatible with ``jit``, ``vmap``, and differentiation away from the
     discrete fallback boundary.
+
+    Args:
+        lower: sub-diagonal, ``lower[0]`` ignored; broadcastable to ``diag``.
+        diag: main diagonal of shape ``(n, *columns)``.
+        upper: super-diagonal, ``upper[-1]`` ignored; broadcastable to ``diag``.
+        rhs: right-hand side, shape ``diag.shape`` or ``diag.shape + fields``.
+        method: backend of the direct solve, as in :func:`tridiagonal_solve`.
+        pivot_rtol: a column is well conditioned only if every modified pivot
+            satisfies ``|pivot| > pivot_rtol * |diag|``; must be non-negative.
+        residual_rtol: largest accepted normwise backward residual; must be
+            non-negative.
+        fallback: what a failing column returns: ``"identity"`` (its ``rhs``),
+            ``"nan"`` (NaNs) or ``"none"`` (the unmodified solution).
+
+    Returns:
+        :class:`TridiagonalSolveResult` with the (possibly replaced) solution of
+        ``rhs``'s shape and per-column diagnostics.
+
+    Raises:
+        ValueError: for a negative tolerance or an unknown ``fallback``.
     """
     _validate_checked_policy(pivot_rtol, residual_rtol, fallback)
     lower, diag, upper, rhs = map(jnp.asarray, (lower, diag, upper, rhs))
@@ -522,6 +611,21 @@ def cyclic_tridiagonal_solve(
 
     The system arrays have shape ``(n, *columns)``. ``rhs`` may append extra
     trailing field axes, which are solved simultaneously.
+
+    Args:
+        lower: sub-diagonal; ``lower[0]`` is the top-right corner coupling row 0 to
+            the last unknown. Broadcastable to ``diag``.
+        diag: main diagonal of shape ``(n, *columns)`` with ``n >= 3``.
+        upper: super-diagonal; ``upper[-1]`` is the bottom-left corner coupling the
+            last row to unknown 0. Broadcastable to ``diag``.
+        rhs: right-hand side, shape ``diag.shape`` or ``diag.shape + fields``.
+        method: backend of the inner solve, as in :func:`tridiagonal_solve`.
+
+    Returns:
+        The solution with the same shape as ``rhs``.
+
+    Raises:
+        ValueError: if ``n < 3`` or ``rhs`` does not begin with ``diag.shape``.
     """
     lower = jnp.broadcast_to(jnp.asarray(lower), jnp.shape(diag))
     diag = jnp.asarray(diag)

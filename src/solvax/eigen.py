@@ -99,6 +99,27 @@ def eigenpair_reverse(
     A large ``||left|| ||right|| / |leftᴴ right|`` signals a nearly defective
     eigenvalue.  The function rejects that case because a single-eigenvector
     derivative is not trustworthy at an exceptional point.
+
+    Args:
+        theta: Differentiable parameter pytree.
+        build: Maps ``theta`` to the linear operator ``v -> A(theta) v``.
+        v0: Starting vector passed to both solvers; its size caps the GMRES restart.
+        primal_solver: ``(theta, apply, v0) -> (lambda, right)``.
+        left_solver: ``(theta, apply, v0, lambda) -> left`` eigenvector.
+        tangent_preconditioner: Optional ``(theta, lambda, right, left) -> precond``
+            for the bordered operator ``A - lambda I + right leftᴴ``; ``None`` means
+            unpreconditioned GMRES.
+        transpose_tangent_solver: Optional ``(theta, lambda, right, left, matvec,
+            rhs) -> x`` replacing GMRES for the transposed bordered solve.
+        sensitivity_rtol: Positive GMRES relative tolerance for the derivative solves.
+        sensitivity_restart: GMRES restart length, capped at ``v0.size``.
+        sensitivity_max_restarts: GMRES restart cycles; an unconverged solve yields NaN.
+        condition_limit: Largest accepted eigenvalue condition number (must exceed one);
+            larger values raise ``ValueError`` in the forward pass of the VJP.
+
+    Returns:
+        ``(lambda, right)`` exactly as ``primal_solver`` returned them, with a custom
+        reverse-mode rule attached.
     """
 
     if sensitivity_rtol <= 0.0:
@@ -618,6 +639,10 @@ def generalized_eigenpairs(
             the random starting block. None (the default) is the cold start. A non-finite
             entry makes every value NaN and ``converged`` False; a complex ``start`` on a real
             pencil raises ValueError.
+
+    Returns:
+        An :class:`EigenpairResult` with the selected values, ``G``-normalized vectors
+        and convergence diagnostics.
     """
     defect = jax.lax.stop_gradient(jnp.maximum(_defect(F), _defect(G)))
     if tol is None:
@@ -687,6 +712,18 @@ def inverse_iteration(
     returned under ``stop_gradient`` (zero), so differentiate only functionals of ``lam``. If not
     converged, ``lam`` is NaN and so are its derivatives, provided ``solve`` carries a NaN
     cotangent (:func:`solvax.pcg_linear_solve` does).
+
+    Args:
+        solve: Action of ``K^{-1}`` on an array shaped like ``weight``.
+        weight: Positive real diagonal of ``W``, any shape.
+        v0: Starting vector, cast to the dtype of ``weight``.
+        tol: Residual threshold that stops the loop and sets ``converged``.
+        max_steps: Maximum number of inverse-iteration steps.
+
+    Returns:
+        ``(lam, v, info)``: the eigenvalue estimate (NaN if not converged), the
+        ``W``-normalized eigenvector (under ``stop_gradient``) and an
+        :class:`InverseIterationInfo`.
     """
     fixed = lax.stop_gradient(weight)
 

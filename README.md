@@ -15,56 +15,26 @@
 [![docs](https://readthedocs.org/projects/solvax/badge/?version=latest)](https://solvax.readthedocs.io)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+
 **Differentiable structured linear solvers, preconditioners and matrix-free methods in JAX.**
 
-`solvax` provides the solver infrastructure that kinetic and PDE codes keep
-re-implementing: structured direct solves (batched dense LU, block-tridiagonal
-Schur elimination with truncated storage), preconditioned and recycled Krylov
-methods, physics-agnostic preconditioners (coarse-operator LU, semicoarsened
-geometric and p-multigrid, Kronecker approximations, symmetric additive and
-line smoothers),
-mixed-precision iterative refinement, implicit differentiation wrappers for
-converged linear and nonlinear solves,
-checkpointed long recurrences, and memory-chunked Jacobians — traceable under
-`jit`, `vmap` and `grad`, on CPU and GPU.
-
-Derivative semantics are explicit. Use `pcg_linear_solve`, `linear_solve`,
-`affine_fixed_point_gmres`, or `root_solve` for a converged-equation derivative
-that does not tape iterations. Raw PCG/GMRES/GCROT, relaxed/Aitken iterations,
-and Newton--Krylov are primal algorithms. Direct and truncated structured
-solvers document whether their derivative is taped, implicit, exact-window, or
-reverse-only.
-
-Three documented exceptions, because "transparent to every transform" would
-not be true: the exact-window reverse rule is a `custom_vjp`, so `jax.jacfwd`
-and `jax.jvp` raise on it rather than falling back to the taped path (pass the
-full window, or differentiate the untruncated entry point, when forward mode is
-what you need); `eigenpair_reverse` supports reverse mode but orchestrates
-application-supplied eigensolvers on the host, so their compiled kernels sit
-inside rather than around that dispatcher; and `solvax.native` host primitives
-refuse direct tracing while still composing as external primals with
-`eigenpair_reverse`.
-
-It complements general JAX solver libraries with block-structured direct
-elimination, coarse-operator and multigrid preconditioning, and Krylov
-subspace recycling for parameter continuation. SOLVAX operators are native
-JAX pytrees; no external operator abstraction is required.
+SOLVAX provides structured direct solves, Krylov methods, preconditioners and
+multigrid, nonlinear and fixed-point solvers, eigenpairs, time integration,
+splines, special functions and memory-bounded autodiff. Routines trace under
+`jit`, `vmap` and `grad` on CPU and GPU, except the host-side sparse bridge.
+Derivative semantics (taped, implicit, exact-window or reverse-only) are stated
+per routine in the [documentation](https://solvax.readthedocs.io).
 
 ## Install
 
 ```bash
-pip install solvax
+pip install solvax            # JAX-native core
+pip install "solvax[native]"  # adds the SciPy host-side sparse bridge
 ```
 
-SOLVAX supports Python 3.10 and later with JAX 0.4.38 and later. JAX 0.5.0 to
-0.8.1 (on Python 3.10 the newest is 0.6.2) constant-fold, on CPU, a gather along
-a non-leading axis of an array captured by `jax.jit` and followed by an
-elementwise operation to wrong values, with no error
-([jax-ml/jax#33479](https://github.com/jax-ml/jax/issues/33479), fixed in JAX
-0.8.2). In SOLVAX this reaches `jax.vmap` of `csr_matvec` over captured probe
-vectors. Pass such arrays to the jitted function as arguments instead of closing
-over them, or set `XLA_FLAGS=--xla_disable_hlo_passes=constant_folding`.
-SOLVAX warns at import on these versions.
+SOLVAX supports Python 3.10 and later with JAX 0.4.38 and later. See
+[Getting started](https://solvax.readthedocs.io/en/latest/getting_started.html)
+for a JAX 0.5.0 to 0.8.1 constant-folding defect that affects captured arrays.
 
 ## Quickstart
 
@@ -73,223 +43,367 @@ import jax
 import jax.numpy as jnp
 import solvax as sx
 
-# Solve a block-tridiagonal system L_k x_{k-1} + D_k x_k + U_k x_{k+1} = b_k
+# Block-tridiagonal system L_k x_{k-1} + D_k x_k + U_k x_{k+1} = b_k
 x = sx.block_thomas(lower, diag, upper, rhs)
-
-# Matrix-free PCG on arrays or arbitrary JAX pytrees
-solution = sx.pcg(matvec, rhs, precond=preconditioner, rtol=1e-10)
-assert solution.converged
-
-# Solve an expensive affine coupling map without assembling its Jacobian
-coupled = sx.affine_fixed_point_gmres(coupling_sweep, initial_state)
-
-# Run a relaxed nonlinear coupling sweep with explicit stopping diagnostics
-fixed = sx.fixed_point_iteration(
-    coupling_sweep, initial_state, relaxation=0.8, atol=1e-8
-)
-
-# Periodic Poisson solve; reuse the symbol when the timestep owns the FFT
-grid = 2.0 * jnp.pi * jnp.arange(16) / 16
-rho = jnp.sin(grid[:, None]) * jnp.sin(grid[None, :])
-dx = dy = 2.0 * jnp.pi / 16
-rho_hat = jnp.fft.fftn(rho)
-phi = sx.solve_periodic_poisson(rho, spacing=(dx, dy))
-poisson_symbol = sx.periodic_poisson_eigenvalues(rho.shape, (dx, dy))
-phi_hat = sx.solve_periodic_poisson_spectral(rho_hat, eigenvalues=poisson_symbol)
-
-# Same diagnostics, but gradients use an implicit primal/transpose solve
-implicit_solution = sx.pcg_linear_solve(matvec, rhs, precond=preconditioner)
-
-# Exact discrete gradient of a long recurrence with O(sqrt(steps)) retained state
-def advance(_index, state):
-    return coupling_sweep(state)
-
-
-final_state = sx.checkpointed_fori_loop(0, 8, advance, initial_state)
-
-# Reuse one elimination across many right-hand sides
-factors = sx.block_thomas_factor(lower, diag, upper)
-x1 = sx.block_thomas_solve(factors, rhs1)
+factors = sx.block_thomas_factor(lower, diag, upper)   # reuse across right-hand sides
 x2 = sx.block_thomas_solve(factors, rhs2)
 
-# normalized=True keeps C_k = Delta_k^{-1} L_k: one Schur LU solve per block (N m^2 more storage)
-normalized = sx.block_thomas_factor(lower, diag, upper, normalized=True)
+# Matrix-free PCG and GMRES on arrays or pytrees
+solution = sx.pcg(matvec, rhs, precond=preconditioner, rtol=1e-10)
+krylov = sx.gmres(matvec, rhs, precond=preconditioner)
 
-# Generate each block once when reusable factors are needed without a stored
-# diagonal band. `row(j)` returns the triple (L_j, D_j, U_j) of row j; the
-# parameterized form `block_fn(params, j)` used further down takes the
-# parameters as its first argument.
-generated_factors = sx.block_thomas_factor_fn(row, n_blocks=N)
+# Gradients of the solution, not of the iterations
+x = sx.linear_solve(matvec, b, solver=lambda mv, rhs: sx.gmres(mv, rhs).x)
+grad = jax.grad(lambda b: jnp.sum(sx.pcg_linear_solve(matvec, b).x))(rhs)
 
-# Same factors, a third of the state: keep the Schur LU only and rebuild the
-# off-diagonal blocks from `row` during each substitution sweep.
-lean_factors = sx.block_thomas_factor_fn(row, n_blocks=N, store_offdiagonals=False)
-x_lean = sx.block_thomas_solve(lean_factors, rhs)
-adjoint = sx.block_thomas_solve(lean_factors, rhs, transpose=True)
-
-# One generated solve with O(sqrt(N) m^2) factor storage and exact JVP/VJP.
-x = sx.block_thomas_checkpointed_fn(row, N, rhs)
-
-# Memory-truncated mode: rhs nonzero only in the lowest K blocks and only the
-# lowest K solution blocks needed -> O(K m^2) memory, independent of N.
-x_low = sx.block_thomas_truncated(lower, diag, upper, rhs[:3], keep_lowest=3)
-```
-
-Differentiate a generated selected-head solve with respect to the compact
-parameters that build its rows, at retained state independent of the block
-count. Ask for the accuracy you want and get a window that provably delivers
-it:
-
-```python
-# Smallest window whose relative gradient error is provably below rtol.
-cert = sx.certified_adjoint_window(block_fn, N, keep_lowest=3, params=p,
-                                   rhs_low=rhs[:3], cotangent=ct, rtol=1e-8)
-print(cert.window, cert.certified_relative_error)  # proven, not estimated
-
-def objective(params):
-    x_low = sx.block_thomas_truncated_fn(
-        block_fn, N, rhs[:3], keep_lowest=3,
-        params=params, adjoint_window=cert,
-    )
-    return loss(x_low)
-
-grad = jax.grad(objective)(p)
-```
-
-The certificate is possible because the exact-window rule leaves exactly one
-approximation to bound — the omitted rows — while every retained row cotangent
-is an exact block of the full solve. It costs two localization sweeps, one
-generator Jacobian per row, and a differentiated solve, so it is a setup
-computation rather than something to run each optimizer step.
-
-Two cheaper options remain for when that is too much.
-`localization_crossover_window` reads the chain's transfer norms and returns a
-starting window with `certified=False`, and `check_localized_gradient` widens a
-window to see whether the gradient moves — evidence rather than a bound, but it
-needs no Jacobians.
-
-For a batch of chains that localize at different rows — a collisionality scan,
-say — `adjoint_window` is static and would impose the worst chain's width on
-all of them. `plan_chain_windows` cuts the batch into a few static buckets
-instead, and `chain_window=` gives each chain its own window inside one:
-
-```python
-plan = sx.plan_chain_windows(windows, keep_lowest=3, max_buckets=4)
-print(plan.reduction)  # measured: 51% fewer retained rows on a 24-chain nu scan
-for window, chains in plan.buckets:
-    grads = jax.vmap(lambda c: chain_gradient(c, adjoint_window=window))(chains)
-```
-
-Everything is differentiable (`jax.grad` through the solve) and batchable
-(`jax.vmap` over stacked systems).
-
-## Differentiate a certified eigenmode without taping its solver
-
-Applications often need a mode shape as well as its eigenvalue, but recording
-hundreds of Krylov or timestepper iterations makes reverse-mode optimization
-slow and memory hungry. `eigenpair_reverse` leaves mode finding to the
-application and differentiates only the converged simple eigenpair:
-
-```python
-initial_mode = jnp.ones(2, dtype=jnp.complex128)
-parameters = jnp.asarray(0.0)
-
-def build(parameters):
-    matrix = jnp.asarray(
-        [[0.5 + 0.3 * parameters + 0.2j, 0.0],
-         [parameters, -1.0 + 3.0j]],
-        dtype=jnp.complex128,
-    )
-    return lambda vector: matrix @ vector
-
-def primal_solver(parameters, _apply, _start):
-    # A real application injects its residual-certified matrix-free solver.
-    eigenvalue = 0.5 + 0.3 * parameters + 0.2j
-    eigenvector = jnp.asarray(
-        [1.0, parameters / (eigenvalue + 1.0 - 3.0j)],
-        dtype=jnp.complex128,
-    )
-    return eigenvalue, eigenvector
-
-def left_solver(_parameters, _apply, _start, _eigenvalue):
-    return jnp.asarray([1.0, 0.0], dtype=jnp.complex128)
-
-def objective(parameters):
-    eigenvalue, eigenvector = sx.eigenpair_reverse(
-        parameters,
-        build,
-        initial_mode,
-        primal_solver=primal_solver,
-        left_solver=left_solver,
-    )
-    normalized = eigenvector / jnp.linalg.norm(eigenvector)
-    return jnp.real(eigenvalue) + 0.1 * jnp.real(normalized[1])
-
-gradient = jax.grad(objective)(parameters)
-```
-
-For `leftᴴ right = 1`, the eigenvalue rule is
-`dλ = leftᴴ (dA) right`; eigenvector observables use one bordered
-reduced-resolvent solve. This is independent of state layout and primal
-algorithm, avoids differentiating the eigensolver iteration, and rejects
-nearly defective eigenpairs through an explicit condition-number gate. That
-gate reads the pair you supply, so it is bounded by your own solver's accuracy:
-near an exceptional point the solver degrades first, and the vectors it returns
-can make the condition number look acceptable when it is not. Treat a value
-within an order of magnitude of the limit as unconfirmed.
-
-## What's in the box
-
-| Module | Contents |
-|---|---|
-| `solvax.operators` | Matrix-free, sum, Kronecker, block-tridiagonal and bordered operators, plus dense-border and fully matrix-free Schur preconditioners |
-| `solvax.precond` | Jacobi/block-Jacobi, coarse-operator LU, Galerkin-deflation coarse correction, symmetric additive and alternating-direction line composition, V-/W-/F-cycle multigrid over explicit or semicoarsened rediscretized hierarchies, nearest-Kronecker, mixed-precision wrappers |
-| `solvax.transfer` | Separable per-axis restriction/prolongation (full weighting, linear, injection) with periodic, dirichlet and reflective closures, exact variational adjointness, and semicoarsening plans |
-| `solvax.smoothers` | Point/block Jacobi, batched tridiagonal line and exact banded plane relaxation, upwind-ordered sweeps for streaming operators, and a measured smoothing factor |
-| `solvax.direct` | Block-tridiagonal Schur elimination (block Thomas): full, factor/solve split, selected-head (truncated-storage) mode, exact-window localized adjoint, per-row localization profile and window advisor |
-| `solvax.banded` | Non-pivoted banded LU with row equilibration + static pivoting; periodic variant via the Woodbury capacitance trick |
-| `solvax.tridiagonal` | Batched scalar tridiagonal solve (reproducible Thomas / fused cuSPARSE backend) and periodic (cyclic) systems via a Sherman--Morrison correction |
-| `solvax.elliptic` | N-D fully periodic Poisson inversion and periodic-by-bounded Fourier--Helmholtz solves, with reusable spectral symbols for timestep loops |
-| `solvax.krylov` | Flexible restarted GMRES (CGS2 + Givens) over arrays, scalars and arbitrary pytrees with optional custom inner products, and GCROT Krylov subspace recycling with FIFO or harmonic-Ritz (GCRO-DR) deflated restarting |
-| `solvax.propagator` | Residual-certified RK4 and nested exponential-Arnoldi eigenmode extraction without materializing the operator |
-| `solvax.eigen` | `generalized_eigenpairs`: targeted shift-invert eigenpairs of Hermitian block-tridiagonal pencils `F y = λ G y` with first-order implicit derivatives; and solver-independent implicit reverse derivatives for externally certified eigenpairs, including eigenvector observables and exceptional-point guards |
-| `solvax.pcg` | Matrix-free pytree PCG with preconditioning, fixed-shape residual history, and explicit convergence/breakdown status |
-| `solvax.fixed_point` | Plain and Aitken fixed-point loops, bounded-memory (condition-filtered) Anderson, and matrix-free affine fixed-point FGMRES |
-| `solvax.implicit` | Matrix-free `newton_krylov` (JFNK) plus implicit-function-theorem `linear_solve` and `root_solve` — gradients cost one extra (transposed) solve |
-| `solvax.nonlinear` | Pseudo-transient JFNK with Eisenstat--Walker forcing and hard admissibility backtracking, adaptive branch continuation, and pseudo-arclength bordered correction |
-| `solvax.autodiff` | Exact checkpointed recurrences plus bounded-memory chunked forward/reverse Jacobians with automatic sizing |
-| `solvax.refine` | Mixed-precision iterative refinement (float32 factor, float64 residuals) |
-| `solvax.native` / `native_eigen` | Host-side SuperLU and sparse shift-invert eigenpairs; eager primals compose with implicit eigenpair AD |
-
-Complex-valued GMRES/GCROT, tridiagonal solves, and fixed-point acceleration
-use Hermitian inner products and real-valued safeguards. Remaining roadmap:
-multi-leaf pytree GCROT operands (GCROT takes arrays of any rank; GMRES is
-pytree-native) and expanded GPU batched-LU benchmarks.
-
-```python
-# Preconditioned, recycled Krylov across a parameter scan:
-sol = sx.gcrot(matvec, b, precond=coarse_inverse, m=50, k=10)
-sol2 = sx.gcrot(matvec2, b2, precond=coarse_inverse, recycle=sol.recycle)
-
-# Matrix-free Newton-Krylov (JFNK): Jacobian-vector products via jax.linearize,
-# each correction solved by FGMRES over an array or structured pytree state.
+# Nonlinear root by Newton-Krylov
 root = sx.newton_krylov(residual_fn, x0, precond=approx_inverse, rtol=1e-8)
 
-# Globalized root continuation with a pseudo-time metric and hard bounds.
-root = sx.pseudo_transient_continuation(
-    residual_fn, x0, mass=lambda state, value: value,
-    admissible=lambda x: jnp.all(jnp.isfinite(x)),
-)
-
-# Weakly contractive affine coupling map G(x) = L x + c, solved as (I - L) x = c:
-fixed = sx.affine_fixed_point_gmres(coupling_map, x0, restart=20)
-
-# Periodic (cyclic) scalar tridiagonal line, corners in sub[0] and sup[-1]:
-x_line = sx.cyclic_tridiagonal_solve(sub, dia, sup, line_rhs)
-
-# Differentiable solve wrapping any solver:
-x = sx.linear_solve(matvec, b, solver=lambda mv, rhs: sx.gmres(mv, rhs).x)
+# Periodic Poisson solve
+grid = 2.0 * jnp.pi * jnp.arange(16) / 16
+rho = jnp.sin(grid[:, None]) * jnp.sin(grid[None, :])
+phi = sx.solve_periodic_poisson(rho, spacing=(grid[1], grid[1]))
 ```
+
+Each routine returns either an array or a named result with convergence
+fields; the reference below lists them.
+
+## Function reference
+
+Every public name of `solvax`, grouped by area. Each heading links to its API
+page, which gives the arguments, return values and result fields.
+
+### [Block-tridiagonal direct solves](https://solvax.readthedocs.io/en/latest/api/direct.html)
+
+| Name | Description |
+|---|---|
+| `block_thomas` | Solve a block-tridiagonal system by Schur-complement elimination. |
+| `block_thomas_factor` | Factor a block-tridiagonal system once for reuse across right-hand sides. |
+| `block_thomas_solve` | Solve with factors from `block_thomas_factor` or `block_thomas_factor_fn`, primal or transposed. |
+| `BlockTridiagFactors` | Factors from `block_thomas_factor`. |
+| `NormalizedBlockTridiagFactors` | Factors that also keep the normalized lower couplings. |
+| `block_thomas_factor_fn` | Factor block rows produced by a generator function. |
+| `GeneratedBlockTridiagFactors` | Factors that keep only the Schur LU and regenerate couplings. |
+| `block_thomas_factor_ops` | Factor a block-tridiagonal system whose couplings are operators. |
+| `block_thomas_solve_ops` | Solve with operator-coupling factors, primal or transposed. |
+| `OperatorBlockTridiagFactors` | Factors from `block_thomas_factor_ops`. |
+| `block_thomas_checkpointed_fn` | Solve generated block rows with checkpointed factor storage and exact derivatives. |
+| `block_cyclic_reduction_factor` | Factor by block cyclic reduction down to a cutoff, then Thomas. |
+| `CyclicReductionFactors` | Cyclic-reduction tree: reduction levels and a Thomas leaf. |
+| `CyclicReductionLevel` | One odd-row elimination level of cyclic reduction. |
+| `block_tridiag_matvec` | Apply a block-tridiagonal matrix stored as three block bands. |
+| `block_tridiag_relative_residual` | Relative residual of a block-tridiagonal solve per right-hand side. |
+| `mixed_precision_block_thomas` | Block-tridiagonal solve with a low-precision factorization and refinement. |
+| `block_thomas_truncated` | Solve and return only the lowest solution blocks, with storage independent of the block count. |
+| `block_thomas_truncated_fn` | Truncated solve with blocks generated on the fly and a windowed adjoint. |
+| `block_thomas_truncated_fn_with_residual` | Truncated generated solve and its Schur-system residual. |
+| `block_thomas_selected_tail_fn` | Exact highest blocks of a generated block-tridiagonal solve. |
+| `localization_profile_fn` | Per-row localization factors of a block chain. |
+| `LocalizationWindow` | Result of the localization diagnostic. |
+| `localization_crossover_window` | Heuristic starting adjoint window from the chain's transfer norms. |
+| `suggest_adjoint_window` | Deprecated alias of `localization_crossover_window`. |
+| `certified_adjoint_window` | Smallest adjoint window whose gradient error is bounded by a tolerance. |
+| `check_localized_gradient` | Compare a windowed gradient against a wider window. |
+| `plan_chain_windows` | Group chains with different windows into a few static buckets. |
+| `ChainWindowPlan` | Bucketed windows from `plan_chain_windows`. |
+
+### [Banded and tridiagonal solves](https://solvax.readthedocs.io/en/latest/api/direct.html)
+
+| Name | Description |
+|---|---|
+| `banded_matvec` | Matrix-vector product with a matrix in banded storage. |
+| `lu_factor_banded` | Non-pivoted banded LU with equilibration and static pivoting. |
+| `lu_solve_banded` | Solve with banded LU factors. |
+| `BandedLUFactors` | Factors from `lu_factor_banded`. |
+| `lu_factor_banded_periodic` | Factor a periodic banded matrix with the Woodbury capacitance method. |
+| `lu_solve_banded_periodic` | Solve a periodic banded system with its Woodbury factors. |
+| `PeriodicBandedLUFactors` | Factors from `lu_factor_banded_periodic`. |
+| `tridiagonal_solve` | Solve batched scalar tridiagonal systems along the leading axis. |
+| `tridiagonal_solve_checked` | Tridiagonal solve with pivot and residual diagnostics and a fallback. |
+| `tridiagonal_factor` | Factor batched tridiagonal systems for repeated solves. |
+| `tridiagonal_solve_factored` | Solve with factors from `tridiagonal_factor`. |
+| `tridiagonal_solve_factored_checked` | Factored solve with diagnostics against the original system. |
+| `TridiagonalFactors` | Factors from `tridiagonal_factor`. |
+| `TridiagonalSolveResult` | Solution and diagnostics of a checked tridiagonal solve. |
+| `TridiagonalSolveDiagnostics` | Per-column pivot and residual diagnostics. |
+| `cyclic_tridiagonal_solve` | Solve periodic tridiagonal systems by a Sherman-Morrison correction. |
+
+### [Elliptic and separable solves](https://solvax.readthedocs.io/en/latest/api/elliptic.html)
+
+| Name | Description |
+|---|---|
+| `solve_periodic_poisson` | Solve the Poisson equation on an N-dimensional periodic grid. |
+| `solve_periodic_poisson_spectral` | Periodic Poisson solve from Fourier coefficients. |
+| `periodic_poisson_eigenvalues` | Fourier eigenvalues of the negative periodic Laplacian. |
+| `build_fourier_helmholtz_operator` | Per-mode tridiagonal factors for a periodic-by-bounded Helmholtz problem. |
+| `solve_fourier_helmholtz` | Solve with a `FourierHelmholtzOperator`. |
+| `FourierHelmholtzOperator` | Per-mode complex tridiagonal factors. |
+
+### [Separable operators](https://solvax.readthedocs.io/en/latest/api/separable.html)
+
+| Name | Description |
+|---|---|
+| `fast_diagonal` | Factor a separable shifted Laplacian by fast diagonalization. |
+| `FastDiagonal` | Fast-diagonalization solver of a separable shifted Laplacian. |
+| `fast_diagonal_schur` | Fast-diagonalization multiplier of a constraint-stage Schur complement. |
+| `FastDiagonalSchur` | Schur-complement multiplier from `fast_diagonal_schur`. |
+| `flux_form_operator` | Build a variable-coefficient flux-form diffusion operator. |
+| `FluxFormOperator` | Flux-form operator with its separable preconditioner. |
+| `SpdSolveInfo` | Status of a symmetric positive-definite solve. |
+
+### [Splines](https://solvax.readthedocs.io/en/latest/api/splines.html)
+
+| Name | Description |
+|---|---|
+| `cubic_spline` | Fit a cubic spline through data points. |
+| `CubicSpline` | Cubic Hermite interpolant: knots, values and knot slopes. |
+| `cubic_spline_evaluate` | Value, first or second derivative of a spline. |
+| `cubic_spline_integrate` | Integral of a spline between two points. |
+| `cubic_spline_antiderivative` | Integral of a spline from the first knot to each point. |
+| `cubic_spline_coefficients` | Power coefficients of each interval, in SciPy `PPoly` layout. |
+| `piecewise_cubic_evaluate` | Evaluate stored interval coefficients. |
+| `tensor_spline_coefficients` | Coefficients of a tensor-product bicubic spline. |
+| `piecewise_bicubic_evaluate` | Evaluate a bicubic spline or a mixed partial derivative. |
+
+### [Krylov and PCG](https://solvax.readthedocs.io/en/latest/api/krylov.html)
+
+| Name | Description |
+|---|---|
+| `gmres` | Restarted flexible GMRES with right preconditioning over arrays and pytrees. |
+| `gcrot` | GCROT(m, k) with Krylov subspace recycling across solves. |
+| `KrylovSolution` | Result of `gmres` and `gcrot`. |
+| `RECYCLE_DRIFT_ADVISORY` | Recycle-drift level above which a recycle space should be checked against a cold solve. |
+| `pcg` | Matrix-free preconditioned conjugate gradients for symmetric positive-definite systems. |
+| `pcg_linear_solve` | PCG with implicit derivatives and forward diagnostics. |
+| `PCGSolution` | Result of `pcg`. |
+| `PCGDiagnostics` | Diagnostics carried through `pcg_linear_solve`. |
+| `status_name` | Name of a PCG status code. |
+
+### [Preconditioners](https://solvax.readthedocs.io/en/latest/api/preconditioners.html)
+
+| Name | Description |
+|---|---|
+| `jacobi` | Point-Jacobi preconditioner. |
+| `block_jacobi` | Block-Jacobi preconditioner from dense diagonal blocks. |
+| `additive_preconditioner` | Sum of symmetric positive inverse actions. |
+| `additive_tridiagonal_line_preconditioner` | Additive inverse from batched tridiagonal grid-line solves. |
+| `alfven_block` | Exact per-mode inverse of the implicit Alfven wave block. |
+| `coarse_operator` | Precondition with an exact solve of a simplified operator. |
+| `dense_coarse_solve` | Exact solve of a small matrix-free operator by probing and dense LU. |
+| `galerkin_deflation` | Symmetric Galerkin deflation preconditioner. |
+| `line_smoother` | Alternating-direction line smoother. |
+| `low_rank_corrected` | Extend a preconditioner for `A` to `A + U V^T`. |
+| `mixed_precision` | Run a preconditioner in low precision. |
+| `kronecker_nkp` | Apply the inverse of a Kronecker product from LU factors of its factors. |
+| `nearest_kronecker` | Nearest-Kronecker-product factors of a dense matrix. |
+| `nystrom_preconditioner` | Randomized Nystrom preconditioner for a shifted operator. |
+| `nystrom_preconditioner_adaptive` | Nystrom preconditioner with an adaptively grown sketch. |
+
+### [Multigrid, grid transfers and smoothers](https://solvax.readthedocs.io/en/latest/api/preconditioners.html)
+
+| Name | Description |
+|---|---|
+| `multigrid` | Multigrid cycle preconditioner over an explicit hierarchy. |
+| `p_multigrid` | Multigrid cycle preconditioner from per-level sequences. |
+| `semicoarsening_hierarchy` | Build semicoarsened levels by rediscretization. |
+| `MultigridLevel` | One level of a multigrid hierarchy. |
+| `MultigridHierarchy` | Levels and shapes from `semicoarsening_hierarchy`. |
+| `coarsening_plan` | Plan a semicoarsening hierarchy. |
+| `CoarseningPlan` | Shapes and axis masks of a coarsening hierarchy. |
+| `coarse_axis_size` | Length of one coarsened axis. |
+| `coarse_grid_shape` | Grid shape after one coarsening. |
+| `coarsenable` | Whether an axis can be coarsened again. |
+| `grid_transfer` | Restriction and prolongation pair for one coarsening step. |
+| `restriction_matrix` | One-dimensional restriction matrix. |
+| `prolongation_matrix` | One-dimensional prolongation matrix. |
+| `relaxation` | Damped relaxation sweep from an approximate inverse. |
+| `jacobi_smoother` | Damped point-Jacobi smoother. |
+| `block_jacobi_smoother` | Damped block-Jacobi smoother. |
+| `tridiagonal_smoother` | Line smoother along one grid axis. |
+| `upwind_smoother` | Line smoother ordered along an advection field. |
+| `plane_smoother` | Exact two-dimensional plane smoother. |
+| `alternating_smoother` | Apply smoothers in sequence. |
+| `high_frequency_mask` | Fourier modes a coarsening cannot represent. |
+| `smoothing_factor` | Measured high-frequency reduction rate of a smoother. |
+
+### [Refinement](https://solvax.readthedocs.io/en/latest/api/autodiff.html)
+
+| Name | Description |
+|---|---|
+| `iterative_refinement` | Refine an approximate solve by defect correction. |
+| `as_low_precision` | Run a solve callable in lower precision. |
+
+### [Fixed point](https://solvax.readthedocs.io/en/latest/api/fixed_point.html)
+
+| Name | Description |
+|---|---|
+| `fixed_point_iteration` | Relaxed fixed-point iteration with an optional norm. |
+| `aitken_fixed_point` | Fixed-point iteration with vector Aitken acceleration. |
+| `aitken_relaxation` | One vector Aitken relaxation update. |
+| `anderson_mixing` | Anderson update from a bounded history. |
+| `anderson_weights` | Anderson mixing weights from a residual history. |
+| `affine_fixed_point_gmres` | Solve an affine fixed-point map by FGMRES with implicit derivatives. |
+| `FixedPointSolution` | Result of a fixed-point solve. |
+
+### [Nonlinear solves and implicit differentiation](https://solvax.readthedocs.io/en/latest/api/implicit.html)
+
+| Name | Description |
+|---|---|
+| `linear_solve` | Linear solve with implicit derivatives around a user solver. |
+| `recycled_linear_solve` | Implicit linear solve that recycles the forward Krylov space. |
+| `root_solve` | Root find with implicit derivatives around a user root finder. |
+| `newton_krylov` | Matrix-free Newton-GMRES. |
+| `newton_krylov_root` | `newton_krylov` with implicit derivatives of the root. |
+| `NewtonKrylovSolution` | Result of `newton_krylov`. |
+| `certified_root` | Scalar root with residual and status; derivative is NaN unless converged. |
+| `RootResult` | Result of `certified_root`. |
+| `ROOT_CONVERGED` | Status code: the residual reached the tolerance. |
+| `ROOT_MAX_ITER` | Status code: iteration limit reached. |
+| `ROOT_STAGNATED` | Status code: no step lowers the residual. |
+
+### [Continuation and least squares](https://solvax.readthedocs.io/en/latest/api/nonlinear.html)
+
+| Name | Description |
+|---|---|
+| `pseudo_transient_continuation` | Globalized pseudo-transient Newton-Krylov root solve. |
+| `PseudoTransientConfig` | Controls of `pseudo_transient_continuation`. |
+| `PseudoTransientSolution` | Result of `pseudo_transient_continuation`. |
+| `PseudoTransientHistory` | Per-iteration record of `pseudo_transient_continuation`. |
+| `eisenstat_walker_forcing` | Eisenstat-Walker forcing term for inexact Newton. |
+| `adaptive_continuation` | Follow a root branch in a parameter with adaptive steps. |
+| `ContinuationConfig` | Controls of `adaptive_continuation`. |
+| `ContinuationSolution` | Final state and trajectory of `adaptive_continuation`. |
+| `ContinuationStep` | One attempted continuation step. |
+| `pseudo_arclength_corrector` | Correct a predictor on a pseudo-arclength branch. |
+| `pseudo_arclength_residual` | Bordered residual of a pseudo-arclength corrector. |
+| `gauss_newton_least_squares` | Matrix-free damped Gauss-Newton for rectangular residuals. |
+| `implicit_least_squares` | Least-squares solve with implicit derivatives. |
+| `least_squares_stationarity` | Gradient `J^T r` of a least-squares cost without forming `J`. |
+| `LeastSquaresConfig` | Controls of `gauss_newton_least_squares`. |
+| `LeastSquaresSolution` | Result of `gauss_newton_least_squares`. |
+| `LeastSquaresHistory` | Per-step record of `gauss_newton_least_squares`. |
+
+### [Eigenpairs](https://solvax.readthedocs.io/en/latest/api/eigen.html)
+
+| Name | Description |
+|---|---|
+| `generalized_eigenpairs` | Eigenpairs of a Hermitian block-tridiagonal pencil nearest a target, with derivatives. |
+| `EigenpairResult` | Result of `generalized_eigenpairs`. |
+| `inverse_iteration` | Smallest eigenpair of a symmetric-definite pencil from a solve. |
+| `InverseIterationInfo` | Convergence certificate of `inverse_iteration`. |
+| `eigenpair_reverse` | Reverse-mode derivative of an eigenpair found by a user solver. |
+
+### [Time integration and propagators](https://solvax.readthedocs.io/en/latest/api/ode.html)
+
+| Name | Description |
+|---|---|
+| `erk_step` | One embedded explicit Runge-Kutta step with error estimate. |
+| `erk_integrate` | Adaptive explicit Runge-Kutta integration with PI step control. |
+| `error_norm` | Weighted RMS error norm over pytrees. |
+| `step_factor` | Step-size multiplier from current and previous error norms. |
+| `ERKPair` | Explicit Runge-Kutta tableau with embedded estimator. |
+| `ERKSolution` | Result of `erk_integrate`. |
+| `PIController` | Proportional-integral step-size controller. |
+| `RK4_2` | Classical RK4 with an embedded midpoint estimate. |
+| `BS3_2` | Bogacki-Shampine 3(2) pair. |
+| `DOPRI5_4` | Dormand-Prince 5(4) pair. |
+| `PAIRS` | Shipped tableaux by name. |
+
+### [Propagators and matrix exponentials](https://solvax.readthedocs.io/en/latest/api/propagator.html)
+
+| Name | Description |
+|---|---|
+| `estimate_rk4_timestep` | Stable RK4 step for a matrix-free operator from an Arnoldi sketch. |
+| `RK4Timestep` | Result of `estimate_rk4_timestep`. |
+| `propagator_eigenpairs` | Leading-growth eigenpairs from one RK4 subspace. |
+| `PropagatorEigenSolution` | Result of `propagator_eigenpairs`. |
+| `adaptive_eigenpair` | Restart a propagator eigen-solve until its residual passes. |
+| `AdaptiveEigenSolution` | Result of `adaptive_eigenpair`. |
+| `exponential_eigenpairs` | Leading eigenpairs from Arnoldi actions of a matrix exponential. |
+| `plan_exponential_action` | Plan a Taylor schedule for the action of `exp(t A)`. |
+| `ExponentialActionPlan` | Taylor schedule from `plan_exponential_action`. |
+| `plan_chebyshev_action` | Plan a Chebyshev recurrence for an oscillatory operator. |
+| `ChebyshevActionPlan` | Chebyshev schedule from `plan_chebyshev_action`. |
+| `exponential_action` | Apply a Taylor or Chebyshev plan to a vector. |
+| `ExponentialActionSolution` | Action, truncation bound and validity flag. |
+
+### [Special functions](https://solvax.readthedocs.io/en/latest/api/special.html)
+
+| Name | Description |
+|---|---|
+| `bessel_j0` | Bessel function J0 of real argument. |
+| `bessel_j1` | Bessel function J1 of real argument. |
+| `carlson_rf` | Carlson symmetric elliptic integral R_F. |
+| `carlson_rd` | Carlson elliptic integral R_D. |
+| `ellipk` | Complete elliptic integral of the first kind K(m). |
+| `ellipe` | Complete elliptic integral of the second kind E(m). |
+| `faddeeva` | Faddeeva function w(z). |
+| `plasma_dispersion` | Plasma dispersion function Z(zeta). |
+
+### [Autodiff](https://solvax.readthedocs.io/en/latest/api/autodiff.html)
+
+| Name | Description |
+|---|---|
+| `checkpointed_fori_loop` | Static recurrence with a memory-bounded exact reverse pass. |
+| `chunk_map` | Map a function over the leading axis in fixed-size chunks. |
+| `auto_chunk_size` | Chunk width for a Jacobian. |
+| `chunked_jacfwd` | Forward-mode Jacobian assembled in column chunks. |
+| `chunked_jacrev` | Reverse-mode Jacobian assembled in row chunks. |
+| `chunked_jacobian` | Chunked Jacobian with automatic mode choice. |
+
+### [Parallel](https://solvax.readthedocs.io/en/latest/api/parallel.html)
+
+| Name | Description |
+|---|---|
+| `available_cpus` | Number of CPUs this process may use. |
+| `map_independent` | Run independent Python tasks in parallel, keeping order. |
+| `shard_batch` | Run independent batch shards across devices. |
+| `axis_inner_product` | Inner product for Krylov solves inside `shard_map`. |
+
+### [Operators](https://solvax.readthedocs.io/en/latest/api/operators.html)
+
+| Name | Description |
+|---|---|
+| `MatrixFreeOperator` | Linear operator defined by its action. |
+| `SumOperator` | Sum of linear operators. |
+| `KroneckerOperator` | Kronecker product applied without forming it. |
+| `BlockTridiagonalOperator` | Block-tridiagonal operator over dense block bands. |
+| `BorderedOperator` | Bordered operator `[[A, B], [C, 0]]`. |
+| `schur_complement_precond` | Schur block-factorization preconditioner. |
+| `schur_projected_precond` | Bordered-system preconditioner from an approximate inverse of `A`. |
+
+### [Native and sparse (host)](https://solvax.readthedocs.io/en/latest/api/native.html)
+
+| Name | Description |
+|---|---|
+| `splu_solve` | One-shot host sparse direct solve. |
+| `SpluFactorization` | Reusable host sparse LU factorization. |
+| `CsrPattern` | Fixed CSR sparsity pattern. |
+| `csr_matvec` | Product of a CSR matrix with traced values and a vector. |
+| `csr_data_from_products` | CSR values from compressed operator products. |
+| `sparse_solve` | Traceable, differentiable solve on a host factorization. |
+| `sparse_eigenvalue` | Eigenvalue of a parameterized sparse matrix from one shifted factorization. |
+| `SparseEigenvalue` | Eigenvalue with left and right eigenvectors and residuals. |
+| `sparse_backward_error` | Componentwise and normwise backward error. |
+| `HostFactorOptions` | Backend and memory options of host factorizations. |
+| `factor_cache_info` | Size limit, entries, hits and misses of the factorization cache. |
+| `set_factor_cache_size` | Set the factorization cache size. |
+| `clear_factor_cache` | Empty the factorization cache. |
+| `sparse_eigenpairs` | Host shift-invert sparse eigenpairs. |
+| `SparseEigenSolution` | Result of `sparse_eigenpairs`. |
+| `sparse_operator_matrix` | Sample a JAX operator into a CSR matrix. |
+| `column_groups` | Group columns that share no row. |
+| `matrix_from_products` | Recover a sparse matrix from grouped products. |
+| `block_tridiagonal_from_products` | Recover a block-tridiagonal operator from grouped products. |
+| `verify_products` | Largest relative difference between a matrix and an operator. |
+| `equilibrate` | Scale rows and columns of a sparse matrix toward unit magnitude. |
+| `Equilibration` | Row and column scaling from `equilibrate`. |
+
+### Package
+
+| Name | Description |
+|---|---|
+| `__version__` | Installed version string. |
 
 ## License
 

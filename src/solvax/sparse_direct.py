@@ -164,6 +164,14 @@ class HostFactorOptions:
     It repairs small components that a pivoted factorization of a badly scaled
     matrix gets wrong, at one matvec and one solve per sweep. Zero, the
     default, is a single solve.
+
+    Attributes:
+        backend: Factorization backend, ``"superlu"`` (default) or ``"mumps"``.
+        memory_limit_bytes: Passed to :class:`solvax.SpluFactorization`; ``None`` leaves
+            its default.
+        memory_safety_factor: Passed to :class:`solvax.SpluFactorization`; ``None`` leaves
+            its default.
+        refine_steps: Maximum iterative-refinement sweeps, non-negative.
     """
 
     backend: str = "superlu"
@@ -188,7 +196,13 @@ _CACHE_STATE = {"size": 2, "hits": 0, "misses": 0}
 
 
 def set_factor_cache_size(size: int) -> None:
-    """Keep at most ``size`` host factorizations (0 disables reuse)."""
+    """Keep at most ``size`` host factorizations (0 disables reuse).
+
+    Least recently used entries beyond the new limit are closed immediately.
+
+    Args:
+        size: Maximum number of cached factorizations, non-negative.
+    """
     if int(size) < 0:
         raise ValueError("size must be non-negative")
     with _CACHE_LOCK:
@@ -206,7 +220,12 @@ def clear_factor_cache() -> None:
 
 
 def factor_cache_info() -> dict[str, int]:
-    """Current cache size limit, entries, hits and misses (factorizations)."""
+    """Current cache size limit, entries, hits and misses (factorizations).
+
+    Returns:
+        Dict with integer keys ``"size"`` (limit), ``"entries"`` (cached now), ``"hits"`` and
+        ``"misses"`` (lookups since the last :func:`clear_factor_cache`).
+    """
     with _CACHE_LOCK:
         return {
             "size": _CACHE_STATE["size"],
@@ -263,6 +282,16 @@ def sparse_backward_error(
     rows. A small value certifies that ``x`` solves a nearby system; it is not
     a forward-error bound, which also needs the condition number. ``x`` and
     ``b`` have shape ``(n,)`` or ``(n, k)``; the result is per column. Traceable.
+
+    Args:
+        pattern: Sparsity pattern of ``A``.
+        values: Stored entries of ``A``, shape ``(pattern.nnz,)``.
+        x: Candidate solution, shape ``(n,)`` or ``(n, k)``.
+        b: Right-hand side, same shape as ``x``.
+
+    Returns:
+        Tuple ``(componentwise, normwise)`` of real arrays, scalars for 1-D ``x`` and shape
+        ``(k,)`` for 2-D ``x``.
     """
     values = jnp.asarray(values)
     x = jnp.asarray(x)
@@ -281,7 +310,16 @@ def sparse_backward_error(
 
 
 def csr_matvec(pattern: CsrPattern, values: jax.Array, x: jax.Array) -> jax.Array:
-    """``A @ x`` for ``A`` with ``pattern`` and traced ``values``; ``x`` is (n,) or (n, k)."""
+    """``A @ x`` for ``A`` with ``pattern`` and traced ``values``; ``x`` is (n,) or (n, k).
+
+    Args:
+        pattern: Sparsity pattern of ``A`` with shape ``(m, n)``.
+        values: Stored entries of ``A``, shape ``(pattern.nnz,)``; may be traced.
+        x: Vector of shape ``(n,)`` or matrix of shape ``(n, k)``.
+
+    Returns:
+        ``A @ x`` with shape ``(m,)`` or ``(m, k)``.
+    """
     values = jnp.asarray(values)
     x = jnp.asarray(x)
     if values.shape != (pattern.nnz,):
@@ -308,6 +346,15 @@ def csr_data_from_products(
     two columns of a group may share a row of ``pattern``. Entry ``(i, j)`` is
     then ``products[group(j), i]``. The gather is traced, so derivatives flow
     back into whatever produced ``products``.
+
+    Args:
+        pattern: Sparsity pattern of ``A`` with shape ``(m, n)``.
+        groups: Column groups, one integer index array per group; every stored column
+            belongs to exactly one group.
+        products: Compressed products, shape ``(len(groups), m)``; may be traced.
+
+    Returns:
+        CSR values of ``A`` in ``pattern`` order, shape ``(pattern.nnz,)``.
     """
     products = jnp.asarray(products)
     n_rows, n_cols = pattern.shape
@@ -489,6 +536,13 @@ class SparseEigenvalue(NamedTuple):
     ``right`` and ``left`` are returned under ``stop_gradient``: only ``value``
     carries a derivative. ``value`` is NaN when either residual exceeds the
     requested tolerance (fail closed).
+
+    Attributes:
+        value: Selected complex eigenvalue (NaN when not certified).
+        right: Right eigenvector, shape ``(n,)``.
+        left: Left eigenvector (eigenvector of the conjugate transpose), shape ``(n,)``.
+        residual: Relative residual of the right pair (real; ``inf`` on failure).
+        left_residual: Relative residual of the left pair (real; ``inf`` on failure).
     """
 
     value: jax.Array

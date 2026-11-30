@@ -58,7 +58,19 @@ ForcingPolicy = Literal["constant", "eisenstat_walker"]
 
 
 class NewtonKrylovSolution(NamedTuple):
-    """Result of :func:`newton_krylov`."""
+    """Result of :func:`newton_krylov`.
+
+    Attributes:
+        x: final iterate, a pytree shaped like ``x0``.
+        residual_norm: nonlinear residual norm of the last evaluated residual
+            (re-evaluated at ``x`` with ``fixed_work=True``).
+        newton_iterations: number of Newton updates taken (``int32``).
+        linear_iterations: total GMRES iterations over all updates (``int32``).
+        converged: ``residual_norm <= max(atol, rtol * initial_norm)`` with both
+            sides finite.
+        linear_converged: ``True`` if every inner GMRES solve converged; a
+            failed inner solve also stops the Newton iteration.
+    """
 
     x: PyTree
     residual_norm: jax.Array
@@ -683,6 +695,15 @@ class RootResult(NamedTuple):
     ``root`` is differentiable; its derivative is NaN when ``converged`` is
     false. ``residual`` is ``max |f(root)|``. ``iterations`` is ``-1`` for a
     user ``solver``, which does not report it.
+
+    Attributes:
+        root: the root, NaN-derivative guarded as described above.
+        residual: ``max |f(root)|`` (evaluated without gradient for
+            :func:`newton_krylov_root`).
+        iterations: iteration count (``int32``), or ``-1`` for a user ``solver``.
+        converged: boolean convergence flag of the solver's stopping test.
+        status: ``int32`` code: ``ROOT_CONVERGED``, ``ROOT_MAX_ITER`` or
+            ``ROOT_STAGNATED``.
     """
 
     root: jax.Array
@@ -943,6 +964,27 @@ def newton_krylov_root(
     GMRES did not converge (its step is taken and the iteration then stops,
     as in :func:`newton_krylov`). A tangent GMRES that does not converge
     leaves the status as it is and makes the derivative NaN.
+
+    Args:
+        residual_fn: residual ``F`` mapping an array to an array of the same shape;
+            parameters it closes over are differentiated implicitly.
+        x0: initial array iterate.
+        precond: optional fixed right preconditioner ``v -> M^{-1} v`` for the
+            Newton GMRES solves and, unless ``tangent_precond`` is given, the
+            tangent GMRES.
+        precond_transpose: optional ``v -> M^{-T} v`` used with ``precond`` for
+            the reverse-mode tangent.
+        tangent_precond: tangent preconditioner pair or factory, as in
+            :func:`root_solve`; overrides ``precond`` for the tangent.
+        tangent_rtol: tangent GMRES relative residual, as in :func:`root_solve`.
+        tangent_restart: tangent GMRES cycle, as in :func:`root_solve`.
+        tangent_max_restarts: tangent GMRES cycles before the derivative is NaN.
+        dense_limit: largest size for the dense default tangent (static).
+        newton_options: further keyword arguments of :func:`newton_krylov`.
+
+    Returns:
+        :class:`RootResult` with ``converged`` true only if Newton converged and
+        the root is finite, and ``iterations`` the Newton update count.
     """
     if tangent_precond is None and precond is not None:
         tangent_precond = (precond, precond_transpose)

@@ -44,6 +44,14 @@ def periodic_poisson_eigenvalues(
     nonpositive inputs produce a nonfinite symbol. The returned array broadcasts
     directly against :func:`jax.numpy.fft.fftn` output and can be reused across
     timesteps or right-hand sides.
+
+    Args:
+        shape: Grid size per periodic axis, each at least two.
+        spacing: Grid spacing, a scalar shared by every axis or one value per axis.
+
+    Returns:
+        Array of shape ``shape`` holding ``sum_a k_a^2`` with ``k_a`` the angular
+        FFT frequencies, in the promoted dtype of ``spacing``.
     """
 
     shape = tuple(int(size) for size in shape)
@@ -83,6 +91,16 @@ def solve_periodic_poisson_spectral(
 
     The incompatible constant component of ``rhs`` is projected out. ``mean``
     fixes the solution nullspace and defaults to the zero-mean gauge.
+
+    Args:
+        rhs_hat: Full (``fftn``) Fourier coefficients of the right-hand side.
+        eigenvalues: Symbol from :func:`periodic_poisson_eigenvalues`, same shape.
+        mean: Mean of the solution, written into the zero mode as
+            ``mean * rhs_hat.size``.
+
+    Returns:
+        Fourier coefficients of the solution, same shape as ``rhs_hat``; modes
+        with nonpositive eigenvalue other than the zero mode are set to zero.
     """
 
     rhs_hat, eigenvalues = jnp.asarray(rhs_hat), jnp.asarray(eigenvalues)
@@ -106,6 +124,15 @@ def solve_periodic_poisson(
     Build :func:`periodic_poisson_eigenvalues` once and use
     :func:`solve_periodic_poisson_spectral` when the caller already owns the
     Fourier transform.
+
+    Args:
+        rhs: Real or complex right-hand side on the periodic grid.
+        spacing: Grid spacing, a scalar or one value per axis.
+        mean: Mean of the solution (nullspace gauge).
+
+    Returns:
+        The solution, same shape as ``rhs``; real with ``rhs.dtype`` for floating
+        input, complex otherwise.
     """
 
     rhs = jnp.asarray(rhs)
@@ -118,7 +145,17 @@ def solve_periodic_poisson(
 
 @dataclass(frozen=True)
 class FourierHelmholtzOperator:
-    """Per-mode complex tridiagonal factors of the Fourier--Helmholtz operator."""
+    """Per-mode complex tridiagonal factors of the Fourier--Helmholtz operator.
+
+    Attributes:
+        lower_diagonals: Complex sub-diagonals, shape ``(nz // 2 + 1, nx)``; column 0 is zero.
+        diagonals: Complex diagonals, shape ``(nz // 2 + 1, nx)``, including the
+            ``-g33 k_z^2`` term and the Dirichlet end corrections.
+        upper_diagonals: Complex super-diagonals, shape ``(nz // 2 + 1, nx)``; last column is zero.
+        rhs_scale: Real length-``nx`` factor multiplying the right-hand side rows.
+        nz: Number of periodic ``z`` points.
+        zlength: Periodic length ``dz[0] * nz``.
+    """
 
     lower_diagonals: jax.Array
     diagonals: jax.Array
@@ -146,6 +183,17 @@ def build_fourier_helmholtz_operator(
     ``phi = 0`` halfway between the ghost and boundary-cell centers and gives
     the endpoint stencil ``(-3 phi_0 + phi_1) / dx^2`` for constant
     coefficients.
+
+    Args:
+        dx: Cell widths along ``x``, length ``nx``.
+        dz: Periodic ``z`` spacing array; only ``dz[0]`` is used.
+        g11: Metric coefficient of ``d^2/dx^2``, length ``nx``.
+        g33: Metric coefficient of ``d^2/dz^2``, length ``nx``.
+        rhs_scale: Per-row factor applied to the right-hand side, length ``nx``.
+        nz: Number of periodic ``z`` points.
+
+    Returns:
+        A :class:`FourierHelmholtzOperator` in the promoted precision of the inputs.
     """
 
     # Infer the working precision from the caller instead of hard-casting to
@@ -210,6 +258,14 @@ def solve_fourier_helmholtz(
     tridiagonal backend and defaults to ``"thomas"`` (pure ``lax.scan``), which is
     complex-safe on every supported JAX version; pass ``"auto"``/``"lax"`` to use
     the fused kernel where the JAX build supports complex tridiagonal solves.
+
+    Args:
+        rhs: Real right-hand side of shape ``(nx, nz)``.
+        operator: Factors from :func:`build_fourier_helmholtz_operator`.
+        method: Tridiagonal backend passed to :func:`solvax.tridiagonal.tridiagonal_solve`.
+
+    Returns:
+        Real solution of shape ``(nx, operator.nz)``.
     """
 
     # Match the operator's precision rather than forcing float64 here too.

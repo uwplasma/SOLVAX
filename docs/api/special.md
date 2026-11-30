@@ -4,6 +4,12 @@
 .. automodule:: solvax.special
    :members:
    :member-order: bysource
+
+.. autofunction:: solvax.special.bessel_j0
+.. autofunction:: solvax.special.bessel_j1
+.. autofunction:: solvax.special.ellipk
+.. autofunction:: solvax.special.ellipe
+.. autofunction:: solvax.special.faddeeva
 ```
 
 ## Conventions and accuracy

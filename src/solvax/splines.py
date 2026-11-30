@@ -330,6 +330,13 @@ def cubic_spline_antiderivative(spline: CubicSpline, points: jax.Array) -> jax.A
     point. The result has shape ``points.shape + batch``; its derivative in
     the points is the spline value. One evaluation, half the work of
     ``cubic_spline_integrate(spline, x[0], points)``.
+
+    Args:
+        spline: spline from :func:`cubic_spline`.
+        points: abscissae of any shape, cast to the knot dtype.
+
+    Returns:
+        Array of shape ``points.shape + batch`` holding ``int_{x[0]}^{p} s(t) dt``.
     """
     x, period = spline.x, spline.period
     p = jnp.asarray(points, x.dtype)
@@ -353,6 +360,14 @@ def cubic_spline_integrate(spline: CubicSpline, a: jax.Array, b: jax.Array) -> j
     point; ``a = x[0]`` gives the cumulative integral. The result is the
     difference of two antiderivatives, so an interval much shorter than the
     distance of its ends from ``x[0]`` loses digits to cancellation.
+
+    Args:
+        spline: spline from :func:`cubic_spline`.
+        a: lower limit(s); broadcasts with ``b``.
+        b: upper limit(s); broadcasts with ``a``.
+
+    Returns:
+        Array of shape ``broadcast(a, b).shape + batch`` holding ``int_a^b s(t) dt``.
     """
     # Each limit keeps its own shape; the batch axes trail both, so they broadcast.
     return cubic_spline_antiderivative(spline, b) - cubic_spline_antiderivative(spline, a)
@@ -371,6 +386,13 @@ def cubic_spline_coefficients(spline: CubicSpline) -> jax.Array:
     second differences of the data before dividing by the spacings. A spline
     that is only C1 (``spline.smooth`` false) has its coefficients formed
     from the slopes.
+
+    Args:
+        spline: spline from :func:`cubic_spline`.
+
+    Returns:
+        Array ``c`` of shape ``(4, n - 1, *batch)``, highest power first, with
+        ``c[3]`` equal to the knot values ``y[:-1]``.
     """
     return _coefficients(spline, natural=False)
 

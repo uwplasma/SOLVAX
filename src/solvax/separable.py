@@ -161,6 +161,17 @@ class FastDiagonal(eqx.Module):
     mean. ``shift``, ``coefficient`` and ``weights`` are leaves and differentiable (the solve is a
     direct formula in them); the widths are geometry and are not differentiated. Build with
     :func:`fast_diagonal`.
+
+    Attributes:
+        basis: Per axis, the eigenvector matrix ``Q_a`` of ``W_a^{-1} K_a``, shape ``(n_a, n_a)``.
+        inverse: Per axis, ``Q_a^{-1}``, shape ``(n_a, n_a)``.
+        eigenvalues: Per axis, the eigenvalues of ``-laplacian_a``, shape ``(n_a,)``.
+        volumes: Cell volumes on the grid shape (product of the per-axis widths).
+        shift: Scalar ``shift``.
+        coefficient: Scalar ``coefficient``.
+        weights: Per-axis weights, shape ``(n_axes,)``.
+        singular: Static flag: the constants are the null space and :meth:`solve` is
+            the pseudo-inverse.
     """
 
     basis: tuple[jax.Array, ...]
@@ -229,6 +240,16 @@ def fast_diagonal(widths, kinds, *, shift=0.0, coefficient=1.0, weights=None) ->
     right-hand side). ``weights`` is one scalar per axis (default one). The widths must be
     concrete. ``shift == 0``, concretely, on a grid with no Dirichlet end is the singular case
     of :class:`FastDiagonal`.
+
+    Args:
+        widths: One concrete 1-D array of positive cell widths per axis.
+        kinds: One boundary kind (or ``(lower, upper)`` pair) per axis.
+        shift: Scalar ``shift``; concrete zero with no Dirichlet end gives the singular case.
+        coefficient: Scalar multiplying the weighted Laplacian.
+        weights: One scalar per axis; ``None`` means all ones.
+
+    Returns:
+        The factored :class:`FastDiagonal`.
     """
     real = jnp.result_type(float)
     weights = jnp.ones(len(widths), real) if weights is None else jnp.asarray(weights, real)
@@ -323,6 +344,14 @@ class FluxFormOperator(eqx.Module):
     ``shift == 0`` (concretely) with no Dirichlet end is the singular variant, the constants its
     null space: :meth:`solve` solves the compatible part, returns zero volume mean and reports the
     removed defect ``sum(rhs) / sum(V)`` in its info.
+
+    Attributes:
+        widths: One 1-D array of cell widths per axis.
+        conductivity: Cell array ``k`` (the ``G`` of the flux).
+        shift: Cell array ``s``.
+        coefficient: Scalar ``c``.
+        preconditioner: :class:`FastDiagonal` at the volume-mean coefficients.
+        kinds: Static per-axis boundary kinds.
     """
 
     widths: tuple[jax.Array, ...]
@@ -461,6 +490,16 @@ def flux_form_operator(widths, kinds, conductivity, shift, coefficient) -> FluxF
     preconditioner is the separable inverse at their volume means. ``kinds`` are those of
     :func:`fast_diagonal`. ``shift == 0`` selects the singular variant on a grid with no Dirichlet
     end.
+
+    Args:
+        widths: One concrete 1-D array of positive cell widths per axis.
+        kinds: One boundary kind (or ``(lower, upper)`` pair) per axis.
+        conductivity: Cell array or scalar ``k``, broadcast to the grid.
+        shift: Cell array or scalar ``s``, broadcast to the grid.
+        coefficient: Scalar ``c``.
+
+    Returns:
+        The :class:`FluxFormOperator` with its preconditioner.
     """
     real = jnp.result_type(float)
     shape = tuple(len(w) for w in widths)
@@ -496,6 +535,19 @@ class FastDiagonalSchur(FastDiagonal):
     preconditioner, and :meth:`solve_exact` is the exact stage. Cell-space and null-space
     conventions are those of :class:`FastDiagonal` (``shift``, ``coefficient`` and ``weights`` are
     unused); ``component_shifts`` and ``viscous_coefficient`` are differentiable leaves.
+
+    Attributes:
+        basis: Per axis, the eigenvector matrix ``Q_a`` of ``W_a^{-1} K_a``, shape ``(n_a, n_a)``.
+        inverse: Per axis, ``Q_a^{-1}``, shape ``(n_a, n_a)``.
+        eigenvalues: Per axis, the eigenvalues of ``-laplacian_a``, shape ``(n_a,)``.
+        volumes: Cell volumes on the grid shape (product of the per-axis widths).
+        shift: Scalar ``shift``.
+        coefficient: Scalar ``coefficient``.
+        weights: Per-axis weights, shape ``(n_axes,)``.
+        singular: Static flag: the constants are the null space and :meth:`solve` is
+            the pseudo-inverse.
+        component_shifts: Per-axis component shifts ``s_c``, shape ``(n_axes,)``.
+        viscous_coefficient: Scalar ``nu``.
     """
 
     component_shifts: jax.Array
@@ -566,6 +618,15 @@ def fast_diagonal_schur(
     the scalar ``nu``. ``kinds`` are the pressure's, as in :func:`fast_diagonal` (no-flux walls
     are ``"neumann"``; an inflow-outflow axis, Neumann at the inlet and ``p = 0`` at the outlet,
     is ``("neumann", "dirichlet")``).
+
+    Args:
+        widths: One concrete 1-D array of positive pressure-cell widths per axis.
+        kinds: Pressure boundary kinds, as in :func:`fast_diagonal`.
+        component_shifts: ``s_c`` per axis, shape ``(n_axes,)``.
+        viscous_coefficient: Scalar ``nu`` (zero gives the inviscid multiplier).
+
+    Returns:
+        The :class:`FastDiagonalSchur`; singular when no axis has a Dirichlet end.
     """
     real = jnp.result_type(float)
     shifts = jnp.asarray(component_shifts, real)

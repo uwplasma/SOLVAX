@@ -28,6 +28,14 @@ def carlson_rf(x, y, z):
 
     Duplication theorem with the fifth-order series of Carlson (1995, Numer. Algorithms 10,
     eq. 2.2), at a fixed 16 steps so that reverse mode works.
+
+    Args:
+        x: First argument, real, ``>= 0``; integers are promoted to the default float dtype.
+        y: Second argument, real, ``>= 0``; broadcast against ``x`` and ``z``.
+        z: Third argument, real, ``>= 0``; at most one of ``x, y, z`` may be zero.
+
+    Returns:
+        ``R_F(x, y, z)`` with the broadcast shape and floating dtype of the inputs.
     """
     x, y, z = jnp.broadcast_arrays(_inexact(x), _inexact(y), _inexact(z))
 
@@ -52,6 +60,14 @@ def carlson_rd(x, y, z):
     ``x, y >= 0`` with at most one zero, ``z > 0``.
 
     Duplication with the series of Carlson (1995, eq. 2.29), fixed 16 steps.
+
+    Args:
+        x: First argument, real, ``>= 0``; integers are promoted to the default float dtype.
+        y: Second argument, real, ``>= 0``; at most one of ``x, y`` may be zero.
+        z: Third argument, real, ``> 0``; broadcast against ``x`` and ``y``.
+
+    Returns:
+        ``R_D(x, y, z)`` with the broadcast shape and floating dtype of the inputs.
     """
     x, y, z = jnp.broadcast_arrays(_inexact(x), _inexact(y), _inexact(z))
 
@@ -96,6 +112,12 @@ def ellipk(m):
     ``m -> 1``. ``dK/dm = (E - (1 - m) K) / (2 m (1 - m))`` is evaluated as
     ``(K - R_D / 3) / (2 (1 - m))``, without the 0/0 at ``m = 0``. ``m > 1`` gives NaN; complex
     ``m`` raises ``TypeError``.
+
+    Args:
+        m: Real parameter ``m = k**2 <= 1``, scalar or array; integers are promoted to float.
+
+    Returns:
+        ``K(m)`` with the shape of ``m``; ``inf`` at ``m = 1``.
     """
     return _kd(m)[0]
 
@@ -107,6 +129,12 @@ def ellipe(m):
     The argument is the parameter ``m = k**2 <= 1``, as in ``scipy.special.ellipe``. The derivative
     ``(E - K) / (2 m)`` is evaluated as ``-R_D(0, 1 - m, 1) / 6``; at ``m = 1``, where it is
     ``-inf``, the returned value is finite and not meaningful.
+
+    Args:
+        m: Real parameter ``m = k**2 <= 1``, scalar or array; integers are promoted to float.
+
+    Returns:
+        ``E(m)`` with the shape of ``m``; exactly 1 at ``m = 1``.
     """
     return _kd(m)[1]
 
@@ -205,6 +233,12 @@ def bessel_j0(x):
     """Bessel function ``J0(x)`` of real argument, 1e-15 absolute for finite ``x``, 0 at ``inf``.
 
     Same call signature as ``gkx.core.velocity.bessel_j0``. Derivative ``J0' = -J1``.
+
+    Args:
+        x: Real argument, scalar or array; integers are promoted to the default float dtype.
+
+    Returns:
+        ``J0(x)`` with the shape and floating dtype of ``x``.
     """
     return _bessel(_inexact(x), _J0, 0)
 
@@ -214,6 +248,12 @@ def bessel_j1(x):
     """Bessel function ``J1(x)`` of real argument, 1e-15 absolute for finite ``x``, 0 at ``inf``.
 
     Same call signature as ``gkx.core.velocity.bessel_j1``. Derivative ``J1' = J0 - J1 / x``.
+
+    Args:
+        x: Real argument, scalar or array; integers are promoted to the default float dtype.
+
+    Returns:
+        ``J1(x)`` with the shape and floating dtype of ``x`` (odd in ``x``).
     """
     return _bessel(_inexact(x), _J1, 1)
 
@@ -267,6 +307,13 @@ def faddeeva(z):
     it (``0 < |Im z| <= 1e-2``) the error of ``Re w`` is 6e-17 absolute, not relative, so for
     ``|Re z| > 4`` there ``Re w`` may have few correct digits. Derivative
     ``w' = -2 z w + 2 i / sqrt(pi)``, holomorphic; NaN where ``w`` overflows below the axis.
+
+    Args:
+        z: Complex or real argument, scalar or array; float32 input gives complex64,
+            other inputs complex128 (under x64).
+
+    Returns:
+        Complex array ``w(z)`` with the shape of ``z``.
     """
     z = jnp.asarray(z) + 0j  # complex64 from float32, complex128 otherwise
     lower = jnp.imag(z) < 0
@@ -291,5 +338,12 @@ def plasma_dispersion(zeta):
     This is the Landau-continued function, analytic in the whole plane: for ``Im zeta < 0`` it is
     not the integral ``pi**-0.5 int exp(-t**2) / (t - zeta) dt`` but its continuation, which differs
     from it by ``2 i sqrt(pi) exp(-zeta**2)``. ``Z(0) = i sqrt(pi)``, ``Z' = -2 (1 + zeta Z)``.
+
+    Args:
+        zeta: Complex or real argument, scalar or array (dimensionless phase velocity).
+
+    Returns:
+        Complex array ``Z(zeta)`` with the shape of ``zeta``, same complex dtype as
+        :func:`faddeeva`.
     """
     return 1j * math.sqrt(math.pi) * faddeeva(zeta)

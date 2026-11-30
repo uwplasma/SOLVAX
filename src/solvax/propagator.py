@@ -24,6 +24,16 @@ class ExponentialActionPlan:
     neither Ritz values nor this plan validate that assumption. ``error_bound``
     bounds exact-arithmetic truncation per input norm, excluding roundoff and
     operator evaluation error. It is not a relative error bound on the output.
+
+    Attributes:
+        horizon: Largest time ``t`` the plan covers.
+        norm_bound: Caller-supplied bound ``rho >= ||A - shift*I||``.
+        shift: Complex shift removed from ``A`` and restored by ``exp(t*shift)``.
+        degree: Taylor degree used in every substep.
+        substeps: Number of equal substeps the horizon is split into.
+        tolerance: Requested truncation tolerance per input norm.
+        error_bound: Achieved truncation bound per input norm (``<= tolerance``);
+            zero for the trivial plan with ``horizon == 0`` or ``norm_bound == 0``.
     """
 
     horizon: float
@@ -36,7 +46,16 @@ class ExponentialActionPlan:
 
 
 class ExponentialActionSolution(NamedTuple):
-    """Action, truncation bound, and finite/domain status (no roundoff certificate)."""
+    """Action, truncation bound, and finite/domain status (no roundoff certificate).
+
+    Attributes:
+        value: Approximation of ``exp(t*A) @ vector``, same shape and dtype as the input.
+        truncation_bound: Real scalar, ``error_bound`` times the input Euclidean norm;
+            ``inf`` when ``valid`` is false.
+        valid: Boolean scalar, false for nonfinite input/output or a time outside
+            ``[0, plan.horizon]``.
+        operator_applications: Static count of ``apply`` calls in the recurrence.
+    """
 
     value: jax.Array
     truncation_bound: jax.Array
@@ -55,6 +74,18 @@ class ChebyshevActionPlan:
     excluding scalar coefficient, recurrence and operator roundoff. Coefficients
     and horizon are static: operator/input derivatives are supported, time
     derivatives require a Taylor plan or a separately converged construction.
+
+    Attributes:
+        horizon: Fixed time ``t`` of the action.
+        real_halfwidth: Halfwidth of the numerical-range rectangle along the real axis.
+        imag_halfwidth: Halfwidth along the imaginary axis (greater than the real one).
+        shift: Complex centre of the rectangle.
+        focus: Focal distance of the enclosing ellipse, used to scale the recurrence.
+        coefficients: Chebyshev coefficients, already scaled by ``exp(horizon*shift)``;
+            their count minus one is :attr:`degree`.
+        tolerance: Requested truncation tolerance per input norm.
+        error_bound: Achieved truncation estimate per input norm (zero when
+            ``horizon == 0``).
     """
 
     horizon: float
@@ -95,6 +126,18 @@ def plan_chebyshev_action(
     for Bessel coefficients; the device action needs only JAX. No numerical
     range or physical metric is inferred from Ritz values. Degree exhaustion
     and nonfinite coefficients raise; a finite status is not an accuracy proof.
+
+    Args:
+        horizon: Finite nonnegative time ``t`` of the action.
+        real_halfwidth: Verified real halfwidth of the numerical range of ``A - shift*I``.
+        imag_halfwidth: Verified imaginary halfwidth; must exceed ``real_halfwidth``.
+        tolerance: Target truncation bound per input norm, in ``(0, 1)``.
+        shift: Finite complex centre of the rectangle.
+        max_degree: Largest polynomial degree tried before raising ``ValueError``.
+
+    Returns:
+        A :class:`ChebyshevActionPlan` with the smallest degree whose tail bound is at
+        most ``tolerance``.
     """
     horizon, alpha, beta = float(horizon), float(real_halfwidth), float(imag_halfwidth)
     tolerance, shift = float(tolerance), complex(shift)
@@ -163,6 +206,18 @@ def plan_exponential_action(
     This established Taylor-tail estimate can be much looser than adaptive
     scaling--Taylor selection. Budget exhaustion raises rather than silently
     returning an unqualified schedule. Plans are fixed during differentiation.
+
+    Args:
+        horizon: Finite nonnegative largest time the plan must cover.
+        norm_bound: Finite nonnegative bound on ``||A - shift*I||`` (2-norm).
+        tolerance: Target truncation bound per input norm, in ``(0, 1)``.
+        shift: Finite complex shift.
+        max_degree: Largest Taylor degree considered.
+        max_substeps: Largest number of substeps considered.
+
+    Returns:
+        An :class:`ExponentialActionPlan` minimizing ``degree * substeps`` among the
+        candidates meeting ``tolerance``.
     """
     horizon, norm_bound, tolerance = float(horizon), float(norm_bound), float(tolerance)
     shift = complex(shift)
@@ -228,6 +283,21 @@ def exponential_action(
     Checkpointing replays the recurrence using the existing bounded
     loop. ``valid`` flags nonfinite outputs/inputs and an out-of-plan horizon;
     it cannot detect a false norm bound or certify floating-point accuracy.
+
+    Args:
+        apply: Linear map ``x -> A x`` preserving the shape and dtype of ``vector``.
+        vector: Floating or complex input array (complex for Chebyshev plans or a
+            complex shift).
+        plan: Taylor or Chebyshev plan from :func:`plan_exponential_action` or
+            :func:`plan_chebyshev_action`.
+        horizon: Real scalar time for a Taylor plan; ``None`` uses ``plan.horizon``.
+            Must be ``None`` for a Chebyshev plan.
+        checkpoint: If true, use :func:`checkpointed_fori_loop` to save memory in
+            reverse mode; otherwise use ``jax.lax.fori_loop``.
+
+    Returns:
+        An :class:`ExponentialActionSolution` with the action, its truncation bound,
+        a validity flag and the operator-application count.
     """
     vector = jnp.asarray(vector)
     if not jnp.issubdtype(vector.dtype, jnp.inexact):
@@ -293,7 +363,17 @@ def exponential_action(
 
 
 class RK4Timestep(NamedTuple):
-    """A stability-limited RK4 step inferred from an Arnoldi spectral sketch."""
+    """A stability-limited RK4 step inferred from an Arnoldi spectral sketch.
+
+    Attributes:
+        dt: Recommended step, ``safety * stability_boundary``.
+        stability_boundary: Largest bisected step with no artificial amplification
+            of the sketched Ritz values.
+        spectral_radius: Largest Ritz-value magnitude found by the sketches.
+        projected_dimension: Arnoldi dimension used per probe.
+        probe_count: Number of Arnoldi sketches (caller seed plus random probes).
+        operator_applications: ``projected_dimension * probe_count``.
+    """
 
     dt: float
     stability_boundary: float
@@ -304,7 +384,24 @@ class RK4Timestep(NamedTuple):
 
 
 class AdaptiveEigenSolution(NamedTuple):
-    """A residual-certified eigenpair and the work used to isolate it."""
+    """A residual-certified eigenpair and the work used to isolate it.
+
+    Attributes:
+        eigenvalue: Rayleigh quotient of the final vector against the operator.
+        eigenvector: Final restarted vector (not normalized by this routine).
+        residual: Relative residual ``||A v - lambda v|| / (|lambda| ||v||)``.
+        converged: True when ``stable`` and ``residual < tol``.
+        stable: True when the RK4 filter growth defect is within the stability
+            tolerances for the final eigenvalue.
+        restarts: Number of ``restart_once`` calls performed.
+        operator_applications: Estimated work, ``base_operator_applications +
+            restarts * (4 * applications_per_restart * filter_steps + 2)``.
+        filter_dt: RK4 step of the filter, as supplied.
+        filter_steps: RK4 steps per restart, as supplied.
+        filter_horizon: ``filter_dt * filter_steps``.
+        filter_growth_defect: ``log|R(dt*lambda)|/dt - Re(lambda)`` for the RK4
+            amplification ``R``; ``inf`` if no restart ran.
+    """
 
     eigenvalue: jax.Array
     eigenvector: jax.Array
@@ -320,7 +417,17 @@ class AdaptiveEigenSolution(NamedTuple):
 
 
 class PropagatorEigenSolution(NamedTuple):
-    """Continuous eigenpairs extracted from one full-operator RK4 subspace."""
+    """Continuous eigenpairs extracted from one full-operator RK4 subspace.
+
+    Attributes:
+        eigenvalues: Complex Rayleigh quotients against the continuous operator,
+            shape ``(candidates,)``, ordered by decreasing propagator magnitude.
+        eigenvectors: Unit-norm Ritz vectors, shape ``(candidates, *v0.shape)``.
+        residuals: Relative residuals ``||A v - lambda v|| / (|lambda| ||v||)``;
+            ``inf`` for degenerate vectors.
+        converged: Boolean array, ``residuals < tol``.
+        operator_applications: Static estimate of operator applications.
+    """
 
     eigenvalues: jax.Array
     eigenvectors: jax.Array
@@ -505,6 +612,18 @@ def propagator_eigenpairs(
     RK4 loops, so this is suitable for an application-supplied adjoint action.
     Candidate ordering uses propagator magnitude, but values and convergence
     always come from the continuous operator.
+
+    Args:
+        apply: Continuous operator ``x -> A x`` preserving shape.
+        v0: Starting vector; promoted to at least ``complex64``.
+        dt: Positive RK4 step of the filter propagator.
+        steps: Positive number of RK4 steps per filter application.
+        krylov_dim: Arnoldi dimension; ``candidates <= krylov_dim < v0.size``.
+        candidates: Number of pairs returned.
+        tol: Positive relative-residual threshold for ``converged``.
+
+    Returns:
+        A :class:`PropagatorEigenSolution`.
     """
 
     size = int(v0.size)
@@ -564,6 +683,23 @@ def exponential_eigenpairs(
     polynomial recurrence; provide either it or ``inner_krylov_dim``. Its caller-
     supplied norm bound must cover this operator and horizon. Outer extraction
     and continuous residual checks are unchanged.
+
+    Args:
+        apply: Continuous operator ``x -> A x`` preserving shape.
+        v0: Starting vector; promoted to at least ``complex64``.
+        horizon: Positive time of the exponential filter ``exp(horizon*A)``.
+        inner_krylov_dim: Inner Arnoldi dimension for each exponential action, in
+            ``(1, v0.size]``; required when ``action_plan`` is ``None``, forbidden otherwise.
+        outer_krylov_dim: Outer Arnoldi dimension; ``candidates <= it < v0.size``.
+        candidates: Number of pairs returned.
+        tol: Positive relative-residual threshold for ``converged``.
+        restarts: Number of outer Arnoldi passes; later passes restart from the sum
+            of the previous Ritz vectors.
+        action_plan: Optional fixed Taylor/Chebyshev plan replacing the inner Krylov
+            action; its horizon must cover ``horizon`` (equal it for Chebyshev).
+
+    Returns:
+        A :class:`PropagatorEigenSolution`.
     """
 
     size = int(v0.size)
@@ -636,6 +772,23 @@ def estimate_rk4_timestep(
     including each Ritz value's complex angle, rather than assuming a purely
     imaginary spectrum. Positive physical growth is allowed; artificial growth
     beyond ``exp(dt * max(Re(lambda), 0))`` is not.
+
+    Args:
+        apply: Linear operator ``x -> A x`` preserving shape.
+        v0: Caller seed vector for the first sketch; must be finite and nonzero.
+        dimension: Arnoldi dimension per sketch, ``1 < dimension < v0.size``.
+        probe_count: Total number of sketches; ``probe_count - 1`` use fixed-seed
+            random probes.
+        safety: Factor in ``(0, 1)`` applied to the stability boundary.
+        max_dt: Positive cap on the bisection bracket.
+        bisection_iterations: Bisection steps on ``[0, min(max_dt, 4/radius)]``
+            (at least one).
+
+    Returns:
+        An :class:`RK4Timestep`.
+
+    Raises:
+        RuntimeError: If the sketched spectral radius is not finite and positive.
     """
 
     if not 0.0 < safety < 1.0:
@@ -695,7 +848,28 @@ def adaptive_eigenpair(
     stability_atol: float = 1.0e-7,
     stability_rtol: float = 1.0e-6,
 ) -> AdaptiveEigenSolution:
-    """Restart until the original residual passes or RK4 stability is suspect."""
+    """Restart until the original residual passes or RK4 stability is suspect.
+
+    Args:
+        apply: Continuous operator ``x -> A x`` used for the Rayleigh quotient.
+        restart_once: Callable mapping the current vector to ``(projected_value,
+            new_vector)``; only the vector is used.
+        v0: Starting vector; its dtype sets the eigenvalue dtype.
+        tol: Positive relative-residual threshold.
+        max_restarts: Positive maximum number of restarts.
+        filter_dt: Positive RK4 step of the caller's filter, used for the stability
+            check.
+        filter_steps: Positive RK4 steps per restart, used for the horizon and work count.
+        applications_per_restart: Operator applications per RK4 stage in the
+            caller's filter, used only for the work count.
+        base_operator_applications: Work already spent, added to the count.
+        stability_atol: Absolute tolerance on the filter growth defect.
+        stability_rtol: Relative tolerance, scaled by ``max(|Re(lambda)|, 1)``.
+
+    Returns:
+        An :class:`AdaptiveEigenSolution`. The loop stops early when the residual
+        passes or the filter becomes unstable.
+    """
 
     if tol <= 0.0 or max_restarts < 1:
         raise ValueError("tol must be positive and max_restarts must be positive")

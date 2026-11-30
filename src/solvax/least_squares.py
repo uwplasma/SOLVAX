@@ -29,6 +29,28 @@ class LeastSquaresConfig:
     default. Set ``require_linear_convergence`` to reject a trial when PCG
     does not meet that test; the existing rejection path then increases the
     Levenberg damping before the next attempt.
+
+    Attributes:
+        rtol: relative stationarity tolerance; converged when ``||J.T r|| <=
+            max(atol, rtol * max(||J.T r(x0)||, 1))``.
+        atol: absolute stationarity tolerance.
+        max_steps: maximum number of trial steps (accepted or rejected); fixes the
+            history length.
+        initial_damping: Levenberg damping of the first step.
+        minimum_damping: lower clip of the damping.
+        maximum_damping: upper clip of the damping.
+        damping_decrease: factor in ``(0, 1)`` applied after an accepted step with
+            ``ratio >= good_ratio``.
+        damping_increase: factor ``> 1`` applied after a rejected step or one with
+            ``ratio < poor_ratio``.
+        acceptance_ratio: smallest actual/predicted reduction ratio that accepts a
+            trial; in ``[0, poor_ratio)``.
+        good_ratio: ratio above which the damping decreases.
+        poor_ratio: ratio below which the damping increases.
+        linear_rtol: PCG relative tolerance of each normal-equation solve.
+        linear_atol: PCG absolute tolerance.
+        linear_max_steps: PCG iteration limit (at least 1).
+        require_linear_convergence: reject trials whose PCG solve did not converge.
     """
 
     rtol: float = 1.0e-6
@@ -90,7 +112,26 @@ class LeastSquaresConfig:
 
 
 class LeastSquaresHistory(NamedTuple):
-    """Fixed-shape accepted/rejected trust-region history."""
+    """Fixed-shape accepted/rejected trust-region history.
+
+    Arrays of length ``max_steps + 1`` hold the initial value at index 0 and the
+    value after step ``k`` at ``k + 1``; arrays of length ``max_steps`` hold the
+    attempted step ``k`` at index ``k``. Unattempted entries keep their initial
+    fill (the initial value, ``NaN``, ``False`` or ``0``).
+
+    Attributes:
+        cost: ``0.5 * ||residual||^2`` at the current iterate, ``(max_steps + 1,)``.
+        gradient_norm: ``||J.T residual||`` at the current iterate,
+            ``(max_steps + 1,)``.
+        damping: Levenberg damping after each step, ``(max_steps + 1,)``.
+        ratio: actual over predicted cost reduction of each trial,
+            ``(max_steps,)``.
+        accepted: whether each trial was accepted, ``(max_steps,)``.
+        linear_iterations: PCG iterations of each trial, ``(max_steps,)``.
+        linear_converged: whether each PCG solve converged, ``(max_steps,)``.
+        linear_relative_residual_norm: PCG relative residual of each trial,
+            ``(max_steps,)``.
+    """
 
     cost: Array
     gradient_norm: Array
@@ -109,6 +150,22 @@ class LeastSquaresSolution(NamedTuple):
     configured tolerance. ``linear_relative_residual_norm`` is the value from
     the final attempted inner solve, as reported by PCG from its recursively
     updated residual. Per-step values are retained in ``history``.
+
+    Attributes:
+        x: final coordinates.
+        residual_norm: ``||r(x)||``.
+        cost: ``0.5 * ||r(x)||^2``.
+        gradient_norm: ``||J(x).T r(x)||``.
+        steps: number of trial steps attempted (``int32``).
+        accepted_steps: number of accepted trials.
+        rejected_steps: number of rejected trials.
+        linear_iterations: total PCG iterations.
+        linear_converged: ``True`` if every attempted PCG solve converged.
+        linear_relative_residual_norm: PCG relative residual of the last trial
+            (``0`` if no step was attempted).
+        converged: stationarity test met with finite cost and gradient.
+        damping: final Levenberg damping.
+        history: per-step :class:`LeastSquaresHistory`.
     """
 
     x: Array
@@ -131,7 +188,15 @@ def _dot(left: Array, right: Array) -> Array:
 
 
 def least_squares_stationarity(residual: Residual, x: Array) -> Array:
-    """Return ``J(x).T @ residual(x)`` without materializing ``J``."""
+    """Return ``J(x).T @ residual(x)`` without materializing ``J``.
+
+    Args:
+        residual: residual function ``x -> r(x)``.
+        x: point at which to evaluate the gradient.
+
+    Returns:
+        The gradient of ``0.5 * ||r(x)||^2`` (one ``vjp``), shaped like ``x``.
+    """
 
     value, pullback = jax.vjp(residual, x)
     return pullback(value)[0]
@@ -158,6 +223,22 @@ def gauss_newton_least_squares(
 
     This is a primal solver. Use :func:`implicit_least_squares` when derivatives
     of the converged stationary point are required.
+
+    Args:
+        residual: residual function mapping one-dimensional ``x`` to a
+            one-dimensional residual (any length).
+        x0: initial one-dimensional coordinates.
+        config: static :class:`LeastSquaresConfig`; defaults to its defaults.
+        precond: optional preconditioner ``precond(x, rhs, damping)`` approximating
+            ``(J.T J + damping I)^{-1} rhs`` at the current ``x``.
+        admissible: optional predicate on a trial ``x``; a ``False`` result rejects
+            the trial. Defaults to all entries finite.
+
+    Returns:
+        :class:`LeastSquaresSolution` with fixed-shape history.
+
+    Raises:
+        ValueError: if ``x0`` or ``residual(x0)`` is not one-dimensional.
     """
 
     config = LeastSquaresConfig() if config is None else config
@@ -383,7 +464,26 @@ def implicit_least_squares(
     admissible: Admissible | None = None,
     tangent_solve: Callable | None = None,
 ) -> Array:
-    """Solve least-squares stationarity with implicit tangent/adjoint rules."""
+    """Solve least-squares stationarity with implicit tangent/adjoint rules.
+
+    Args:
+        residual: one-dimensional residual function of one-dimensional ``x``.
+        x0: initial coordinates.
+        config: controls of the primal :func:`gauss_newton_least_squares` solve;
+            defaults to :class:`LeastSquaresConfig()`.
+        precond: optional normal-equation preconditioner, as in
+            :func:`gauss_newton_least_squares`.
+        admissible: optional trial-state predicate, as in
+            :func:`gauss_newton_least_squares`.
+        tangent_solve: optional linear solver for the stationarity tangent,
+            passed to :func:`root_solve`; defaults to its default tangent.
+
+    Returns:
+        The stationary point ``x`` (root of ``J.T r``), differentiable with
+        respect to parameters closed over by ``residual``. No convergence flag
+        is returned; derivatives are computed at whatever point the primal
+        solve returns.
+    """
 
     config = LeastSquaresConfig() if config is None else config
     def stationarity(value):
