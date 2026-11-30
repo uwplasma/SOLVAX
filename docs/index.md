@@ -130,41 +130,7 @@ testing
 :caption: Reference
 
 api
-release-notes-0.28.1
-release-notes-0.28.0
-release-notes-0.27.0
-release-notes-0.26.0
-release-notes-0.25.0
-release-notes-0.24.0
-release-notes-0.23.0
-release-notes-0.22.0
-release-notes-0.21.0
-release-notes-0.20.0
-release-notes-0.19.0
-release-notes-0.18.0
-release-notes-0.17.0
-release-notes-0.16.0
-release-notes-0.15.0
-release-notes-0.14.0
-release-notes-0.13.0
-release-notes-0.12.0
-release-notes-0.11.2
-release-notes-0.11.1
-release-notes-0.11.0
-release-notes-0.10.0
-release-notes-0.9.0
-release-notes-0.8.8
-release-notes-0.8.7
-release-notes-0.8.6
-release-notes-0.8.5
-release-notes-0.8.4
-release-notes-0.8.3
-release-notes-0.8.2
-release-notes-0.8.1
-release-notes-0.8.0
-release-notes-0.7.3
-release-notes-0.7.2
-release-notes-0.7.1
+changelog
 ```
 
 ## Literature

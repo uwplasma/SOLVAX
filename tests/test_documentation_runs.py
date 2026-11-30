@@ -238,20 +238,21 @@ def test_example_run_lines_name_themselves() -> None:
     assert not wrong, "\n".join(wrong)
 
 
-def test_every_release_note_is_in_the_toctree() -> None:
-    """A notes file outside the toctree fails the docs build, not the tests.
+def test_changelog_is_the_only_release_history_page() -> None:
+    """Release history lives in one page, newest version first.
 
-    ``sphinx -W`` treats "document isn't included in any toctree" as an error,
-    so writing release notes and forgetting the index entry breaks CI at the
-    build step -- after the whole test matrix has already run. Catching it here
-    turns a fifteen-minute round trip into a one-line failure.
+    ``docs/changelog.md`` must be in the toctree (``sphinx -W`` fails the
+    build otherwise), no per-release pages may come back, and its ``## x.y.z``
+    sections must be in strictly descending version order.
     """
     docs = ROOT / "docs"
-    index = (docs / "index.md").read_text()
-    missing = sorted(
-        p.stem for p in docs.glob("release-notes-*.md") if p.stem not in index
-    )
-    assert not missing, (
-        f"release notes not listed in docs/index.md: {missing}. Add them to the "
-        f"Reference toctree or `sphinx -W` will fail the build."
-    )
+    assert "\nchangelog\n" in (docs / "index.md").read_text()
+    assert not sorted(docs.glob("release-notes-*.md"))
+    text = (docs / "changelog.md").read_text()
+    assert text.startswith("# Changelog\n")
+    versions = [
+        tuple(int(x) for x in m)
+        for m in re.findall(r"^## (\d+)\.(\d+)\.(\d+)$", text, flags=re.M)
+    ]
+    assert versions, "changelog has no ## x.y.z sections"
+    assert versions == sorted(set(versions), reverse=True)

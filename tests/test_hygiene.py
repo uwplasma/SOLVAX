@@ -10,7 +10,7 @@ PATTERNS = {
     "personal handle": r"rogeriojorge|rjorge",
     "AI attribution": r"Co-Authored-By|Generated with|Claude|Anthropic|ChatGPT|Codex|Copilot",
 }
-HANDLE_OK = {"CITATION.cff", "LICENSE", "pyproject.toml", ".zenodo.json"}
+HANDLE_OK = {"LICENSE", "pyproject.toml"}
 
 
 def _tracked():
