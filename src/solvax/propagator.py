@@ -367,8 +367,9 @@ class RK4Timestep(NamedTuple):
 
     Attributes:
         dt: Recommended step, ``safety * stability_boundary``.
-        stability_boundary: Largest bisected step with no artificial amplification
-            of the sketched Ritz values.
+        stability_boundary: Largest bisected step ``dt`` with
+            ``|R(dt*lambda)| <= exp(dt*max(Re(lambda), 0)) * (1 + 1e-7)`` for every
+            sketched Ritz value ``lambda``, ``R`` the RK4 amplification.
         spectral_radius: Largest Ritz-value magnitude found by the sketches.
         projected_dimension: Arnoldi dimension used per probe.
         probe_count: Number of Arnoldi sketches (caller seed plus random probes).
@@ -400,7 +401,7 @@ class AdaptiveEigenSolution(NamedTuple):
         filter_steps: RK4 steps per restart, as supplied.
         filter_horizon: ``filter_dt * filter_steps``.
         filter_growth_defect: ``log|R(dt*lambda)|/dt - Re(lambda)`` for the RK4
-            amplification ``R``; ``inf`` if no restart ran.
+            amplification ``R``.
     """
 
     eigenvalue: jax.Array

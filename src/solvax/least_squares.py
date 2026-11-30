@@ -45,7 +45,7 @@ class LeastSquaresConfig:
             ``ratio < poor_ratio``.
         acceptance_ratio: smallest actual/predicted reduction ratio that accepts a
             trial; in ``[0, poor_ratio)``.
-        good_ratio: ratio above which the damping decreases.
+        good_ratio: ratio at or above which the damping decreases.
         poor_ratio: ratio below which the damping increases.
         linear_rtol: PCG relative tolerance of each normal-equation solve.
         linear_atol: PCG absolute tolerance.

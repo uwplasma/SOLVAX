@@ -21,7 +21,9 @@
 SOLVAX provides structured direct solves, Krylov methods, preconditioners and
 multigrid, nonlinear and fixed-point solvers, eigenpairs, time integration,
 splines, special functions and memory-bounded autodiff. Routines trace under
-`jit`, `vmap` and `grad` on CPU and GPU, except the host-side sparse bridge.
+`jit`, `vmap` and `grad` on CPU and GPU; host-side routines (the native sparse
+bridge, adaptive continuation and eigen restarts, RK4 timestep estimation) are
+marked "Host" in the reference.
 Derivative semantics (taped, implicit, exact-window or reverse-only) are stated
 per routine in the [documentation](https://solvax.readthedocs.io).
 
@@ -57,7 +59,7 @@ x = sx.linear_solve(matvec, b, solver=lambda mv, rhs: sx.gmres(mv, rhs).x)
 grad = jax.grad(lambda b: jnp.sum(sx.pcg_linear_solve(matvec, b).x))(rhs)
 
 # Nonlinear root by Newton-Krylov
-root = sx.newton_krylov(residual_fn, x0, precond=approx_inverse, rtol=1e-8)
+solution = sx.newton_krylov(residual_fn, x0, precond=approx_inverse, rtol=1e-8)
 
 # Periodic Poisson solve
 grid = 2.0 * jnp.pi * jnp.arange(16) / 16
@@ -165,7 +167,7 @@ page, which gives the arguments, return values and result fields.
 | `tensor_spline_coefficients` | Coefficients of a tensor-product bicubic spline. |
 | `piecewise_bicubic_evaluate` | Evaluate a bicubic spline or a mixed partial derivative. |
 
-### [Krylov and PCG](https://solvax.readthedocs.io/en/latest/api/krylov.html)
+### [Krylov](https://solvax.readthedocs.io/en/latest/api/krylov.html)
 
 | Name | Description |
 |---|---|
@@ -173,11 +175,16 @@ page, which gives the arguments, return values and result fields.
 | `gcrot` | GCROT(m, k) with Krylov subspace recycling across solves. |
 | `KrylovSolution` | Result of `gmres` and `gcrot`. |
 | `RECYCLE_DRIFT_ADVISORY` | Recycle-drift level above which a recycle space should be checked against a cold solve. |
+
+### [PCG](https://solvax.readthedocs.io/en/latest/api/pcg.html)
+
+| Name | Description |
+|---|---|
 | `pcg` | Matrix-free preconditioned conjugate gradients for symmetric positive-definite systems. |
 | `pcg_linear_solve` | PCG with implicit derivatives and forward diagnostics. |
 | `PCGSolution` | Result of `pcg`. |
 | `PCGDiagnostics` | Diagnostics carried through `pcg_linear_solve`. |
-| `status_name` | Name of a PCG status code. |
+| `status_name` | Host: name of a concrete PCG status code. |
 
 ### [Preconditioners](https://solvax.readthedocs.io/en/latest/api/preconditioners.html)
 
@@ -255,8 +262,8 @@ page, which gives the arguments, return values and result fields.
 | `newton_krylov` | Matrix-free Newton-GMRES. |
 | `newton_krylov_root` | `newton_krylov` with implicit derivatives of the root. |
 | `NewtonKrylovSolution` | Result of `newton_krylov`. |
-| `certified_root` | Scalar root with residual and status; derivative is NaN unless converged. |
-| `RootResult` | Result of `certified_root`. |
+| `certified_root` | Root with residual certificate and status; derivative is NaN unless converged. |
+| `RootResult` | Result of `certified_root` and `newton_krylov_root`. |
 | `ROOT_CONVERGED` | Status code: the residual reached the tolerance. |
 | `ROOT_MAX_ITER` | Status code: iteration limit reached. |
 | `ROOT_STAGNATED` | Status code: no step lowers the residual. |
@@ -270,7 +277,7 @@ page, which gives the arguments, return values and result fields.
 | `PseudoTransientSolution` | Result of `pseudo_transient_continuation`. |
 | `PseudoTransientHistory` | Per-iteration record of `pseudo_transient_continuation`. |
 | `eisenstat_walker_forcing` | Eisenstat-Walker forcing term for inexact Newton. |
-| `adaptive_continuation` | Follow a root branch in a parameter with adaptive steps. |
+| `adaptive_continuation` | Host: follow a root branch in a parameter with adaptive steps. |
 | `ContinuationConfig` | Controls of `adaptive_continuation`. |
 | `ContinuationSolution` | Final state and trajectory of `adaptive_continuation`. |
 | `ContinuationStep` | One attempted continuation step. |
@@ -291,9 +298,9 @@ page, which gives the arguments, return values and result fields.
 | `EigenpairResult` | Result of `generalized_eigenpairs`. |
 | `inverse_iteration` | Smallest eigenpair of a symmetric-definite pencil from a solve. |
 | `InverseIterationInfo` | Convergence certificate of `inverse_iteration`. |
-| `eigenpair_reverse` | Reverse-mode derivative of an eigenpair found by a user solver. |
+| `eigenpair_reverse` | Host dispatch: reverse-mode derivative of an eigenpair found by a user solver. |
 
-### [Time integration and propagators](https://solvax.readthedocs.io/en/latest/api/ode.html)
+### [Time integration](https://solvax.readthedocs.io/en/latest/api/ode.html)
 
 | Name | Description |
 |---|---|
@@ -313,11 +320,11 @@ page, which gives the arguments, return values and result fields.
 
 | Name | Description |
 |---|---|
-| `estimate_rk4_timestep` | Stable RK4 step for a matrix-free operator from an Arnoldi sketch. |
+| `estimate_rk4_timestep` | Host: stable RK4 step for a matrix-free operator from an Arnoldi sketch. |
 | `RK4Timestep` | Result of `estimate_rk4_timestep`. |
 | `propagator_eigenpairs` | Leading-growth eigenpairs from one RK4 subspace. |
 | `PropagatorEigenSolution` | Result of `propagator_eigenpairs`. |
-| `adaptive_eigenpair` | Restart a propagator eigen-solve until its residual passes. |
+| `adaptive_eigenpair` | Host: restart a propagator eigen-solve until its residual passes. |
 | `AdaptiveEigenSolution` | Result of `adaptive_eigenpair`. |
 | `exponential_eigenpairs` | Leading eigenpairs from Arnoldi actions of a matrix exponential. |
 | `plan_exponential_action` | Plan a Taylor schedule for the action of `exp(t A)`. |
@@ -356,7 +363,7 @@ page, which gives the arguments, return values and result fields.
 | Name | Description |
 |---|---|
 | `available_cpus` | Number of CPUs this process may use. |
-| `map_independent` | Run independent Python tasks in parallel, keeping order. |
+| `map_independent` | Host: run independent Python tasks in parallel, keeping order. |
 | `shard_batch` | Run independent batch shards across devices. |
 | `axis_inner_product` | Inner product for Krylov solves inside `shard_map`. |
 
@@ -372,7 +379,11 @@ page, which gives the arguments, return values and result fields.
 | `schur_complement_precond` | Schur block-factorization preconditioner. |
 | `schur_projected_precond` | Bordered-system preconditioner from an approximate inverse of `A`. |
 
-### [Native and sparse (host)](https://solvax.readthedocs.io/en/latest/api/native.html)
+### [Native and sparse](https://solvax.readthedocs.io/en/latest/api/native.html)
+
+Host-side SciPy/MUMPS routines. `csr_matvec` and `csr_data_from_products` are
+JAX code; `sparse_solve` and `sparse_eigenvalue` reach the host through
+`jax.pure_callback` and trace and differentiate like JAX functions.
 
 | Name | Description |
 |---|---|
@@ -389,7 +400,7 @@ page, which gives the arguments, return values and result fields.
 | `factor_cache_info` | Size limit, entries, hits and misses of the factorization cache. |
 | `set_factor_cache_size` | Set the factorization cache size. |
 | `clear_factor_cache` | Empty the factorization cache. |
-| `sparse_eigenpairs` | Host shift-invert sparse eigenpairs. |
+| `sparse_eigenpairs` | Host ARPACK eigenpairs (largest real part, or nearest a shift by shift-invert). |
 | `SparseEigenSolution` | Result of `sparse_eigenpairs`. |
 | `sparse_operator_matrix` | Sample a JAX operator into a CSR matrix. |
 | `column_groups` | Group columns that share no row. |

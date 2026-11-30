@@ -717,7 +717,9 @@ def inverse_iteration(
         solve: Action of ``K^{-1}`` on an array shaped like ``weight``.
         weight: Positive real diagonal of ``W``, any shape.
         v0: Starting vector, cast to the dtype of ``weight``.
-        tol: Residual threshold that stops the loop and sets ``converged``.
+        tol: Residual threshold that stops the loop. ``converged`` requires the
+            residual at most ``tol``, a positive Rayleigh quotient of ``K^{-1}``
+            and every entry of ``weight`` positive.
         max_steps: Maximum number of inverse-iteration steps.
 
     Returns:

@@ -232,8 +232,9 @@ class ERKSolution(NamedTuple):
         t: Final time reached; equals ``t1`` unless ``max_steps`` was exhausted.
         steps: Number of accepted steps (int32).
         rejected: Number of rejected steps (int32).
-        evals: Right-hand-side evaluations, counted from the tableau: per-step stage count
-            times attempted steps, plus one for the initial stage.
+        evals: Right-hand-side evaluations, counted from the tableau: stages per step
+            (``s - 1`` for first-same-as-last pairs) times attempted steps, plus one
+            for the initial stage.
     """
 
     y: Any

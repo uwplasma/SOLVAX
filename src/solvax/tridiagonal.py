@@ -115,7 +115,8 @@ class TridiagonalSolveDiagnostics(NamedTuple):
             both are zero).
         relative_residual: normwise backward residual
             ``max|A x - rhs| / (max|rhs| + (max|diag| + max|lower| + max|upper|) max|x|)``,
-            maxima over the system axis and any extra right-hand-side axes.
+            maxima over the system axis and any extra right-hand-side axes; the raw
+            ``max|A x - rhs|`` where that denominator is zero.
         well_conditioned: ``True`` where every modified pivot is finite and exceeds
             ``pivot_rtol * |diag|``.
         residual_acceptable: ``True`` where ``relative_residual`` is finite and at most
