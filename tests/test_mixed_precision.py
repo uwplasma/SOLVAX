@@ -38,6 +38,7 @@ def resid_norm(lower, diag, upper, x, rhs):
     return float(jnp.linalg.norm(block_tridiag_matvec(lower, diag, upper, x) - rhs))
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("n_rhs", [None, 3])
 @pytest.mark.parametrize("n_blocks,m", [(8, 40), (16, 12)])
 def test_mixed_precision_matches_full_fp64(n_blocks, m, n_rhs):
@@ -56,6 +57,7 @@ def test_mixed_precision_matches_full_fp64(n_blocks, m, n_rhs):
     assert np.allclose(np.asarray(x_mixed), np.asarray(x64), rtol=1e-9, atol=1e-9)
 
 
+@pytest.mark.gpu
 def test_refinement_recovers_and_helps():
     """float32 factor alone stalls near 1e-6; two refinement steps reach 1e-9.
 
@@ -82,6 +84,7 @@ def test_refinement_recovers_and_helps():
     assert res_2ref < max(1e-9, 50.0 * res64)
 
 
+@pytest.mark.gpu
 def test_bare_low_precision_is_float32_accurate():
     """refine_steps=0 returns the raw low-precision solve (float32 accuracy)."""
     lower, diag, upper, rhs = make_system(10, 32, seed=3)
@@ -171,6 +174,7 @@ def test_mixed_precision_gradient_matches_fd():
     assert np.isclose(float(g[2, 1, 1]), float(fd), rtol=1e-4)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("n_rhs", [None, 3])
 def test_implicit_adjoint_gradient_matches_exact_fp64(n_rhs):
     # The amortized adjoint (fp32 factors reused, working-precision refinement)

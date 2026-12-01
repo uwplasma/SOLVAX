@@ -102,6 +102,7 @@ def numpy_thomas(lower, diag, upper, rhs):
     return x
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("method", ["thomas", "lax", "auto"])
 @pytest.mark.parametrize(
     "n,columns,n_fields",
@@ -340,6 +341,7 @@ def test_complex_bands_use_portable_dense_equivalent(method):
     )
 
 
+@pytest.mark.gpu
 def test_complex64_rhs_supports_forward_and_reverse_transforms():
     lower, diag, upper, rhs = make_tridiag(9, (2,), seed=15)
     lower, diag, upper, rhs = (value.astype(jnp.float32) for value in (lower, diag, upper, rhs))
@@ -377,6 +379,7 @@ def test_unknown_method_raises():
         tridiagonal_solve(lower, diag, upper, rhs, method="bogus")
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("n,fields", [(1, (2,)), (2, (2, 3)), (12, (2,))])
 def test_checked_solve_matches_direct_and_reports_stable_columns(n, fields):
     lower, diag, upper, _ = make_tridiag(n, (3,), seed=17)
@@ -648,6 +651,7 @@ def test_pallas_thomas_matches_scan_in_interpret_mode(n, shape, fields):
         np.testing.assert_allclose(g, w, rtol=1e-13, atol=1e-14)
 
 
+@pytest.mark.gpu
 def test_cuda_thomas_branch_dispatch_and_jvp_match_scan():
     rng = np.random.default_rng(0)
     args = tuple(jnp.asarray(rng.normal(size=(7, 3))) for _ in range(4))
@@ -665,6 +669,7 @@ def test_cuda_thomas_branch_dispatch_and_jvp_match_scan():
     assert jnp.array_equal(_THOMAS_WITH_PIVOTS(*wide)[0], _scan_with_pivots(*wide)[0])
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("method", ["thomas", "lax"])
 @pytest.mark.parametrize("n", [1, 2, 3, 17, 400])
 def test_discrete_laplacian_divides_each_eigenvector_by_its_eigenvalue(method, n):

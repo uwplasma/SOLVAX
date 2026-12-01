@@ -119,6 +119,7 @@ def test_csr_data_from_products_recovers_values_and_is_differentiable():
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("complex_", [False, True])
 def test_sparse_solve_forward_and_multiple_rhs(complex_):
     a, pattern, values = random_system(seed=3, complex_=complex_)
@@ -139,6 +140,7 @@ def test_sparse_solve_integer_values_promote():
     np.testing.assert_allclose(x, [1.0, 1.0])
 
 
+@pytest.mark.gpu
 def test_sparse_solve_gradients_match_dense_and_factor_once():
     a, pattern, values = random_system(seed=5, complex_=True)
     rng = np.random.default_rng(6)
