@@ -1043,9 +1043,10 @@ def test_per_end_condition_errors():
 def test_uniform_index_equals_the_search_bit_for_bit(n, periodic):
     """On equally spaced knots the direct index of cubic_spline_evaluate picks the
     interval of the search at every point: at each knot the interval to its right,
-    at x[-1] the last interval, beyond the ends the end interval; so the results
-    are identical. (piecewise_cubic_evaluate keeps the plain floor, which may pick
-    the other neighbour at a knot.)"""
+    at x[-1] the last interval, beyond the ends the end interval, and at NaN the
+    last interval; so the results and the data gradients are identical.
+    (piecewise_cubic_evaluate keeps the plain floor, which may pick the other
+    neighbour at a knot.)"""
     if periodic and n < 4:
         pytest.skip("periodic needs four knots")
     x = np.linspace(0.1, 0.7, n)  # spacings that do not divide exactly
@@ -1055,7 +1056,7 @@ def test_uniform_index_equals_the_search_bit_for_bit(n, periodic):
     spline = cubic_spline(x, y, bc="periodic" if periodic else "not-a-knot")
     h = x[1] - x[0]
     p = np.r_[x, x + 1e-17, np.nextafter(x, -np.inf), np.nextafter(x, np.inf), x[0] - h, x[-1] + h]
-    p = np.r_[p, RNG.uniform(-0.2, 1.0, 50), 1e12, -1e12]
+    p = np.r_[p, RNG.uniform(-0.2, 1.0, 50), 1e12, -1e12, np.nan]
     orders = (0, 1, 2)
     jitted = jax.jit(cubic_spline_evaluate, static_argnames=("derivative", "uniform"))
     for f in (
@@ -1064,6 +1065,16 @@ def test_uniform_index_equals_the_search_bit_for_bit(n, periodic):
     ):
         for searched, direct in zip(f(False), f(True), strict=True):
             np.testing.assert_array_equal(searched, direct)
+
+    def data_gradient(u):
+        def total(y, s):
+            spline_ys = CubicSpline(spline.x, y, s, spline.period, spline.smooth)
+            return cubic_spline_evaluate(spline_ys, p, uniform=u).sum(axis=-1)
+
+        return jax.vjp(total, spline.y, spline.slopes)[1](np.ones(p.size))
+
+    for searched, direct in zip(data_gradient(False), data_gradient(True), strict=True):
+        np.testing.assert_array_equal(searched, direct)  # the NaN rows included
     slope = jax.vmap(jax.grad(lambda q: cubic_spline_evaluate(spline, q, uniform=True)[0]))(p[:9])
     ref = cubic_spline_evaluate(spline, p[:9], derivative=1)[:, 0]
     np.testing.assert_allclose(slope, ref, rtol=1e-14, atol=1e-14 * np.abs(ref).max())

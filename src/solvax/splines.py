@@ -40,9 +40,10 @@ the systems are its rows (SciPy has no run-out end).
 The run-out end reproduces any quadratic: it is the end condition
 :math:`f'''(x_0^+) = 0` that de Boor attributes to Kershaw among the end
 conditions of cubic spline interpolation
-(https://pages.cs.wisc.edu/~deboor/toast/pages011.html). Next to that end the
-value error falls as :math:`h^3`, against :math:`h^4` for not-a-knot and
-:math:`h^2` for natural; away from the ends all give :math:`h^4`. It suits
+(https://pages.cs.wisc.edu/~deboor/toast/pages011.html). Measured on smooth
+data, the value error next to that end falls as :math:`h^3`, against
+:math:`h^4` for not-a-knot and :math:`h^2` for natural; away from the ends all
+give :math:`h^4`. It suits
 data whose end slope is unknown and whose few points near the end do not fix a
 third derivative well, or a spline that must continue past its end knot as a
 parabola rather than a cubic.
@@ -310,7 +311,8 @@ def cubic_spline_evaluate(
             index is ``floor((p - x[0]) / h)``, moved by one where a
             comparison with its knots disagrees, instead of a search. The
             interval, and so every result, is the one the search gives, at
-            the knots and beyond the ends too. Checked when ``x`` is
+            the knots and beyond the ends too, unlike the plain floor of
+            :func:`piecewise_cubic_evaluate`. Checked when ``x`` is
             concrete; under a trace a non-uniform grid gives wrong values.
 
     Returns:
@@ -365,11 +367,14 @@ def _interval(
         if concrete is not None and not np.allclose(np.diff(concrete), concrete[1] - concrete[0]):
             raise ValueError("uniform=True needs equally spaced knots")
         step = (x[-1] - x[0]) / (n - 1)
-        i = jnp.clip(jnp.floor((p - x[0]) / step), 0, n - 2).astype(jnp.int32)  # clip, then cast
-        if exact:  # rounding can put the estimate one interval off at a knot
-            i = i + (p >= x[i + 1]).astype(i.dtype) - (p < x[i]).astype(i.dtype)
-            i = jnp.clip(i, 0, n - 2)
-        return i, p
+        i = jnp.floor((p - x[0]) / step)
+        if not exact:
+            return jnp.clip(i, 0, n - 2).astype(jnp.int32), p  # clip, then cast
+        # fmin first: a NaN point takes the last interval, as in the search.
+        i = jnp.fmax(jnp.fmin(i, n - 2), 0).astype(jnp.int32)
+        # Rounding can put the estimate one interval off at a knot.
+        i = i + (p >= x[i + 1]).astype(i.dtype) - (p < x[i]).astype(i.dtype)
+        return jnp.clip(i, 0, n - 2), p
     # Comparing with every knot is fastest for a few knots; binary search beyond.
     method = "compare_all" if n <= 32 else "scan_unrolled"
     i = jnp.clip(jnp.searchsorted(x, p, side="right", method=method) - 1, 0, n - 2)
@@ -522,7 +527,9 @@ def piecewise_cubic_evaluate(
             then ``floor((p - x[0]) / h)`` instead of a search. Checked when
             ``x`` is concrete; under a trace a non-uniform grid gives wrong
             values. At a knot rounding may select either neighbouring
-            interval, which matters only where the second derivative jumps.
+            interval, which matters only where the second derivative jumps;
+            :func:`cubic_spline_evaluate` with ``uniform=True`` corrects the
+            floor to the interval of the search.
         periodic: reduce the points into ``[x[0], x[-1])``, period
             ``x[-1] - x[0]``; otherwise the end cubics continue beyond the knots.
 
