@@ -275,7 +275,8 @@ class EigenpairResult(NamedTuple):
             eigenvalue the iteration never captured is not counted. Zero means the selection
             may split a degenerate or tied set; ``inf`` if every Ritz value was selected.
         fallback: True if ``probe_residual`` is above ``max(tol, eps**0.75)`` (or not
-            finite), at any size; the dense pivoted path then ran if ``n_blocks * m <= dense_limit``.
+            finite), at any size; the dense pivoted path then ran if
+            ``n_blocks * m <= dense_limit``.
         excluded_residual: relative residual of the Ritz pair that sets ``gap`` (the nearest
             excluded one); zero if every Ritz value was selected. It may exceed ``tol`` when
             ``converged``, if that pair resolved the gap.
@@ -599,11 +600,12 @@ def generalized_eigenpairs(
     eigenvalue does not give a singular factor. A probe solve checks every factorization (see
     ``_shifted_solver``); its backward error is ``probe_residual``, and ``fallback`` is True
     when it is above ``max(tol, eps**0.75)``. A dense pivoted LU then takes over, for the solve and
-    for the derivative solves (whose probes use ``eps**0.75``), only if ``n_blocks * m <= dense_limit``, which is 0 by default: without it
-    a breakdown gives large or non-finite residuals and ``converged=False``. Under
-    ``vmap`` a ``cond`` runs both branches, so a nonzero ``dense_limit`` pays for the dense
-    factorization on every call there. ``count`` and ``dense_limit`` are static; everything
-    else may be traced, so changing ``max_iter`` does not compile again.
+    for the derivative solves (whose probes use ``eps**0.75``), only if
+    ``n_blocks * m <= dense_limit``, which is 0 by default: without it a breakdown gives large or
+    non-finite residuals and ``converged=False``. Under ``vmap`` a ``cond`` runs both branches, so
+    a nonzero ``dense_limit`` pays for the dense factorization on every call there. ``count`` and
+    ``dense_limit`` are static; everything else may be traced, so changing ``max_iter`` does not
+    compile again.
 
     Derivatives are implicit, so the iteration is not differentiated, and are valid only when
     ``converged`` is True. They support ``jax.jvp``, ``jax.grad`` and ``jax.jacfwd/jacrev``.

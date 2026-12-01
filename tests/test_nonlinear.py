@@ -487,7 +487,8 @@ def test_pseudo_arclength_constraint_uses_the_callers_inner_product():
     along = np.array([-c[1], c[0]]) / np.linalg.norm(c)
     half = np.sqrt(1 - foot @ foot)
     exact = min((foot + half * along, foot - half * along), key=lambda z: np.linalg.norm(z - p))
-    tangent, predictor = (jnp.asarray(t[:1]), jnp.asarray(t[1])), (jnp.asarray(p[:1]), jnp.asarray(p[1]))  # fmt: skip
+    tangent = (jnp.asarray(t[:1]), jnp.asarray(t[1]))
+    predictor = (jnp.asarray(p[:1]), jnp.asarray(p[1]))
     solution = pseudo_arclength_corrector(
         lambda x, alpha: x**2 + alpha**2 - 1.0,
         predictor,

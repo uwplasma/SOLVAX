@@ -612,7 +612,8 @@ def test_shift_next_to_an_eigenvalue_with_pivot_growth_takes_the_dense_path():
     ``-5e9``: its factors solve a matrix perturbed by about ``1e-6`` in the other directions,
     which a probe whose solution is dominated by the near-null eigenvector does not show."""
     n = 4
-    F = (None, jnp.asarray([1.0, 0, 0, 0]).reshape(n, 1, 1), jnp.asarray([3.0, 1, 1, 0]).reshape(n, 1, 1))  # fmt: skip
+    F = (None, jnp.asarray([1.0, 0, 0, 0]), jnp.asarray([3.0, 1, 1, 0]))
+    F = tuple(None if a is None else a.reshape(n, 1, 1) for a in F)
     G = (None, jnp.ones((n, 1, 1)), jnp.zeros((n, 1, 1)))
     root = np.sqrt(np.finfo(float).eps)
     t = (1 - 1e-10 - 4 * root) / (1 + root)  # sigma = t + sqrt(eps) (||F|| + |t|) = 1 - 1e-10
