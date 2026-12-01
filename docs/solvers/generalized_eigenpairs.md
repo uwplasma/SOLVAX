@@ -106,7 +106,8 @@ A probe solve $Ax=b$ with $b=Ap$ for a fixed $p$ is checked against the band
 operator after every factorization; its backward error
 $\lVert b-Ax\rVert_2/(\lVert A\rVert\,\lVert x\rVert_2+\lVert b\rVert_2)$ is
 `result.probe_residual`. Solves with backward error $\beta$ give the eigenpairs
-of a pencil perturbed by about $\beta$, so if it is above
+of a pencil perturbed by about $\beta$, and the iteration may stall near
+$\beta$, so if it is above
 $\max(\texttt{tol},\epsilon^{3/4})$ or is not finite, `result.fallback` is
 True, at any size. With $b$ fixed instead of $p$, a shift near an eigenvalue
 gives a solution dominated by that eigenvector, and the backward error stays

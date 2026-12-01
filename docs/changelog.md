@@ -9,7 +9,10 @@
   solution dominated by the near-null eigenvector, so the dense path never
   ran; on a 4 x 4 band with the shift 1e-10 below an eigenvalue the iteration
   stalled at a residual of 1.2e-6 with `dense_limit` set. It now takes the dense
-  path and converges.
+  path and converges. `fallback` now depends on `tol`: the bound was
+  `eps**0.75`, so a probe between that and `tol` no longer sets it, and with
+  `tol` below a probe that 0.37.0 accepted it is now True. The returned
+  residual is computed from the bands in every case.
 - `generalized_eigenpairs` takes the real part of a complex `target` without a
   `ComplexWarning`: the eigenvalues are real, so those nearest `z` are those
   nearest `Re z`. The selection is unchanged.
@@ -34,7 +37,7 @@
   is NaN when GMRES does not converge. Complex vector roots and `has_aux` are
   supported (#222).
 - `generalized_eigenpairs` has an explicit dense fallback with default
-  `dense_limit = 0`, was 2048 (#216); it refuses non-Hermitian input, keeps
+  `dense_limit = 0`, was 2048 (#216); it returns `converged=False` for non-Hermitian input, keeps
   float32 bands in float32 and no longer reports a fallback for a target close
   to an eigenvalue (#217, #218); it certifies the nearest excluded pair (#212).
 - `block_thomas` factors with `normalized=True` (#207). The Eisenstat-Walker
