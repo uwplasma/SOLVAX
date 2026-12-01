@@ -1,5 +1,185 @@
 # Changelog
 
+## 0.37.1
+
+- `generalized_eigenpairs`: the probe solve that checks each block-Thomas
+  factorization now solves for `b = A p` with `p` fixed, and `fallback` is True
+  when its backward error is above `max(tol, eps**0.75)`. With a fixed `b`, a
+  shift near an eigenvalue of a trailing block hid the pivot growth behind a
+  solution dominated by the near-null eigenvector, so the dense path never
+  ran; on a 4 x 4 band with the shift 1e-10 below an eigenvalue the iteration
+  stalled at a residual of 1.2e-6 with `dense_limit` set. It now takes the dense
+  path and converges.
+- `generalized_eigenpairs` takes the real part of a complex `target` without a
+  `ComplexWarning`: the eigenvalues are real, so those nearest `z` are those
+  nearest `Re z`. The selection is unchanged.
+- `pseudo_arclength_corrector` uses its `inner_product` in the arclength
+  constraint as well as in GMRES; it used `vdot`, so with a weighted metric the
+  corrected point lay on a hyperplane not orthogonal to the tangent in that
+  metric. The default is unchanged.
+
+## 0.37.0
+
+- New: cubic splines in `solvax.splines` (not-a-knot, natural, clamped,
+  periodic and monotone ends, given or Akima slopes; evaluation, exact
+  integrals, interval coefficients; 2-D tensor-product splines) (#225, #226,
+  #229, #230, #231). `solvax.special` with elliptic integrals, Bessel J0/J1 and
+  the plasma dispersion function (#224). `certified_root` (#223) and a
+  backtracking, implicitly differentiated `newton_krylov_root` (#228).
+  `generalized_eigenpairs` takes a warm start and a traced `max_iter` (#219).
+  `axis_inner_product` reduces over several mesh axes and takes weights (#206).
+- `root_solve` no longer forms the dense Jacobian for its tangent above
+  `dense_limit` unknowns (default 1024): the tangent and adjoint are restarted
+  GMRES, optionally preconditioned with `tangent_precond`, and the derivative
+  is NaN when GMRES does not converge. Complex vector roots and `has_aux` are
+  supported (#222).
+- `generalized_eigenpairs` has an explicit dense fallback with default
+  `dense_limit = 0`, was 2048 (#216); it refuses non-Hermitian input, keeps
+  float32 bands in float32 and no longer reports a fallback for a target close
+  to an eigenvalue (#217, #218); it certifies the nearest excluded pair (#212).
+- `block_thomas` factors with `normalized=True` (#207). The Eisenstat-Walker
+  forcing floor follows the outer tolerance (#215). Sparse host callbacks are
+  refused when `JAX_PLATFORMS` hides the CPU (#220). A warning is raised on
+  JAX 0.5 to 0.8.1 (#221).
+
+## 0.36.2
+
+- `fast_diagonal`, `flux_form_operator` and `fast_diagonal_schur` take a
+  `(lower, upper)` pair of `"dirichlet"` and `"neumann"` ends for an axis
+  (#172, #200).
+- `block_thomas_solve` runs both substitution sweeps as scans, so its program
+  no longer grows with the number of blocks: cold compile of a 31 x 150 solve
+  falls from about 9 s to about 1 s; warm solve time is unchanged.
+- `generalized_eigenpairs` uses six shift-invert applications per sweep instead
+  of three (#193).
+- CI runs every job on GitHub-hosted runners (#198).
+
+## 0.36.1
+
+- `fgmres` (flat path) applies the accumulated Givens rotations to each new
+  Hessenberg column as one matrix-vector product instead of a sequential loop.
+- On CUDA, `tridiagonal_solve_checked` with the default Thomas method runs one
+  fused Pallas kernel when at most 4096 systems are batched; CPU is unchanged.
+
+## 0.36.0
+
+- `generalized_eigenpairs` extracts pairs by Rayleigh-Ritz for the shift-invert
+  operator, ranked by `|mu|`, over a block Krylov space of three applications
+  per sweep. A target between an isolated and an accumulating eigenvalue no
+  longer stalls on Ritz ghosts. `iterations` and `max_iter` now count sweeps.
+
+## 0.35.3
+
+- Reverts the right-side Schur coupling of 0.35.2, which made the factored and
+  unfactored block-Thomas routes disagree by up to 1.6e-3 on ill-conditioned
+  bands.
+- `block_thomas` and `mixed_precision_block_thomas` differentiate implicitly
+  through `jax.lax.custom_linear_solve`, reusing the factorization for tangents
+  and adjoints: reverse mode is 3-9x faster with 2.6-5x less temporary memory,
+  with unchanged values.
+
+## 0.35.2
+
+- `block_thomas_factor` and `block_thomas_factor_fn` form the Schur coupling
+  with right-side triangular solves: 10-25% faster per Schur step on one CPU
+  thread for dense blocks of 64 to 800.
+
+## 0.35.1
+
+- Broadcast coefficient bands in tridiagonal solves are handled correctly
+  (#181). The checked real Thomas CUDA forward sweep with pivot diagnostics is
+  shared (#180).
+
+## 0.35.0
+
+- Full-node helpers: `available_cpus`, `map_independent`,
+  `shard_batch(check_vma=)` and `chunk_map(mesh=)`. The JAX floor is unchanged.
+
+## 0.34.1
+
+- `block_cyclic_reduction_factor(..., factor_dtype=...)` keeps the complex
+  kind: complex bands with a real low-precision `factor_dtype` no longer drop
+  their imaginary parts in the reduction levels (#175).
+
+## 0.34.0
+
+- `plan_exponential_action`, `exponential_action` and `plan_chebyshev_action`
+  apply the exponential of an operator with a fixed, host-chosen plan, so value,
+  JVP and VJP differentiate the same polynomial (#142).
+- `fast_diagonal` (separable inverse of `shift - coefficient * laplacian`),
+  `flux_form_operator`, `fast_diagonal_schur`, and `inverse_iteration` with a
+  residual certificate and an eigenvalue-only derivative (#169, #170).
+- `pcg_linear_solve` returns NaN for a nonfinite cotangent in the transposed
+  solve (#169). Propagator eigenpair certification rejects zero and nonfinite
+  vectors (#141).
+
+## 0.33.0
+
+- A real `factor_dtype` given complex bands selects the complex dtype of the
+  same width; it previously discarded the imaginary part (#164).
+- `block_thomas_factor(..., normalized=True)` keeps the normalized lower
+  couplings, so primal and transposed solves apply each Schur LU once (#163).
+- `block_cyclic_reduction_factor`: block cyclic reduction with a normalized
+  Thomas leaf, accepted by `block_thomas_solve` (#165).
+
+## 0.32.1
+
+- `generalized_eigenpairs`: the eigenvector tangent of an exactly degenerate
+  pair is the gauge-fixed subspace tangent instead of NaN, so reverse-mode
+  cluster means no longer pick up NaN on some XLA builds (#166).
+
+## 0.32.0
+
+- `generalized_eigenpairs`: targeted eigenpairs of Hermitian block-tridiagonal
+  pencils `F y = lam G y` by shift-invert subspace iteration, with residual,
+  orthogonality, convergence and gap diagnostics, a dense fallback on a
+  Schur-pivot breakdown, and implicit first-order derivatives (#160, #161).
+- `block_thomas_solve(..., adjoint=True)` solves with the conjugate transpose.
+
+## 0.31.0
+
+- `SpluFactorization(backend="mumps")` runs on the `python-mumps` wheels
+  (`pip install solvax[mumps-wheel]`) when PyMUMPS is absent, takes
+  `out_of_core=True`, and under NumPy 2 can run MUMPS in a worker process
+  (`SOLVAX_MUMPS_PYTHON`) (#156).
+
+## 0.30.0
+
+- `solvax.ode`: `erk_step` (embedded explicit Runge-Kutta step with a
+  local-error estimate and an optional stage projection), the `RK4_2`, `BS3_2`
+  and `DOPRI5_4` tableaux, `error_norm`, `PIController`/`step_factor`, and
+  `erk_integrate`.
+
+## 0.29.0
+
+- `block_tridiagonal_from_products(apply, blocks)` recovers a block-tridiagonal
+  operator from `3 ceil(m / batch)` batched products;
+  `block_thomas_factor(..., shift=sigma)` factors `A - sigma I`.
+- `block_thomas_solve` indexes the bands directly, so jit no longer copies them
+  (removes a GPU out-of-memory failure on large banded factors).
+
+## 0.28.5
+
+- `gmres` and `gcrot` compile once per operator code and shape: the arrays and
+  floats of a new closure enter a module-level jit as arguments (#151).
+
+## 0.28.4
+
+- `pcg` and `pcg_linear_solve` skip the initial matvec when `x0` is None
+  (#130, #147).
+
+## 0.28.3
+
+- `block_thomas_factor` and `block_thomas_factor_fn` write the Schur factors
+  straight from the scan: compiled temporaries for a 64-block, 779-wide float64
+  system fall from 937 MB to 24 MB (#144).
+
+## 0.28.2
+
+- FGMRES: the Givens-rotation loop has a static, masked bound; results are
+  bitwise identical, and on GPU one host round trip per rotation is removed
+  (#139).
+
 ## 0.28.1
 
 ### Warm-started GCROT keeps O(n k) memory
