@@ -50,6 +50,7 @@ def advection_diffusion(n=256, peclet=1e3):
     return dense
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("n", [50, 200])
 def test_gmres_matches_dense(n):
     a, b = random_system(n, seed=n)
@@ -61,6 +62,7 @@ def test_gmres_matches_dense(n):
     assert err <= 1e-8
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("solver_name", ["gmres", "gcrot"])
 @pytest.mark.parametrize(
     "dtype,solve_rtol,error_tolerance",

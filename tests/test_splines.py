@@ -50,6 +50,7 @@ def test_not_a_knot_reproduces_a_cubic_beyond_the_knots():
         np.testing.assert_allclose(v, f.deriv(k)(P), rtol=0, atol=1e-12 / hmin**k)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("bc", ["not-a-knot", "natural", "clamped", "periodic"])
 def test_matches_scipy_with_batch_axes(bc):
     p = np.linspace(0.0, 2.0, 41)[:-1] if bc == "periodic" else P
@@ -200,6 +201,7 @@ def test_derivatives_against_finite_differences(bc, monotone):
         )
 
 
+@pytest.mark.gpu
 def test_vmap_and_float32():
     ys = RNG.normal(size=(4, X.size))
     batched = jax.vmap(lambda y: cubic_spline_evaluate(cubic_spline(X, y), P))(ys)

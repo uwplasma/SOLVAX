@@ -107,7 +107,7 @@ select = ["E", "F", "I", "UP", "B"]
 addopts = "-ra"
 markers = [
   "slow_examples: spawns a subprocess per example; what it checks is that the code runs, which is not platform-specific, so CI runs it on one OS only",
-  "gpu: fast solver checks run by the `gpu` CI job on a CUDA runner; they also pass on CPU",
+  "gpu: device-sensitive solver checks run by the `gpu` workflow on a CUDA runner; they also pass on CPU, except one GPU-only regression test that CPU skips",
 ]
 testpaths = ["tests"]
 pythonpath = ["src"]
