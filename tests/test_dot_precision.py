@@ -344,6 +344,9 @@ _BLOCK_SOLVES = {
     "checkpointed": lambda lo, d, up, b: sx.block_thomas_checkpointed_fn(
         _rows(lo, d, up), d.shape[0], b, 2
     ),
+    "checkpointed transpose": lambda lo, d, up, b: sx.block_thomas_checkpointed_fn(
+        _rows(lo, d, up), d.shape[0], b, 2, transpose=True
+    ),
     "operator lu": lambda lo, d, up, b: sx.block_thomas_solve_ops(
         sx.block_thomas_factor_ops(d, _scaled_coupling, (lo[:, 0, 0], up[:, 0, 0])), b
     ),
@@ -363,6 +366,9 @@ _BLOCK_SOLVES = {
     "truncated": lambda lo, d, up, b: sx.block_thomas_truncated(
         lo, d, up, b[:2], 2, adjoint_window=3
     ),
+    "truncated no window": lambda lo, d, up, b: sx.block_thomas_truncated(
+        lo, d, up, b[:2], 2
+    ),
     "truncated fn": lambda lo, d, up, b: sx.block_thomas_truncated_fn(
         lambda p, k: (p[0][k], p[1][k], p[2][k]), d.shape[0], b[:2], 2,
         params=(lo, d, up), adjoint_window=3,
@@ -371,6 +377,12 @@ _BLOCK_SOLVES = {
         lambda p, k: (p[0][k], p[1][k], p[2][k]), d.shape[0], b[:2], 2,
         params=(lo, d, up), adjoint_window=3, residual_rhs_index=0,
     )[0],
+    "truncated fn with residual, all columns": lambda lo, d, up, b: (
+        sx.block_thomas_truncated_fn_with_residual(
+            lambda p, k: (p[0][k], p[1][k], p[2][k]), d.shape[0], b[:2], 2,
+            params=(lo, d, up), adjoint_window=3,
+        )[1]
+    ),
     "selected tail": lambda lo, d, up, b: sx.block_thomas_selected_tail_fn(
         _rows(lo, d, up), d.shape[0], b[:2], 2
     ),
