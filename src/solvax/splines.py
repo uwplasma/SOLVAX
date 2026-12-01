@@ -80,10 +80,11 @@ directly, a C1 Hermite spline as :class:`scipy.interpolate.CubicHermiteSpline`.
 
 Knots lie on the leading axis of ``y``; trailing axes are independent data
 sets that share the knots and are fitted in one solve. Outside the knots a
-non-periodic spline continues the cubic of the end interval. Everything is
-written in ``jax.numpy`` and the tridiagonal solves of :mod:`solvax.tridiagonal`,
-so fit and evaluation compose with ``jit``, ``vmap``, ``jvp`` and ``grad`` with
-respect to the knots, the data and the evaluation points.
+non-periodic spline continues the cubic of the end interval, or gives NaN
+with ``extrapolate=False``. Everything is written in ``jax.numpy`` and the
+tridiagonal solves of :mod:`solvax.tridiagonal`, so fit and evaluation compose
+with ``jit``, ``vmap``, ``jvp`` and ``grad`` with respect to the knots, the
+data and the evaluation points.
 :func:`cubic_spline_integrate` gives the exact integral between two limits.
 
 Knots must be real and strictly increasing; this is checked when ``x`` is
@@ -328,6 +329,7 @@ def cubic_spline_evaluate(
     *,
     derivative: int | tuple[int, ...] = 0,
     uniform: bool = False,
+    extrapolate: bool = True,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Value (``derivative=0``), first or second derivative of a spline.
 
@@ -345,6 +347,9 @@ def cubic_spline_evaluate(
             the knots and beyond the ends too, unlike the plain floor of
             :func:`piecewise_cubic_evaluate`. Checked when ``x`` is
             concrete; under a trace a non-uniform grid gives wrong values.
+        extrapolate: false gives NaN at points outside ``[x[0], x[-1]]``, as
+            SciPy's ``extrapolate=False``; their gradients are zero, and those
+            of the other points are unchanged. A periodic spline always wraps.
 
     Returns:
         Array (or tuple of arrays) of shape ``points.shape + batch``. A periodic spline is
@@ -356,13 +361,11 @@ def cubic_spline_evaluate(
     """
     _check_orders(derivative)
     i, u, (y0, s0, c2, c3) = _locate(spline, points, uniform)
-    if isinstance(derivative, tuple):
-        return tuple(_horner(k, (c3, c2, s0, y0), u) for k in derivative)
-    if derivative == 0:
-        return y0 + u * (s0 + u * (c2 + u * c3))
-    if derivative == 1:
-        return s0 + u * (2.0 * c2 + 3.0 * u * c3)
-    return 2.0 * c2 + 6.0 * u * c3
+    orders = derivative if isinstance(derivative, tuple) else (derivative,)
+    values = tuple(_horner(k, (c3, c2, s0, y0), u) for k in orders)
+    if not extrapolate:
+        values = _within(values, _inside(spline.x, points, spline.period > 0))
+    return values if isinstance(derivative, tuple) else values[0]
 
 
 def _check_orders(derivative) -> None:
@@ -380,6 +383,18 @@ def _horner(k: int, c, u):
     if k == 1:
         return c1 + u * (2.0 * c2 + 3.0 * u * c3)
     return 2.0 * c2 + 6.0 * u * c3
+
+
+def _inside(x, points, periodic) -> jax.Array:
+    """Whether each point lies in ``[x[0], x[-1]]``; true everywhere on a periodic axis."""
+    x = jnp.asarray(x)
+    p = jnp.asarray(points, x.dtype)
+    return periodic | ((p >= x[0]) & (p <= x[-1]))
+
+
+def _within(values: tuple, inside: jax.Array) -> tuple:
+    """NaN at the points outside: a select, so their cotangents are zero."""
+    return tuple(jnp.where(_column(inside, v.ndim), v, jnp.nan) for v in values)
 
 
 def _interval(
@@ -549,6 +564,7 @@ def piecewise_cubic_evaluate(
     derivative: int | tuple[int, ...] = 0,
     uniform: bool = False,
     periodic: bool = False,
+    extrapolate: bool = True,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Evaluate stored interval coefficients, as returned by :func:`cubic_spline_coefficients`.
 
@@ -566,6 +582,7 @@ def piecewise_cubic_evaluate(
             floor to the interval of the search.
         periodic: reduce the points into ``[x[0], x[-1])``, period
             ``x[-1] - x[0]``; otherwise the end cubics continue beyond the knots.
+        extrapolate: as in :func:`cubic_spline_evaluate`.
 
     Returns:
         Array (or tuple) of shape ``points.shape + batch``.
@@ -577,6 +594,8 @@ def piecewise_cubic_evaluate(
     values = tuple(
         _horner(k, c, u) for k in (derivative if isinstance(derivative, tuple) else (derivative,))
     )
+    if not extrapolate:
+        values = _within(values, _inside(x, points, periodic))
     return values if isinstance(derivative, tuple) else values[0]
 
 
@@ -656,6 +675,7 @@ def piecewise_bicubic_evaluate(
     derivative: tuple = (0, 0),
     uniform: tuple[bool, bool] = (False, False),
     periodic: tuple[bool, bool] = (False, False),
+    extrapolate: bool = True,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Evaluate :func:`tensor_spline_coefficients` or a mixed partial derivative.
 
@@ -667,6 +687,8 @@ def piecewise_bicubic_evaluate(
         derivative: ``(i, j)`` for ``d^(i+j) / dx^i dy^j`` with ``i, j`` in
             0, 1, 2, or a tuple of such pairs, evaluated from one search.
         uniform, periodic: per axis, as in :func:`piecewise_cubic_evaluate`.
+        extrapolate: false gives NaN where a point is outside the knots of a
+            non-periodic axis, as in :func:`cubic_spline_evaluate`.
 
     Returns:
         Array (or tuple) of the broadcast shape of the points plus ``batch``.
@@ -688,4 +710,7 @@ def piecewise_bicubic_evaluate(
         _horner(b, jnp.unstack(along_x[a], axis=1), v.reshape(-1, 1)).reshape(u.shape + batch)
         for a, b in pairs
     )
+    if not extrapolate:
+        inside = _inside(x, px, periodic[0]) & _inside(y, py, periodic[1])
+        values = _within(values, inside)
     return values if isinstance(derivative[0], tuple) else values[0]

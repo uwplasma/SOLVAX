@@ -1230,3 +1230,61 @@ def test_tensor_spline_with_linear_slope_rules_is_the_tensor_product(bc):
         got = piecewise_bicubic_evaluate(GX, GY, c, px, py, derivative=(i, j))
         np.testing.assert_allclose(got, ref, atol=1e-11 * (1 + np.abs(ref).max()))
 
+
+def test_extrapolate_false_is_nan_outside_with_finite_gradients_inside():
+    """NaN outside the knots, as SciPy's ``extrapolate=False``; inside the values
+    are those of the default; a periodic axis wraps as before. Outside points get
+    zero gradient and the inside gradients are those of the inside points alone."""
+    rng = np.random.default_rng(48)
+    y = rng.normal(size=(X.size, 2))
+    p = np.r_[P, X[0], X[-1], np.nextafter(X[-1], np.inf), np.nan]
+    inside = (p >= X[0]) & (p <= X[-1])
+    spline = cubic_spline(X, y)
+    c = cubic_spline_coefficients(spline)
+    ref = interpolate.CubicSpline(X, y, extrapolate=False)
+    for k in (0, 1, 2):
+        for f in (
+            lambda e, k=k: cubic_spline_evaluate(spline, p, derivative=k, extrapolate=e),
+            lambda e, k=k: piecewise_cubic_evaluate(X, c, p, derivative=k, extrapolate=e),
+        ):
+            got = f(False)
+            np.testing.assert_array_equal(np.isnan(got), np.isnan(ref(p, k)))
+            np.testing.assert_array_equal(got[inside], f(True)[inside])
+    wrap = cubic_spline(X, np.r_[y[:-1], y[:1]], bc="periodic")
+    np.testing.assert_array_equal(
+        cubic_spline_evaluate(wrap, p, extrapolate=False), cubic_spline_evaluate(wrap, p)
+    )
+    np.testing.assert_array_equal(
+        piecewise_cubic_evaluate(X, c, p, periodic=True, extrapolate=False),
+        piecewise_cubic_evaluate(X, c, p, periodic=True),
+    )
+    f2 = rng.normal(size=(GX.size, GY.size, 2))
+    c2 = tensor_spline_coefficients(GX, GY, f2, bc=("not-a-knot", "periodic"))
+    qx, qy = np.r_[-0.1, 0.5, 1.0, 2.1][:, None], np.r_[-1.5, 0.0, 1.5][None, :]
+    for per in (False, True):
+        got = piecewise_bicubic_evaluate(
+            GX, GY, c2, qx, qy, periodic=(False, per), extrapolate=False
+        )
+        full = piecewise_bicubic_evaluate(GX, GY, c2, qx, qy, periodic=(False, per))
+        out = (np.abs(qx - 1.0) > 1.0) | ((not per) & (np.abs(qy) > 1.0))
+        np.testing.assert_array_equal(np.isnan(got[..., 0]), out)
+        np.testing.assert_array_equal(got[~out], full[~out])
+
+    q = p[:-1]  # without the NaN point
+    keep = inside[:-1]
+
+    def loss(y, q, extrapolate=False):
+        values = cubic_spline_evaluate(cubic_spline(X, y), q, extrapolate=extrapolate)
+        return jnp.nansum(jnp.sin(values))
+
+    gy, gq = jax.jit(jax.grad(loss, (0, 1)))(y, q)
+    ry, rq = jax.grad(loss, (0, 1))(y, q[keep], True)
+    np.testing.assert_allclose(gy, ry, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(gq[keep], rq, rtol=1e-13, atol=1e-13)
+    np.testing.assert_array_equal(gq[~keep], 0.0)
+    _, tangent = jax.jvp(lambda v: loss(v, q), (y,), (np.ones_like(y),))
+    assert np.isfinite(tangent)
+    batched = jax.vmap(
+        lambda v: cubic_spline_evaluate(cubic_spline(X, v), q, extrapolate=False), 1, 1
+    )(y)
+    np.testing.assert_array_equal(batched, cubic_spline_evaluate(spline, q, extrapolate=False))
