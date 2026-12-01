@@ -370,17 +370,20 @@ def _interval(
         i = jnp.floor((p - x[0]) / step)
         if not exact:
             return jnp.clip(i, 0, n - 2).astype(jnp.int32), p  # clip, then cast
-        # fmin first: a NaN point takes the last interval, as in the search.
-        i = jnp.fmax(jnp.fmin(i, n - 2), 0).astype(jnp.int32)
+        # A NaN point fails the comparison and takes the last interval, as in the search.
+        i = jnp.maximum(jnp.where(i < n - 2, i, n - 2), 0).astype(jnp.int32)
         # Rounding can put the estimate one interval off at a knot.
         i = i + (p >= x[i + 1]).astype(i.dtype) - (p < x[i]).astype(i.dtype)
         return jnp.clip(i, 0, n - 2), p
     # Comparing with every knot is fastest for a few knots; binary search beyond.
     method = "compare_all" if n <= 32 else "scan_unrolled"
     i = jnp.clip(jnp.searchsorted(x, p, side="right", method=method) - 1, 0, n - 2)
-    # XLA:CPU fuses the search into every gather that uses the index and repeats it
-    # per gathered column; the barrier stops that. The points pass with it: a
-    # barrier on the index alone makes reverse mode through fit and evaluation slower.
+    # XLA:CPU fuses the unrolled binary search into every gather that uses the index
+    # and repeats it per gathered column; the barrier stops that. The points pass
+    # with the index: a barrier on the index alone makes reverse mode through fit
+    # and evaluation slower. After the comparison with every knot the barrier gains
+    # nothing and costs a few per cent, so it is left out there.
+    barrier = barrier and method == "scan_unrolled"
     return jax.lax.optimization_barrier((i, p)) if barrier else (i, p)
 
 
