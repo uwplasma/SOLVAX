@@ -391,7 +391,8 @@ def _shifted_solver(band, dense_limit, tol=0.0):
     if ``n_blocks * m <= dense_limit``: solves with backward error ``beta`` give the eigenpairs of
     a pencil perturbed by about ``beta``, and the iteration may stall near ``beta``, so a probe
     above ``tol`` predicts that ``tol`` may not be reached. The returned residual is computed
-    from the bands and holds at any probe value. The probe is ``b = A p`` for a fixed ``p``. With ``b`` fixed instead, a shift near an eigenvalue
+    from the bands and holds at any probe value. The probe is ``b = A p`` for a fixed ``p``.
+    With ``b`` fixed instead, a shift near an eigenvalue
     gives a solution dominated by that eigenvector, whose backward error stays near ``eps``
     even when the factors are wrong by much more in the other directions.
     """
