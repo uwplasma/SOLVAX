@@ -266,23 +266,26 @@ def cubic_spline(
     rhs = 3.0 * (_column(h[1:], y.ndim) * d[:-1] + _column(h[:-1], y.ndim) * d[1:])
 
     def end_row(kind, k):
-        """Diagonal, off-diagonal and right-hand side of the row of end ``k`` (0 left, 1 right)."""
+        """Diagonal, off-diagonal and right-hand side of the row of end ``k`` (0 left,
+        1 right); the right-hand side is formed when called, after both rows are set,
+        which keeps the order of operations, and so the rounding of the gradients."""
         if kind == "not-a-knot" and n > 2:
             if k == 0:
                 w = x[2] - x[0]
-                return h[1], w, ((h[0] + 2 * w) * h[1] * d[0] + h[0] ** 2 * d[1]) / w
+                return h[1], w, lambda: ((h[0] + 2 * w) * h[1] * d[0] + h[0] ** 2 * d[1]) / w
             w = x[-1] - x[-3]
-            return h[-2], w, (h[-1] ** 2 * d[-2] + (2 * w + h[-1]) * h[-2] * d[-1]) / w
+            return h[-2], w, lambda: (h[-1] ** 2 * d[-2] + (2 * w + h[-1]) * h[-2] * d[-1]) / w
         if kind == "natural":
-            return 2.0, 1.0, 3.0 * d[-k]
+            return 2.0, 1.0, lambda: 3.0 * d[-k]
         if kind == "parabolic-runout":
-            return 1.0, 1.0, 2.0 * d[-k]
+            return 1.0, 1.0, lambda: 2.0 * d[-k]
         slope = d[0] if kind == "not-a-knot" else end_slopes[k]  # two knots: the secant
-        return 1.0, 0.0, jnp.broadcast_to(jnp.asarray(slope, dtype), y.shape[1:])
+        return 1.0, 0.0, lambda: jnp.broadcast_to(jnp.asarray(slope, dtype), y.shape[1:])
 
     (d0, u0, r0), (d1, l1, r1) = end_row(ends[0], 0), end_row(ends[1], 1)
     diag = diag.at[0].set(d0).at[-1].set(d1)
     upper, lower = upper.at[0].set(u0), lower.at[-1].set(l1)
+    r0, r1 = r0(), r1()
     rhs = jnp.concatenate([r0[None], rhs, r1[None]], axis=0)
     return CubicSpline(x, y, tridiagonal_solve(lower, diag, upper, rhs), zero, c2)
 
