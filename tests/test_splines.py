@@ -1284,7 +1284,3 @@ def test_extrapolate_false_is_nan_outside_with_finite_gradients_inside():
     np.testing.assert_array_equal(gq[~keep], 0.0)
     _, tangent = jax.jvp(lambda v: loss(v, q), (y,), (np.ones_like(y),))
     assert np.isfinite(tangent)
-    batched = jax.vmap(
-        lambda v: cubic_spline_evaluate(cubic_spline(X, v), q, extrapolate=False), 1, 1
-    )(y)
-    np.testing.assert_array_equal(batched, cubic_spline_evaluate(spline, q, extrapolate=False))

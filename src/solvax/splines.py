@@ -350,7 +350,8 @@ def cubic_spline_evaluate(
             concrete; under a trace a non-uniform grid gives wrong values.
         extrapolate: false gives NaN at points outside ``[x[0], x[-1]]``, as
             SciPy's ``extrapolate=False``; their gradients are zero, and those
-            of the other points are unchanged. A periodic spline always wraps.
+            of the other points are unchanged. A periodic spline always wraps,
+            unlike SciPy's.
 
     Returns:
         Array (or tuple of arrays) of shape ``points.shape + batch``. A periodic spline is
