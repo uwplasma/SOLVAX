@@ -440,7 +440,7 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit, start=N
     dtype = jnp.result_type(F[1], G[1])
     real = jnp.zeros((), dtype).real.dtype
     nF, nG = _norm(F), _norm(G)
-    target = jnp.asarray(target, real)
+    target = jnp.real(target).astype(real)  # real spectrum: nearest z is nearest Re z
     # A shift on an eigenvalue makes the factorization singular, and one within delta of it
     # leaves a solve error of about eps / delta in the other directions: nudge by sqrt(eps).
     sigma = target + jnp.sqrt(jnp.finfo(real).eps) * (nF + jnp.abs(target) * nG) / nG
@@ -633,7 +633,8 @@ def generalized_eigenpairs(
     Args:
         F: stiffness band triple.
         G: mass band triple, positive definite.
-        target: real number to search near.
+        target: number to search near. The eigenvalues are real, so those nearest a complex
+            target are those nearest its real part, which is the value used (also for ``gap``).
         count: number of eigenpairs, at most ``n_blocks * m``.
         tol: relative residual to stop at; None (the default) means ``max(1e-10, 100 eps)``
             of the pencil's dtype (1e-10 in float64, 1.2e-5 in float32).

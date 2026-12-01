@@ -7,6 +7,8 @@ central finite differences, the closed-form first-order perturbation sum, and th
 
 from __future__ import annotations
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -620,6 +622,25 @@ def test_shift_next_to_an_eigenvalue_with_pivot_growth_takes_the_dense_path():
     assert bool(r.fallback) and bool(r.converged)
     np.testing.assert_allclose(r.values, _nearest(values, t, 2), rtol=0, atol=1e-14)
     assert bool(sx.generalized_eigenpairs(F, G, t, 2).fallback)  # reported without a dense path
+
+
+def test_complex_target_selects_the_eigenvalues_nearest_it(pencil):
+    """The eigenvalues are real, so ``|lam - z|^2 = (lam - Re z)^2 + (Im z)^2``: the ones nearest
+    a complex ``z`` are those nearest ``Re z``, and the imaginary part does not change the
+    selection."""
+    F, G = _along(pencil[0], pencil[1], 0.1), _along(pencil[2], pencil[3], 0.1)
+    values = sla.eigh(*_dense_pencil(F, G), eigvals_only=True)
+    z = TARGET + 0.7j
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        r = sx.generalized_eigenpairs(F, G, z, COUNT)
+        batched = jax.vmap(lambda s: sx.generalized_eigenpairs(F, G, s, COUNT).values)
+        batched = batched(jnp.asarray([z, z + 1j]))
+    assert bool(r.converged)
+    np.testing.assert_allclose(r.values, _nearest(values, z, COUNT), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(batched, np.stack([r.values] * 2), rtol=0, atol=1e-12)
+    real = sx.generalized_eigenpairs(F, G, TARGET, COUNT)
+    np.testing.assert_allclose(r.gap, real.gap, rtol=0, atol=1e-12)
 
 
 def test_target_exactly_on_an_eigenvalue_of_a_large_pencil_converges():

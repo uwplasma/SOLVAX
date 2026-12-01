@@ -1,9 +1,12 @@
 # Targeted generalized eigenpairs
 
 For a Hermitian block-tridiagonal pencil $F y=\lambda G y$ with $G$ positive
-definite, `generalized_eigenpairs` returns the `count` eigenpairs nearest a real
+definite, `generalized_eigenpairs` returns the `count` eigenpairs nearest
 `target`, with first-order derivatives with respect to the bands of $F$ and $G$.
-Both may depend on the parameters. The motivating case is a finite-element
+Both may depend on the parameters. The eigenvalues are real, and
+$\lvert\lambda-z\rvert^2=(\lambda-\operatorname{Re}z)^2+(\operatorname{Im}z)^2$,
+so the ones nearest a complex target $z$ are those nearest $\operatorname{Re}z$,
+which is the value the solver uses. The motivating case is a finite-element
 spectrum problem: $F$ is a stiffness matrix, $G$ a mass matrix that moves with
 the geometry, and the unknown is ordered by radial element.
 
