@@ -594,7 +594,7 @@ def test_probe_failure_is_reported_at_any_size():
     diag[-1] = 0.7  # singular last Schur pivot at sigma = 0.7 (as in the dense fallback test)
     F = (None, jnp.asarray(diag), jnp.asarray(rng.normal(size=(n, 1, 1))))
     G = (jnp.zeros((n, 1, 1)), jnp.ones((n, 1, 1)), jnp.zeros((n, 1, 1)))
-    bound = np.finfo(float).eps ** 0.75  # the probe threshold
+    bound = 1e-10  # the probe threshold max(tol, eps**0.75) at the default tol
     for limit in (0, n):
         r = sx.generalized_eigenpairs(F, G, 0.7, 2, dense_limit=limit)
         assert bool(r.fallback) and not float(r.probe_residual) <= bound
@@ -602,6 +602,24 @@ def test_probe_failure_is_reported_at_any_size():
     F, G = _band(rng, 10, 3, False), _band(rng, 10, 3, False, 12)
     r = sx.generalized_eigenpairs(F, G, 0.2, 2)
     assert not bool(r.fallback) and float(r.probe_residual) <= bound
+
+
+def test_shift_next_to_an_eigenvalue_with_pivot_growth_takes_the_dense_path():
+    """``F = [[1, 3, 0, 0], [3, 0, 1, 0], [0, 1, 0, 1], [0, 0, 1, 0]]`` has the eigenvalue 1
+    (``det(F - I) = 0``). With the shift ``1e-10`` below it, block Thomas meets a pivot of about
+    ``-5e9``: its factors solve a matrix perturbed by about ``1e-6`` in the other directions,
+    which a probe whose solution is dominated by the near-null eigenvector does not show."""
+    n = 4
+    F = (None, jnp.asarray([1.0, 0, 0, 0]).reshape(n, 1, 1), jnp.asarray([3.0, 1, 1, 0]).reshape(n, 1, 1))  # fmt: skip
+    G = (None, jnp.ones((n, 1, 1)), jnp.zeros((n, 1, 1)))
+    root = np.sqrt(np.finfo(float).eps)
+    t = (1 - 1e-10 - 4 * root) / (1 + root)  # sigma = t + sqrt(eps) (||F|| + |t|) = 1 - 1e-10
+    values = sla.eigh(*_dense_pencil(F, G), eigvals_only=True)
+    assert np.isclose(_nearest(values, t, 2)[1], 1.0, rtol=0, atol=1e-15)
+    r = sx.generalized_eigenpairs(F, G, t, 2, dense_limit=n)
+    assert bool(r.fallback) and bool(r.converged)
+    np.testing.assert_allclose(r.values, _nearest(values, t, 2), rtol=0, atol=1e-14)
+    assert bool(sx.generalized_eigenpairs(F, G, t, 2).fallback)  # reported without a dense path
 
 
 def test_target_exactly_on_an_eigenvalue_of_a_large_pencil_converges():
