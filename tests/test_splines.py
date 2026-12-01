@@ -1109,3 +1109,55 @@ def test_constant_points_leave_the_index_to_xla(npts, monkeypatch):
     for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(results()), strict=True):
         np.testing.assert_array_equal(a, b)
     assert ("optimization_barrier" in str(traced)) == (npts > 1)  # traced points keep it
+
+
+# Akima where both weights vanish. Knots 3 to 7 lie on a line, so the four secants
+# around knot 5 are equal and both of its weights are zero.
+XA = np.array([0.0, 0.13, 0.3, 0.41, 0.55, 0.62, 0.8, 0.97, 1.1, 1.32, 1.5, 1.71])
+YA = np.cos(3.0 * XA) + np.r_[0.4, -0.2, 0.1, 0, 0, 0, 0, 0, 0.3, -0.1, 0.2, 0.0]
+YA[3:8] = 0.7 * XA[3:8] + 0.1
+
+
+@pytest.mark.parametrize("eps", [0.0, 1e-10])
+def test_akima_fallback_is_the_mean_of_the_inner_secants(eps):
+    """Below the threshold the slope is the mean of the two secants next to the
+    knot, Akima's own rule (J. ACM 17 (1970) 589). SciPy takes the mean of the two
+    outer secants, which differs from it by less than the threshold: the values
+    agree to 1e-9 next to that knot and to 1e-12 elsewhere. ``eps`` moves the run
+    off its line but keeps both weights below the threshold."""
+    y = YA.copy()
+    y[5] += eps
+    spline = cubic_spline(XA, y, slopes="akima")
+    d = np.diff(y) / np.diff(XA)
+    np.testing.assert_allclose(spline.slopes[5], 0.5 * (d[4] + d[5]), rtol=1e-15)
+    p = np.linspace(-0.1, 1.8, 300)
+    ref = interpolate.Akima1DInterpolator(XA, y, extrapolate=True)(p)
+    err = np.abs(cubic_spline_evaluate(spline, p) - ref) / np.abs(ref).max()
+    near = (p > XA[4]) & (p < XA[6])
+    assert err[~near].max() <= 1e-12 and err[near].max() <= 1e-9
+
+
+def test_akima_derivative_on_a_collinear_run_is_that_of_makima():
+    """The Akima slope is not differentiable where both weights vanish. Automatic
+    differentiation returns the derivative of the inner-secant mean, which there
+    equals the derivative of makima (whose weights stay positive on a line of
+    nonzero slope), in the data and in the knots."""
+    for argnum in (0, 1):
+        for jac in (jax.jacfwd, jax.jacrev):
+            akima, makima = (
+                jac(lambda x, y, m=m: cubic_spline(x, y, slopes=m).slopes[5], argnum)(XA, YA)
+                for m in ("akima", "makima")
+            )
+            np.testing.assert_allclose(akima, makima, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("rule", ["akima"])
+def test_slope_rules_follow_an_added_line_exactly(rule):
+    """Adding the line a x + b to the data adds a to every secant and so to every
+    slope, at the knots where Akima's weights vanish too."""
+    for y in (YA, np.sin(4.0 * XA)):
+        _, tangent = jax.jvp(
+            lambda v: cubic_spline(XA, v, slopes=rule).slopes, (y,), (0.7 * XA - 0.2,)
+        )
+        np.testing.assert_allclose(tangent, 0.7, rtol=1e-12)
+

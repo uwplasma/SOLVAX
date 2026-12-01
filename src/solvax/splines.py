@@ -56,9 +56,19 @@ algorithm of :class:`scipy.interpolate.PchipInterpolator`. It is C1 only, and on
 monotone data it cannot overshoot. ``slopes="akima"`` takes the slopes of Akima,
 *J. ACM* 17 (1970) 589, with his end extension (two secants beyond each end,
 continued linearly), and ``slopes="makima"`` the modified weights of Moler and
-Ionita (2019): the rules of :class:`scipy.interpolate.Akima1DInterpolator`,
-including its fallback to the mean secant where both weights are below 1e-9
-of their largest value (taken per data column here, over all of them in SciPy).
+Ionita (2019): the rules of :class:`scipy.interpolate.Akima1DInterpolator`.
+Where both Akima weights are below 1e-9 of their largest value (taken per data
+column here, over all of them in SciPy) the slope is Akima's own fallback, the
+mean of the two secants next to the knot; SciPy takes the mean of the two
+outer secants, and the values differ by less than that threshold. There, on
+four equal secants for instance, the slope is continuous but not
+differentiable in the data: finite differences in single knot values do not
+agree with any derivative. Automatic differentiation gives the derivative of
+the fallback. On a run of equal secants this is the derivative of makima, and
+of Akima with weights ``sqrt(w**2 + eps**2)`` for any ``eps > 0``; along any
+perturbation that adds a linear function to the data it is exact. Use
+``"makima"`` where derivatives matter.
+
 An array ``slopes`` gives the knot slopes directly, a C1 Hermite spline as
 :class:`scipy.interpolate.CubicHermiteSpline`.
 
@@ -170,7 +180,7 @@ def _akima_slopes(d: jax.Array, modified: bool) -> jax.Array:
     f12 = f1 + f2
     ok = f12 > 1e-9 * jnp.max(f12, axis=0)
     weighted = m[1:-2] + f2 / jnp.where(ok, f12, 1.0) * (m[2:-1] - m[1:-2])
-    return jnp.where(ok, weighted, 0.5 * (m[3:] + m[:-3]))
+    return jnp.where(ok, weighted, 0.5 * (m[1:-2] + m[2:-1]))
 
 
 def cubic_spline(
