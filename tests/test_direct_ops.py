@@ -168,6 +168,7 @@ def test_linear_transpose_and_grad_match_dense_route(store, n_rhs):
         assert rel(jax.jit(jax.grad(loss), static_argnums=1)(rhs, ops_route), expected) <= 1e-12
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("store", STORES)
 def test_float32_factors(store):
     couple, params, bands, rhs = make_problem("stencil", 6, 2, seed=6)
