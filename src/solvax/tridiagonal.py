@@ -65,6 +65,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import lax
+from jax._src.core import trace_state_clean
 
 try:  # jax >= 0.4.16: per-lowering-platform branch selection.
     from jax.lax import platform_dependent as _platform_dependent
@@ -72,22 +73,37 @@ except ImportError:  # pragma: no cover - very old jax
     _platform_dependent = None
 
 
+def _concrete_platform(leaves):
+    """The one platform of concrete arrays outside any trace, else ``None``."""
+    # No public JAX API reports an active trace at both 0.4.38 and 0.12.
+    if not trace_state_clean() or not leaves:
+        return None
+    if any(isinstance(x, jax.core.Tracer) or not hasattr(x, "devices") for x in leaves):
+        return None
+    devices = [device for x in leaves for device in x.devices()]
+    if len({device.platform for device in devices}) != 1:
+        return None
+    platform = devices[0].platform
+    if platform == "gpu":  # platform_dependent names the GPU runtime
+        version = devices[0].client.platform_version.lower()
+        platform = "rocm" if "rocm" in version else "cuda"
+    return platform
+
+
 def _dispatch(*args, **branches):
     """``platform_dependent`` that reads the platform on the host for concrete arrays.
 
     Outside a trace, ``jax.lax.platform_dependent`` computes the platform index
     on the device and copies it back: one blocking transfer per call. Concrete
-    arrays already name their device, so the branch is chosen from it; traced
-    calls are unchanged and still choose at lowering.
+    arrays on one platform already name it, so the branch is chosen from it.
+    Inside a trace, even on closed-over arrays, and for inputs on several
+    platforms, the choice is left to ``platform_dependent``.
     """
-    leaves = jax.tree.leaves(args)
-    if any(isinstance(x, jax.core.Tracer) or not hasattr(x, "devices") for x in leaves):
+    platform = _concrete_platform(jax.tree.leaves(args))
+    if platform is None:
         return _platform_dependent(*args, **branches)
-    device = next(iter(leaves[0].devices()))
-    platform = device.platform
-    if platform == "gpu":  # platform_dependent names the GPU runtime
-        platform = "rocm" if "rocm" in device.client.platform_version.lower() else "cuda"
     return branches.get(platform, branches["default"])(*args)
+
 
 def _pivot_guard(*arrays: jax.Array) -> jax.Array:
     """Scale- and dtype-aware substitute for a vanishing pivot.

@@ -304,7 +304,7 @@ def test_auto_is_thomas_on_cpu_bit_identical():
     assert np.array_equal(np.asarray(x_auto), np.asarray(x_thomas))
 
 
-@pytest.mark.parametrize(
+dispatched_solves = pytest.mark.parametrize(
     "solve",
     [
         lambda *a: tridiagonal_solve(*a),
@@ -314,6 +314,9 @@ def test_auto_is_thomas_on_cpu_bit_identical():
     ],
     ids=["auto", "thomas", "checked thomas", "cyclic"],
 )
+
+
+@dispatched_solves
 def test_eager_dispatch_picks_the_branch_on_the_host(monkeypatch, solve):
     """Concrete inputs select the backend branch without ``platform_dependent``.
 
@@ -338,6 +341,47 @@ def test_eager_dispatch_picks_the_branch_on_the_host(monkeypatch, solve):
     traced = jax.jit(solve)(*bands)
     assert calls
     np.testing.assert_allclose(np.asarray(eager), np.asarray(traced), rtol=1e-12)
+
+
+@dispatched_solves
+def test_closed_over_arrays_keep_every_platform_branch(solve):
+    """Concrete arrays captured by a traced function still choose at lowering.
+
+    A host decision there would keep only the tracing host's branch, so a
+    lowering for another platform (``jax.export(..., platforms=...)``) would
+    run the wrong backend.
+    """
+    bands = make_tridiag(12, (5,), seed=7)
+    captured = str(jax.make_jaxpr(lambda: solve(*bands))())
+    passed = str(jax.make_jaxpr(solve)(*bands))
+    assert captured.count("platform_index") == passed.count("platform_index") > 0
+
+
+class _OnPlatform:
+    """An array stand-in that only names its device."""
+
+    def __init__(self, platform, version="cuda 12.8"):
+        self.device = type("Device", (), {})()
+        self.device.platform = platform
+        self.device.client = type("Client", (), {"platform_version": version})()
+
+    def devices(self):
+        return {self.device}
+
+
+def test_host_dispatch_needs_one_platform():
+    """Inputs on two platforms leave the choice, or the error, to JAX."""
+    from solvax.tridiagonal import _concrete_platform
+
+    on_cpu = jnp.ones(3)
+    assert _concrete_platform([on_cpu, on_cpu]) == "cpu"
+    assert _concrete_platform([_OnPlatform("gpu"), _OnPlatform("gpu")]) == "cuda"
+    assert _concrete_platform([_OnPlatform("gpu", "rocm 6.3")]) == "rocm"
+    assert _concrete_platform([on_cpu, _OnPlatform("gpu")]) is None
+    assert _concrete_platform([on_cpu, np.ones(3)]) is None
+    inside_a_trace = []
+    jax.make_jaxpr(lambda: inside_a_trace.append(_concrete_platform([on_cpu])))()
+    assert inside_a_trace == [None]
 
 
 def test_lax_matches_thomas():
