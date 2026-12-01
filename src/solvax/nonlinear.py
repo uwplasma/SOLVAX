@@ -902,9 +902,12 @@ def _parameterized_pseudo_arclength_corrector(
 ) -> PseudoTransientSolution:
     """Compile one bordered solve with dynamic branch data."""
 
-    bordered = lambda state: pseudo_arclength_residual(  # noqa: E731
-        residual_fn, state, tangent=tangent, predictor=predictor
-    )
+    dot = _tree_dot if inner_product is None else inner_product
+
+    def bordered(state):  # the constraint <t, z - z_p> in the bordered inner product
+        shift = jax.tree.map(lambda value, base: value - base, state, predictor)
+        return residual_fn(*state), jnp.real(dot(tangent, shift))
+
     bordered_admissible = (
         None if admissible is None else lambda state: admissible(state[0], state[1])
     )
@@ -972,8 +975,10 @@ def pseudo_arclength_corrector(
         parameterized_precond: alternative preconditioner
             ``(state, rhs, dtau, tangent, predictor) -> bordered vector``;
             exclusive with ``precond``.
-        inner_product: GMRES inner product of the bordered solve. The arclength
-            constraint itself uses the default ``vdot`` inner product.
+        inner_product: inner product on bordered states ``(x, alpha)``, used by
+            GMRES and by the arclength constraint
+            ``Re <(t_x, t_alpha), (x - x_p, alpha - alpha_p)> = 0``; defaults to
+            the sum of ``vdot`` over leaves.
         norm: residual norm on the bordered residual.
 
     Returns:

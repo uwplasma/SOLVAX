@@ -7,6 +7,8 @@ central finite differences, the closed-form first-order perturbation sum, and th
 
 from __future__ import annotations
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -594,7 +596,7 @@ def test_probe_failure_is_reported_at_any_size():
     diag[-1] = 0.7  # singular last Schur pivot at sigma = 0.7 (as in the dense fallback test)
     F = (None, jnp.asarray(diag), jnp.asarray(rng.normal(size=(n, 1, 1))))
     G = (jnp.zeros((n, 1, 1)), jnp.ones((n, 1, 1)), jnp.zeros((n, 1, 1)))
-    bound = np.finfo(float).eps ** 0.75  # the probe threshold
+    bound = 1e-10  # the probe threshold max(tol, eps**0.75) at the default tol
     for limit in (0, n):
         r = sx.generalized_eigenpairs(F, G, 0.7, 2, dense_limit=limit)
         assert bool(r.fallback) and not float(r.probe_residual) <= bound
@@ -602,6 +604,44 @@ def test_probe_failure_is_reported_at_any_size():
     F, G = _band(rng, 10, 3, False), _band(rng, 10, 3, False, 12)
     r = sx.generalized_eigenpairs(F, G, 0.2, 2)
     assert not bool(r.fallback) and float(r.probe_residual) <= bound
+
+
+def test_shift_next_to_an_eigenvalue_with_pivot_growth_takes_the_dense_path():
+    """``F = [[1, 3, 0, 0], [3, 0, 1, 0], [0, 1, 0, 1], [0, 0, 1, 0]]`` has the eigenvalue 1
+    (``det(F - I) = 0``). With the shift ``1e-10`` below it, block Thomas meets a pivot of about
+    ``-5e9``: its factors solve a matrix perturbed by about ``1e-6`` in the other directions,
+    which a probe whose solution is dominated by the near-null eigenvector does not show."""
+    n = 4
+    F = (None, jnp.asarray([1.0, 0, 0, 0]), jnp.asarray([3.0, 1, 1, 0]))
+    F = tuple(None if a is None else a.reshape(n, 1, 1) for a in F)
+    G = (None, jnp.ones((n, 1, 1)), jnp.zeros((n, 1, 1)))
+    root = np.sqrt(np.finfo(float).eps)
+    t = (1 - 1e-10 - 4 * root) / (1 + root)  # sigma = t + sqrt(eps) (||F|| + |t|) = 1 - 1e-10
+    values = sla.eigh(*_dense_pencil(F, G), eigvals_only=True)
+    assert np.isclose(_nearest(values, t, 2)[1], 1.0, rtol=0, atol=1e-15)
+    r = sx.generalized_eigenpairs(F, G, t, 2, dense_limit=n)
+    assert bool(r.fallback) and bool(r.converged)
+    np.testing.assert_allclose(r.values, _nearest(values, t, 2), rtol=0, atol=1e-14)
+    assert bool(sx.generalized_eigenpairs(F, G, t, 2).fallback)  # reported without a dense path
+
+
+def test_complex_target_selects_the_eigenvalues_nearest_it(pencil):
+    """The eigenvalues are real, so ``|lam - z|^2 = (lam - Re z)^2 + (Im z)^2``: the ones nearest
+    a complex ``z`` are those nearest ``Re z``, and the imaginary part does not change the
+    selection."""
+    F, G = _along(pencil[0], pencil[1], 0.1), _along(pencil[2], pencil[3], 0.1)
+    values = sla.eigh(*_dense_pencil(F, G), eigvals_only=True)
+    z = TARGET + 0.7j
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        r = sx.generalized_eigenpairs(F, G, z, COUNT)
+        batched = jax.vmap(lambda s: sx.generalized_eigenpairs(F, G, s, COUNT).values)
+        batched = batched(jnp.asarray([z, z + 1j]))
+    assert bool(r.converged)
+    np.testing.assert_allclose(r.values, _nearest(values, z, COUNT), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(batched, np.stack([r.values] * 2), rtol=0, atol=1e-12)
+    real = sx.generalized_eigenpairs(F, G, TARGET, COUNT)
+    np.testing.assert_allclose(r.gap, real.gap, rtol=0, atol=1e-12)
 
 
 def test_target_exactly_on_an_eigenvalue_of_a_large_pencil_converges():

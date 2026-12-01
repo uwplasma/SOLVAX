@@ -89,6 +89,7 @@ def test_project_applies_to_stages_only():
     assert len(calls) == 3
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
 def test_integrate_meets_tolerance_and_counts_work(pair):
     sol = erk_integrate(oscillator, Y0, 0.0, 10.0, pair=pair, rtol=1e-8, atol=1e-10)
