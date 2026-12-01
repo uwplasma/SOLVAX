@@ -283,9 +283,10 @@ def cubic_spline(
         # Line or parabola through the data: its slope at a knot is a weighted secant.
         s = jnp.concatenate([d, d]) if n == 2 else _bessel_slopes(h, d)
         return CubicSpline(x, y, s, zero, c2)
-    if monotone or slopes is not None:
-        s = _pchip_slopes(h, d) if monotone else _RULES[slopes](h, d)
-        return CubicSpline(x, y, s, zero, c2)
+    if isinstance(slopes, str):
+        return CubicSpline(x, y, _RULES[slopes](h, d), zero, c2)
+    if monotone:
+        return CubicSpline(x, y, _pchip_slopes(h, d), zero, c2)
     if periodic:
         hl, hr = jnp.roll(h, 1), h  # widths left and right of knots 0 .. n-2
         dl, dr = jnp.roll(d, 1, axis=0), d
