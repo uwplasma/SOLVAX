@@ -1036,3 +1036,36 @@ def test_per_end_condition_errors():
         tensor_spline_coefficients(
             GX, GY, np.zeros((GX.size, GY.size)), bc=(("periodic", "clamped"), "natural")
         )
+
+
+@pytest.mark.parametrize("n", [2, 3, 7, 33, 128])
+@pytest.mark.parametrize("periodic", [False, True])
+def test_uniform_index_equals_the_search_bit_for_bit(n, periodic):
+    """On equally spaced knots the direct index of cubic_spline_evaluate picks the
+    interval of the search at every point: at each knot the interval to its right,
+    at x[-1] the last interval, beyond the ends the end interval; so the results
+    are identical. (piecewise_cubic_evaluate keeps the plain floor, which may pick
+    the other neighbour at a knot.)"""
+    if periodic and n < 4:
+        pytest.skip("periodic needs four knots")
+    x = np.linspace(0.1, 0.7, n)  # spacings that do not divide exactly
+    y = RNG.normal(size=(n, 2))
+    if periodic:
+        y[-1] = y[0]
+    spline = cubic_spline(x, y, bc="periodic" if periodic else "not-a-knot")
+    h = x[1] - x[0]
+    p = np.r_[x, x + 1e-17, np.nextafter(x, -np.inf), np.nextafter(x, np.inf), x[0] - h, x[-1] + h]
+    p = np.r_[p, RNG.uniform(-0.2, 1.0, 50), 1e12, -1e12]
+    orders = (0, 1, 2)
+    jitted = jax.jit(cubic_spline_evaluate, static_argnames=("derivative", "uniform"))
+    for f in (
+        lambda u: cubic_spline_evaluate(spline, p, derivative=orders, uniform=u),
+        lambda u: jitted(spline, p, derivative=orders, uniform=u),
+    ):
+        for searched, direct in zip(f(False), f(True), strict=True):
+            np.testing.assert_array_equal(searched, direct)
+    slope = jax.vmap(jax.grad(lambda q: cubic_spline_evaluate(spline, q, uniform=True)[0]))(p[:9])
+    ref = cubic_spline_evaluate(spline, p[:9], derivative=1)[:, 0]
+    np.testing.assert_allclose(slope, ref, rtol=1e-14, atol=1e-14 * np.abs(ref).max())
+    with pytest.raises(ValueError, match="equally spaced"):
+        cubic_spline_evaluate(cubic_spline(X, X), P, uniform=True)

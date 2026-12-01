@@ -288,7 +288,11 @@ def cubic_spline(
 
 
 def cubic_spline_evaluate(
-    spline: CubicSpline, points: jax.Array, *, derivative: int | tuple[int, ...] = 0
+    spline: CubicSpline,
+    points: jax.Array,
+    *,
+    derivative: int | tuple[int, ...] = 0,
+    uniform: bool = False,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Value (``derivative=0``), first or second derivative of a spline.
 
@@ -299,6 +303,12 @@ def cubic_spline_evaluate(
         spline: the result of :func:`cubic_spline`.
         points: evaluation points of any shape.
         derivative: 0, 1 or 2, or a tuple of them.
+        uniform: the caller promises equally spaced knots; the interval
+            index is ``floor((p - x[0]) / h)``, moved by one where a
+            comparison with its knots disagrees, instead of a search. The
+            interval, and so every result, is the one the search gives, at
+            the knots and beyond the ends too. Checked when ``x`` is
+            concrete; under a trace a non-uniform grid gives wrong values.
 
     Returns:
         Array (or tuple of arrays) of shape ``points.shape + batch``. A periodic spline is
@@ -309,7 +319,7 @@ def cubic_spline_evaluate(
         spline there and the derivative of any order with respect to the point.
     """
     _check_orders(derivative)
-    i, u, (y0, s0, c2, c3) = _locate(spline, points)
+    i, u, (y0, s0, c2, c3) = _locate(spline, points, uniform)
     if isinstance(derivative, tuple):
         return tuple(_horner(k, (c3, c2, s0, y0), u) for k in derivative)
     if derivative == 0:
@@ -336,20 +346,38 @@ def _horner(k: int, c, u):
     return 2.0 * c2 + 6.0 * u * c3
 
 
-def _interval(x: jax.Array, p: jax.Array) -> jax.Array:
-    """Index of the interval holding each point, the end intervals extended."""
+def _interval(x: jax.Array, p: jax.Array, uniform: bool = False, exact: bool = True) -> jax.Array:
+    """Index ``i`` of the interval holding each point, ``x[i] <= p < x[i + 1]``,
+    the end intervals extended. ``uniform`` computes it directly on equal
+    spacings; without ``exact`` a point at a knot may get either neighbour."""
+    n = x.shape[0]
+    if uniform:
+        try:
+            concrete = np.asarray(x)
+        except jax.errors.TracerArrayConversionError:
+            concrete = None
+        if concrete is not None and not np.allclose(np.diff(concrete), concrete[1] - concrete[0]):
+            raise ValueError("uniform=True needs equally spaced knots")
+        step = (x[-1] - x[0]) / (n - 1)
+        i = jnp.clip(jnp.floor((p - x[0]) / step), 0, n - 2).astype(jnp.int32)  # clip, then cast
+        if exact:  # rounding can put the estimate one interval off at a knot
+            i = i + (p >= x[i + 1]).astype(i.dtype) - (p < x[i]).astype(i.dtype)
+            i = jnp.clip(i, 0, n - 2)
+        return i
     # Comparing with every knot is fastest for a few knots; binary search beyond.
-    method = "compare_all" if x.shape[0] <= 32 else "scan_unrolled"
-    i = jnp.searchsorted(x, p, side="right", method=method)
-    return jnp.clip(i - 1, 0, x.shape[0] - 2)
+    method = "compare_all" if n <= 32 else "scan_unrolled"
+    i = jnp.clip(jnp.searchsorted(x, p, side="right", method=method) - 1, 0, n - 2)
+    # Without the barrier XLA:CPU fuses the search into each gather from the batch
+    # columns and repeats it per column; the cheap uniform index is left to fuse.
+    return jax.lax.optimization_barrier(i)
 
 
-def _locate(spline: CubicSpline, points):
+def _locate(spline: CubicSpline, points, uniform: bool = False):
     """Interval index, offset and power coefficients at the (wrapped) points."""
     x, y, s, period, _ = spline
     p = jnp.asarray(points, x.dtype)
     p = jnp.where(period > 0, x[0] + jnp.mod(p - x[0], jnp.where(period > 0, period, 1.0)), p)
-    i = _interval(x, p)
+    i = _interval(x, p, uniform)
     h = _column(x[i + 1] - x[i], y.ndim - 1 + p.ndim)
     u = _column(p - x[i], y.ndim - 1 + p.ndim)
     y0, y1, s0, s1 = y[i], y[i + 1], s[i], s[i + 1]
@@ -502,20 +530,9 @@ def _index(x: jax.Array, points: jax.Array, uniform: bool, periodic: bool):
     """Interval index and offset of each point, as for :func:`piecewise_cubic_evaluate`."""
     x = jnp.asarray(x)
     p = jnp.asarray(points, x.dtype)
-    n = x.shape[0]
     if periodic:
         p = x[0] + jnp.mod(p - x[0], x[-1] - x[0])
-    if uniform:
-        try:
-            concrete = np.asarray(x)
-        except jax.errors.TracerArrayConversionError:
-            concrete = None
-        if concrete is not None and not np.allclose(np.diff(concrete), concrete[1] - concrete[0]):
-            raise ValueError("uniform=True needs equally spaced knots")
-        step = (x[-1] - x[0]) / (n - 1)
-        i = jnp.clip(jnp.floor((p - x[0]) / step), 0, n - 2).astype(jnp.int32)  # clip, then cast
-    else:
-        i = _interval(x, p)
+    i = _interval(x, p, uniform, exact=False)
     return i, p - x[i]
 
 
