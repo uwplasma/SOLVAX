@@ -130,7 +130,6 @@ testing
 :caption: Reference
 
 api
-changelog
 ```
 
 ## Literature
