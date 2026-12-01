@@ -123,6 +123,11 @@ def test_eager_solves_do_not_copy_to_the_host():
             tridiagonal,
             rhs,
         ),
+        "tridiagonal_solve thomas": (
+            lambda: tridiagonal_solve(*bands, method="thomas"),
+            tridiagonal,
+            rhs,
+        ),
         "tridiagonal_solve_checked thomas": (
             lambda: tridiagonal_solve_checked(*bands, method="thomas").solution,
             tridiagonal,

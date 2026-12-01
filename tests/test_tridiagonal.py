@@ -304,6 +304,42 @@ def test_auto_is_thomas_on_cpu_bit_identical():
     assert np.array_equal(np.asarray(x_auto), np.asarray(x_thomas))
 
 
+@pytest.mark.parametrize(
+    "solve",
+    [
+        lambda *a: tridiagonal_solve(*a),
+        lambda *a: tridiagonal_solve(*a, method="thomas"),
+        lambda *a: tridiagonal_solve_checked(*a, method="thomas").solution,
+        lambda *a: cyclic_tridiagonal_solve(*a),
+    ],
+    ids=["auto", "thomas", "checked thomas", "cyclic"],
+)
+def test_eager_dispatch_picks_the_branch_on_the_host(monkeypatch, solve):
+    """Concrete inputs select the backend branch without ``platform_dependent``.
+
+    Called outside a trace, ``jax.lax.platform_dependent`` evaluates the
+    platform index on the device and copies it back, one blocking transfer per
+    solve. Eager solves therefore choose from the arrays' device; traced ones
+    still defer the choice to lowering, and both give the same solution
+    (to rounding: ``jit`` may fuse the arithmetic around the solve).
+    """
+    import solvax.tridiagonal as module
+
+    calls = []
+
+    def counting(*args, **branches):
+        calls.append(1)
+        return jax.lax.platform_dependent(*args, **branches)
+
+    monkeypatch.setattr(module, "_platform_dependent", counting)
+    bands = make_tridiag(12, (5,), seed=7)
+    eager = solve(*bands)
+    assert not calls
+    traced = jax.jit(solve)(*bands)
+    assert calls
+    np.testing.assert_allclose(np.asarray(eager), np.asarray(traced), rtol=1e-12)
+
+
 def test_lax_matches_thomas():
     lower, diag, upper, rhs = make_tridiag(30, (5,), 4, seed=5)
     x_lax = tridiagonal_solve(lower, diag, upper, rhs, method="lax")

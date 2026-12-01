@@ -71,6 +71,24 @@ try:  # jax >= 0.4.16: per-lowering-platform branch selection.
 except ImportError:  # pragma: no cover - very old jax
     _platform_dependent = None
 
+
+def _dispatch(*args, **branches):
+    """``platform_dependent`` that reads the platform on the host for concrete arrays.
+
+    Outside a trace, ``jax.lax.platform_dependent`` computes the platform index
+    on the device and copies it back: one blocking transfer per call. Concrete
+    arrays already name their device, so the branch is chosen from it; traced
+    calls are unchanged and still choose at lowering.
+    """
+    leaves = jax.tree.leaves(args)
+    if any(isinstance(x, jax.core.Tracer) or not hasattr(x, "devices") for x in leaves):
+        return _platform_dependent(*args, **branches)
+    device = next(iter(leaves[0].devices()))
+    platform = device.platform
+    if platform == "gpu":  # platform_dependent names the GPU runtime
+        platform = "rocm" if "rocm" in device.client.platform_version.lower() else "cuda"
+    return branches.get(platform, branches["default"])(*args)
+
 def _pivot_guard(*arrays: jax.Array) -> jax.Array:
     """Scale- and dtype-aware substitute for a vanishing pivot.
 
@@ -419,7 +437,7 @@ def tridiagonal_solve(
     if method == "lax":
         return _lax_solve(lower, diag, upper, rhs)
     if _platform_dependent is not None:
-        return _platform_dependent(lower, diag, upper, rhs, cpu=_thomas_solve, default=_lax_solve)
+        return _dispatch(lower, diag, upper, rhs, cpu=_thomas_solve, default=_lax_solve)
     if jax.default_backend() == "cpu":  # pragma: no cover - old-jax fallback
         return _thomas_solve(lower, diag, upper, rhs)
     return _lax_solve(lower, diag, upper, rhs)  # pragma: no cover
@@ -485,7 +503,7 @@ def tridiagonal_solve_checked(
             and _platform_dependent is not None
             and lower.dtype == diag.dtype == upper.dtype == dtype
             and not jnp.issubdtype(dtype, jnp.complexfloating)):
-        solution, pivots = _platform_dependent(
+        solution, pivots = _dispatch(
             *(value.astype(dtype) for value in (lower, diag, upper, rhs)),
             cuda=_THOMAS_WITH_PIVOTS, default=_thomas_and_pivots,
         )
@@ -737,7 +755,7 @@ def _sweep(body, initial, values, *, reverse=False):
     if min(leaf.size for leaf in jax.tree.leaves(initial)) < 4:
         return cpu(initial, values)
     if _platform_dependent is not None:
-        return _platform_dependent(initial, values, cpu=cpu, default=accelerator)
+        return _dispatch(initial, values, cpu=cpu, default=accelerator)
     run = cpu if jax.default_backend() == "cpu" else accelerator  # pragma: no cover
     return run(initial, values)  # pragma: no cover
 
@@ -961,7 +979,7 @@ def _reusable_tridiagonal_solver(lower, diag, upper):
         if jnp.issubdtype(band_dtype, jnp.complexfloating) or rhs.shape[0] < 3:
             return thomas(rhs)
         if _platform_dependent is not None:
-            return _platform_dependent(rhs, cpu=thomas,
+            return _dispatch(rhs, cpu=thomas,
                 default=lambda value: _lax_solve(lower, diag, upper, value))
         if jax.default_backend() == "cpu":  # pragma: no cover - old JAX
             return thomas(rhs)
