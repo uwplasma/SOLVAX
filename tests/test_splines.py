@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from solvax import (
+    CubicSpline,
     cubic_spline,
     cubic_spline_antiderivative,
     cubic_spline_coefficients,
@@ -164,7 +165,14 @@ def test_values_at_knots_and_small_knot_counts():
 
 
 @pytest.mark.parametrize(
-    ("bc", "monotone"), [("not-a-knot", False), ("periodic", False), ("not-a-knot", True)]
+    ("bc", "monotone"),
+    [
+        ("not-a-knot", False),
+        ("periodic", False),
+        ("not-a-knot", True),
+        (("clamped", "parabolic-runout"), False),
+        (("parabolic-runout", "natural"), False),
+    ],
 )
 def test_derivatives_against_finite_differences(bc, monotone):
     y = np.sin(X) + 0.1 * RNG.normal(size=X.size)
@@ -604,6 +612,7 @@ def _nested(x, y, f, bc, px, py, i, j):
         ("periodic", "periodic"),
         ("periodic", "natural"),
         ("clamped", "not-a-knot"),
+        (("natural", "clamped"), ("not-a-knot", "natural")),
     ],
 )
 def test_tensor_spline_against_nested_scipy(bc):
@@ -723,7 +732,9 @@ def test_tensor_spline_derivatives_jit_and_vmap():
     np.testing.assert_allclose(jax.vmap(one)(fs), np.moveaxis(together, -1, 0), atol=1e-13)
 
 
-@pytest.mark.parametrize("bc", [("monotone", "monotone"), ("not-a-knot", "akima")])
+@pytest.mark.parametrize(
+    "bc", [("monotone", "monotone"), ("not-a-knot", "akima"), ("akima", ("natural", "clamped"))]
+)
 def test_tensor_spline_with_slope_rules_is_the_bicubic_hermite_patch(bc):
     """A slope rule is not linear, so it is applied to the knot values and to the
     x-slopes along y (the corner data f, f_x, f_y, f_xy of a bicubic Hermite patch),
@@ -736,6 +747,9 @@ def test_tensor_spline_with_slope_rules_is_the_bicubic_hermite_patch(bc):
             t, v, axis=axis, extrapolate=True
         ),
         "not-a-knot": lambda t, v, axis: interpolate.CubicSpline(t, v, axis=axis),
+        ("natural", "clamped"): lambda t, v, axis: interpolate.CubicSpline(
+            t, v, axis=axis, bc_type=("natural", "clamped")
+        ),
     }
     fx = rules[bc[0]](GX, f, axis=0)(GX, 1)
     px, py = rng.uniform(-0.1, 2.1, 40), rng.uniform(-1.1, 1.1, 40)
@@ -748,3 +762,277 @@ def test_tensor_spline_with_slope_rules_is_the_bicubic_hermite_patch(bc):
         ]
         got = piecewise_bicubic_evaluate(GX, GY, c, px, py, derivative=(i, j))
         np.testing.assert_allclose(got, ref, atol=1e-11 * (1 + np.abs(ref).max()))
+
+
+# Per-end conditions and the parabolic run-out end. The run-out end sets the cubic
+# term of the end interval to zero, f'''(x0+) = 0: the end condition of Kershaw
+# that is exact for quadratics (de Boor, "end conditions in univariate spline
+# interpolation", https://pages.cs.wisc.edu/~deboor/toast/pages011.html).
+ENDS = ("not-a-knot", "natural", "clamped", "parabolic-runout")
+PAIRS = [(a, b) for a in ENDS for b in ENDS]
+
+
+def _dense_spline(x, y, ends, end_slopes=(0.0, 0.0)):
+    """Power coefficients ``(4, n - 1, *batch)`` from the defining equations,
+    solved as one dense system in the 4 (n - 1) coefficients: interpolation at
+    both knots of each interval, continuity of the first and second derivative
+    at the interior knots, and one row per end condition (zero cubic term of the
+    end interval for run-out, third derivative continuous for not-a-knot)."""
+    from math import factorial
+
+    n, h = x.size, np.diff(x)
+    m = n - 1
+
+    def row(i, u, k):  # k-th derivative of interval i at offset u
+        r = np.zeros(4 * m, dtype=complex if np.iscomplexobj(y) else float)
+        for j, power in enumerate((3, 2, 1, 0)):
+            if power >= k:
+                r[4 * i + j] = factorial(power) // factorial(power - k) * u ** (power - k)
+        return r
+
+    zero = np.zeros(y.shape[1:], y.dtype)
+    eqs = []
+    for i in range(m):
+        eqs += [(row(i, 0.0, 0), y[i]), (row(i, h[i], 0), y[i + 1])]
+    for i in range(m - 1):
+        eqs += [(row(i, h[i], k) - row(i + 1, 0.0, k), zero) for k in (1, 2)]
+    for side, kind in enumerate(ends):
+        i, u = (0, 0.0) if side == 0 else (m - 1, h[-1])
+        j = 0 if side == 0 else m - 2
+        eqs.append(
+            {
+                "parabolic-runout": (row(i, u, 3), zero),
+                "natural": (row(i, u, 2), zero),
+                "clamped": (row(i, u, 1), zero + end_slopes[side]),
+                "not-a-knot": (row(j, h[j], 3) - row(j + 1, 0.0, 3), zero),
+            }[kind]
+        )
+    a = np.array([e[0] for e in eqs])
+    b = np.array([e[1] for e in eqs]).reshape(4 * m, -1)
+    return np.linalg.solve(a, b).reshape((m, 4) + y.shape[1:]).swapaxes(0, 1)
+
+
+@pytest.mark.parametrize("bc", ["not-a-knot", "natural", "clamped", "periodic"])
+def test_single_string_is_the_same_condition_at_both_ends_bit_for_bit(bc):
+    for n in (2, 3, 4, X.size):
+        if bc == "periodic" and n < 4:
+            continue
+        y = RNG.normal(size=(n, 3))
+        one = cubic_spline(X[:n], y, bc=bc, end_slopes=(0.3, -0.2))
+        two = cubic_spline(X[:n], y, bc=(bc, bc), end_slopes=(0.3, -0.2))
+        for a, b in zip(one, two, strict=True):
+            np.testing.assert_array_equal(a, b)
+        np.testing.assert_array_equal(
+            cubic_spline_coefficients(one), cubic_spline_coefficients(two)
+        )
+    f = RNG.normal(size=(GX.size, GY.size))
+    f[-1] = f[0]
+    f[:, -1] = f[:, 0]
+    np.testing.assert_array_equal(
+        tensor_spline_coefficients(GX, GY, f, bc=(bc, bc)),
+        tensor_spline_coefficients(GX, GY, f, bc=((bc, bc), (bc, bc))),
+    )
+
+
+@pytest.mark.parametrize("pair", [p for p in PAIRS if "parabolic-runout" not in p])
+@pytest.mark.parametrize("n", [2, 3, 4, 11])
+def test_per_end_conditions_match_scipy(pair, n):
+    x, y = X[:n], RNG.normal(size=(n, 2, 3))
+    slopes = (0.7, -1.3)
+    scipy_bc = tuple(
+        (1, np.full((2, 3), s)) if e == "clamped" else e for e, s in zip(pair, slopes, strict=True)
+    )
+    ref = interpolate.CubicSpline(x, y, bc_type=scipy_bc, axis=0)
+    spline = cubic_spline(x, y, bc=pair, end_slopes=slopes)
+    p = x[0] + (x[-1] - x[0]) * np.linspace(-0.15, 1.15, 53)  # inside, at and beyond the ends
+    scale = np.abs(ref(p)).max()
+    for k, v in enumerate(_eval_all(spline, p)):
+        tol = 5e-13 * scale / np.diff(x).min() ** k  # rounding of a k-th derivative
+        np.testing.assert_allclose(v, ref(p, k), rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize("pair", PAIRS)
+@pytest.mark.parametrize("n", [3, 4, 11])
+def test_per_end_conditions_solve_the_defining_equations(pair, n):
+    if n == 3 and pair == ("not-a-knot", "not-a-knot"):
+        pytest.skip("the two not-a-knot rows coincide on three knots: the parabola")
+    x, y = X[:n], RNG.normal(size=(n, 2))
+    slopes = (0.7, -1.3)
+    c = cubic_spline_coefficients(cubic_spline(x, y, bc=pair, end_slopes=slopes))
+    ref = _dense_spline(x, y, pair, slopes)
+    np.testing.assert_allclose(c, ref, rtol=0, atol=1e-11 * np.abs(ref).max())
+    for side, kind in enumerate(pair):
+        if kind == "parabolic-runout":  # the end interval is a parabola
+            assert np.abs(c[0, -side]).max() < 1e-11 * np.abs(c).max()
+
+
+def test_runout_end_reproduces_every_quadratic():
+    q = np.polynomial.Polynomial(RNG.normal(size=3))
+    hmin = np.diff(X).min()
+    dq = q.deriv()
+    cases = [
+        (("parabolic-runout", "parabolic-runout"), X),
+        (("parabolic-runout", "not-a-knot"), X),
+        (("clamped", "parabolic-runout"), X),
+        (("parabolic-runout", "clamped"), X[:4]),
+        (("parabolic-runout", "parabolic-runout"), X[:3]),  # the parabola through three points
+        (("clamped", "parabolic-runout"), X[:2]),  # the parabola with the given slope
+        (("parabolic-runout", "parabolic-runout"), X[:2]),  # the line
+    ]
+    for pair, x in cases:
+        secant = (q(x[-1]) - q(x[0])) / (x[-1] - x[0])  # the line: q(x0) + secant (t - x0)
+        line = np.polynomial.Polynomial([q(x[0]), secant], domain=[x[0], x[0] + 1], window=[0, 1])
+        f = q if x.size > 2 or "clamped" in pair else line
+        spline = cubic_spline(x, q(x), bc=pair, end_slopes=(dq(x[0]), dq(x[-1])))
+        p = x[0] + (x[-1] - x[0]) * np.linspace(-0.15, 1.15, 53)  # inside, at and beyond the ends
+        scale = np.abs(q(p)).max()
+        for k, v in enumerate(_eval_all(spline, p)):  # secants carry eps |y| / h of rounding
+            np.testing.assert_allclose(
+                v, f.deriv(k)(p), rtol=0, atol=3e-14 * scale / hmin ** (k + 1)
+            )
+    xx, yy = np.meshgrid(GX, GY, indexing="ij")
+    qy = np.polynomial.Polynomial(RNG.normal(size=3))
+    c = tensor_spline_coefficients(
+        GX, GY, q(xx) * qy(yy), bc=(("parabolic-runout",) * 2, ("parabolic-runout", "not-a-knot"))
+    )
+    px, py = np.linspace(-0.2, 2.2, 7), np.linspace(-1.2, 1.2, 7)
+    np.testing.assert_allclose(
+        piecewise_bicubic_evaluate(GX, GY, c, px, py), q(px) * qy(py), rtol=0, atol=1e-11
+    )
+
+
+def test_runout_convergence_orders():
+    """Value error h^4 in the interior and next to a not-a-knot end, h^3 next to a
+    run-out end (measured 3.0-3.1 there, 3.9-4.2 elsewhere, at 64-256 intervals)."""
+    f = lambda t: np.exp(np.sin(3 * t)) * (1 + t * t)  # noqa: E731
+    errors = []
+    for n in (64, 128, 256):
+        t = np.linspace(0.0, 1.0, n + 1)
+        t[1:-1] += 0.3 * (t[1] - t[0]) * np.sin(5 * t[1:-1])  # smooth non-uniform grid
+        spline = cubic_spline(t, f(t), bc=("not-a-knot", "parabolic-runout"))
+        regions = [(t[0], t[1]), (0.3, 0.7), (t[-2], t[-1])]
+        errors.append(
+            [
+                np.abs(cubic_spline_evaluate(spline, q) - f(q)).max()
+                for q in (np.linspace(a, b, 201) for a, b in regions)
+            ]
+        )
+    orders = np.log2(np.asarray(errors[:-1]) / np.asarray(errors[1:]))
+    for k, expected in enumerate((4, 4, 3)):
+        assert np.all(np.abs(orders[:, k] - expected) < 0.25), (k, orders[:, k])
+
+
+def _essos_radial_reference(grid, scaled, s):
+    """The spline of ESSOS ``essos/fields.py::_radial_interp`` (uwplasma/ESSOS main,
+    e32495f), in NumPy, for the already scaled table (the axis powers left out):
+    slopes per grid step from rows m0 = m1 = step0 (a line in the first interval),
+    m[i-1] + 4 m[i] + m[i+1] = 3 (f[i+1] - f[i-1]) and m[n-2] + m[n-1] = 2 step[-1]
+    (a parabola in the last), cubic Hermite on uniform s, continued past the last
+    node by the parabola with the end value, slope and curvature."""
+    n, step = len(grid), np.diff(scaled, axis=0)
+    a = np.zeros((n, n))
+    a[0, 0] = a[1, 1] = a[-1, -1] = a[-1, -2] = 1.0
+    for i in range(2, n - 1):
+        a[i, i - 1 : i + 2] = (1.0, 4.0, 1.0)
+    rhs = np.concatenate([step[:1], step[:1], 3 * (scaled[3:] - scaled[1:-2]), 2 * step[-1:]])
+    slope = np.linalg.solve(a, rhs)
+    ds = grid[1] - grid[0]
+    i = np.clip(np.floor((s - grid[0]) / ds).astype(int), 0, n - 2)
+    u = ((s - grid[i]) / ds)[:, None]
+    t = np.minimum(u, 1.0)
+    h = [(1 + 2 * t) * (1 - t) ** 2, t * (1 - t) ** 2, t * t * (3 - 2 * t), t * t * (t - 1)]
+    over = np.maximum(u - 1.0, 0.0)
+    beyond = over * slope[i + 1] + 0.5 * over**2 * (
+        6 * (scaled[i] - scaled[i + 1]) + 2 * slope[i] + 4 * slope[i + 1]
+    )
+    return (
+        h[0] * scaled[i] + h[1] * slope[i] + h[2] * scaled[i + 1] + h[3] * slope[i + 1] + beyond,
+        slope / ds,
+    )
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_reproduces_the_essos_radial_spline(half):
+    """Clamped left end (the secant of the first interval), run-out right end, and
+    that secant prepended as the slope of the first node: the C1 spline of ESSOS,
+    whose continuation beyond the last node is the end parabola."""
+    ns = 51
+    ds = 1.0 / (ns - 1)
+    grid = np.linspace(ds / 2, 1 - ds / 2, ns - 1) if half else np.linspace(0.0, 1.0, ns)
+    k = np.arange(4)
+    scaled = np.exp(np.sin(3 * grid[:, None] + k)) * (1 + grid[:, None] ** 2) * (k + 1)
+    s = np.linspace(-0.05, 1.08, 400)
+    ref, ref_slopes = _essos_radial_reference(grid, scaled, s)
+    d0 = (scaled[1] - scaled[0]) / (grid[1] - grid[0])
+    tail = cubic_spline(
+        grid[1:], scaled[1:], bc=("clamped", "parabolic-runout"), end_slopes=(d0, 0)
+    )
+    slopes = jnp.concatenate([d0[None], tail.slopes])
+    spline = CubicSpline(grid, scaled, slopes, tail.period, jnp.asarray(False))
+    scale = np.abs(ref).max()
+    np.testing.assert_allclose(slopes, ref_slopes, rtol=0, atol=1e-12 * np.abs(ref_slopes).max())
+    np.testing.assert_allclose(cubic_spline_evaluate(spline, s), ref, rtol=0, atol=1e-12 * scale)
+
+
+def test_per_end_conditions_jit_vmap_float32_and_complex():
+    pair = ("clamped", "parabolic-runout")
+    ys = RNG.normal(size=(4, X.size))
+    fit = jax.jit(
+        lambda y: cubic_spline_evaluate(cubic_spline(X, y, bc=pair, end_slopes=(0.5, 0)), P)
+    )
+    together = fit(ys.T)
+    np.testing.assert_allclose(jax.vmap(fit)(ys), together.T, atol=1e-13)
+    ref = cubic_spline_evaluate(_from_coefficients(_dense_spline(X, ys.T, pair, (0.5, 0.0))), P)
+    np.testing.assert_allclose(together, ref, atol=1e-11)
+    s32 = cubic_spline(X.astype(np.float32), ys[0].astype(np.float32), bc=pair, end_slopes=(0.5, 0))
+    v32 = cubic_spline_evaluate(s32, P.astype(np.float32))
+    assert v32.dtype == jnp.float32
+    np.testing.assert_allclose(v32, together[:, 0], atol=1e-4 * (1 + np.abs(together).max()))
+    z = np.exp(1j * X) + RNG.normal(size=X.size)
+    spline = cubic_spline(X, z, bc=("parabolic-runout", "natural"))
+    for k in range(3):
+        v = np.asarray(cubic_spline_evaluate(spline, P, derivative=k))
+        for part in (np.real, np.imag):
+            other = cubic_spline(X, part(z), bc=("parabolic-runout", "natural"))
+            np.testing.assert_allclose(
+                part(v), cubic_spline_evaluate(other, P, derivative=k), atol=1e-12
+            )
+    ref = _dense_spline(X, z, ("parabolic-runout", "natural"))
+    np.testing.assert_allclose(
+        cubic_spline_coefficients(spline), ref, rtol=0, atol=1e-12 * np.abs(ref).max()
+    )
+
+
+def _from_coefficients(c):
+    """The spline with knot slopes c[2] (and the end slope of the last interval) on X."""
+    h = np.diff(X)[(slice(None),) + (None,) * (c.ndim - 2)]
+    last = 3 * c[0, -1] * h[-1] ** 2 + 2 * c[1, -1] * h[-1] + c[2, -1]
+    y = np.concatenate(
+        [c[3], (((c[0, -1] * h[-1] + c[1, -1]) * h[-1] + c[2, -1]) * h[-1] + c[3, -1])[None]]
+    )
+    return CubicSpline(X, y, np.concatenate([c[2], last[None]]), 0.0, True)
+
+
+def test_per_end_condition_errors():
+    with pytest.raises(ValueError, match="periodic"):
+        cubic_spline(X, np.zeros(X.size), bc=("periodic", "natural"))
+    for bad in (
+        ("natural",),
+        ("natural", "natural", "natural"),
+        ("natural", "cyclic"),
+        ["natural", "natural"],
+    ):
+        with pytest.raises(ValueError, match="unknown bc"):
+            cubic_spline(X, np.zeros(X.size), bc=bad)
+    with pytest.raises(ValueError, match="no boundary"):
+        cubic_spline(X, np.zeros(X.size), bc=("not-a-knot", "parabolic-runout"), monotone=True)
+    with pytest.raises(ValueError, match="no boundary"):
+        cubic_spline(X, np.zeros(X.size), bc=("clamped", "natural"), slopes="akima")
+    same = cubic_spline(X, np.sin(X), bc=("not-a-knot", "not-a-knot"), monotone=True)
+    np.testing.assert_array_equal(same.slopes, cubic_spline(X, np.sin(X), monotone=True).slopes)
+    with pytest.raises(ValueError, match="at least 2"):
+        cubic_spline(X[:1], np.zeros(1), bc=("clamped", "parabolic-runout"))
+    with pytest.raises(ValueError, match="periodic"):
+        tensor_spline_coefficients(
+            GX, GY, np.zeros((GX.size, GY.size)), bc=(("periodic", "clamped"), "natural")
+        )
