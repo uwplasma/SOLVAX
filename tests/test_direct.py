@@ -1168,6 +1168,8 @@ def test_generated_bounded_adjoint_requires_window_with_params():
 
 def test_factor_writes_the_band_without_a_second_copy():
     """Both factor routes emit Schur factors straight from the scan, no concatenate."""
+    if jax.default_backend() != "cpu":
+        pytest.skip("XLA:CPU buffer-plan contract")
     n, m = 24, 16
     band = jax.ShapeDtypeStruct((n, m, m), jnp.float64)
     routes = {

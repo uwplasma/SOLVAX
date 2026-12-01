@@ -185,6 +185,8 @@ def test_float32_factors(store):
 @pytest.mark.parametrize("store", STORES)
 def test_solve_temporaries_stay_below_one_factor_band(store):
     """Neither vmap nor linear_transpose nor reverse mode may copy the band."""
+    if jax.default_backend() != "cpu":
+        pytest.skip("XLA:CPU buffer-plan contract")
     couple, params, bands, rhs = make_problem("stencil", 40, seed=8)
     factors = block_thomas_factor_ops(bands[1], couple, params, store=store)
     batched = jax.vmap(
