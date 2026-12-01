@@ -349,10 +349,13 @@ def _horner(k: int, c, u):
     return 2.0 * c2 + 6.0 * u * c3
 
 
-def _interval(x: jax.Array, p: jax.Array, uniform: bool = False, exact: bool = True) -> jax.Array:
+def _interval(
+    x: jax.Array, p: jax.Array, uniform: bool = False, exact: bool = True, barrier: bool = False
+) -> tuple[jax.Array, jax.Array]:
     """Index ``i`` of the interval holding each point, ``x[i] <= p < x[i + 1]``,
-    the end intervals extended. ``uniform`` computes it directly on equal
-    spacings; without ``exact`` a point at a knot may get either neighbour."""
+    the end intervals extended, and the points. ``uniform`` computes it directly
+    on equal spacings; without ``exact`` a point at a knot may get either
+    neighbour. ``barrier`` keeps a searched index out of the fusions that use it."""
     n = x.shape[0]
     if uniform:
         try:
@@ -366,21 +369,28 @@ def _interval(x: jax.Array, p: jax.Array, uniform: bool = False, exact: bool = T
         if exact:  # rounding can put the estimate one interval off at a knot
             i = i + (p >= x[i + 1]).astype(i.dtype) - (p < x[i]).astype(i.dtype)
             i = jnp.clip(i, 0, n - 2)
-        return i
+        return i, p
     # Comparing with every knot is fastest for a few knots; binary search beyond.
     method = "compare_all" if n <= 32 else "scan_unrolled"
     i = jnp.clip(jnp.searchsorted(x, p, side="right", method=method) - 1, 0, n - 2)
-    # Without the barrier XLA:CPU fuses the search into each gather from the batch
-    # columns and repeats it per column; the cheap uniform index is left to fuse.
-    return jax.lax.optimization_barrier(i)
+    # XLA:CPU fuses the search into every gather that uses the index and repeats it
+    # per gathered column; the barrier stops that. The points pass with it: a
+    # barrier on the index alone makes reverse mode through fit and evaluation slower.
+    return jax.lax.optimization_barrier((i, p)) if barrier else (i, p)
 
 
-def _locate(spline: CubicSpline, points, uniform: bool = False):
+def _traced(points, p: jax.Array) -> bool:
+    """Whether the index of several points needs the barrier: not for constant
+    points, whose search XLA folds at compile time, as it does without it."""
+    return isinstance(points, jax.core.Tracer) and p.size > 1
+
+
+def _locate(spline: CubicSpline, points, uniform: bool = False, barrier: bool = True):
     """Interval index, offset and power coefficients at the (wrapped) points."""
     x, y, s, period, _ = spline
     p = jnp.asarray(points, x.dtype)
     p = jnp.where(period > 0, x[0] + jnp.mod(p - x[0], jnp.where(period > 0, period, 1.0)), p)
-    i = _interval(x, p, uniform)
+    i, p = _interval(x, p, uniform, barrier=barrier and _traced(points, p))
     h = _column(x[i + 1] - x[i], y.ndim - 1 + p.ndim)
     u = _column(p - x[i], y.ndim - 1 + p.ndim)
     y0, y1, s0, s1 = y[i], y[i + 1], s[i], s[i + 1]
@@ -409,7 +419,7 @@ def cubic_spline_antiderivative(spline: CubicSpline, points: jax.Array) -> jax.A
     """
     x, period = spline.x, spline.period
     p = jnp.asarray(points, x.dtype)
-    _, _, coef = _locate(spline, x[:-1])
+    _, _, coef = _locate(spline, x[:-1], barrier=False)
     h = _column(jnp.diff(x), spline.y.ndim)
     full = sum(c * h ** (k + 1) / (k + 1) for k, c in enumerate(coef))
     prefix = jnp.concatenate([jnp.zeros_like(full[:1]), jnp.cumsum(full, axis=0)])
@@ -535,7 +545,7 @@ def _index(x: jax.Array, points: jax.Array, uniform: bool, periodic: bool):
     p = jnp.asarray(points, x.dtype)
     if periodic:
         p = x[0] + jnp.mod(p - x[0], x[-1] - x[0])
-    i = _interval(x, p, uniform, exact=False)
+    i, p = _interval(x, p, uniform, exact=False, barrier=_traced(points, p))
     return i, p - x[i]
 
 

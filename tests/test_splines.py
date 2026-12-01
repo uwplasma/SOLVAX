@@ -1069,3 +1069,32 @@ def test_uniform_index_equals_the_search_bit_for_bit(n, periodic):
     np.testing.assert_allclose(slope, ref, rtol=1e-14, atol=1e-14 * np.abs(ref).max())
     with pytest.raises(ValueError, match="equally spaced"):
         cubic_spline_evaluate(cubic_spline(X, X), P, uniform=True)
+
+
+@pytest.mark.parametrize("npts", [1, 40])
+def test_constant_points_leave_the_index_to_xla(npts, monkeypatch):
+    """An optimization barrier keeps a searched index of traced points out of the
+    gathers that use it. Constant points are left without it, so that XLA folds
+    their search at compile time as before: under jit, with and without vmap over
+    the data, the results equal those of the code with the barrier removed."""
+    x = np.sort(np.r_[0.0, RNG.uniform(0.0, 1.0, 46), 1.0])  # binary search
+    ys = RNG.normal(size=(64, x.size, 3))
+    p = jnp.asarray(RNG.uniform(-0.1, 1.1, npts))
+
+    def results():
+        f = lambda y: cubic_spline_evaluate(cubic_spline(x, y), p, derivative=(0, 1))  # noqa: E731
+        c = lambda y: piecewise_cubic_evaluate(x, cubic_spline_coefficients(cubic_spline(x, y)), p)  # noqa: E731
+        return [
+            jax.jit(jax.vmap(f))(ys),
+            jax.jit(jax.vmap(f))(ys[..., 0]),
+            jax.jit(f)(ys[0]),
+            jax.jit(c)(ys[0]),
+            jax.jit(lambda y: cubic_spline_antiderivative(cubic_spline(x, y), p))(ys[0]),
+        ]
+
+    traced = jax.make_jaxpr(lambda q: cubic_spline_evaluate(cubic_spline(x, ys[0]), q))(p)
+    got = results()
+    monkeypatch.setattr(jax.lax, "optimization_barrier", lambda v: v)
+    for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(results()), strict=True):
+        np.testing.assert_array_equal(a, b)
+    assert ("optimization_barrier" in str(traced)) == (npts > 1)  # traced points keep it
