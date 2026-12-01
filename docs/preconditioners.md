@@ -409,7 +409,11 @@ Float32 values passed to `sparse_solve` give float32 SuperLU/MUMPS factors the
 same way. The block-tridiagonal solvers request their block products at
 `jax.lax.Precision.HIGHEST`, so on GPUs, where JAX's default float32 matmul
 precision may be TF32, the float32 factors keep float32 accuracy instead of
-about three digits. Measured with
+about three digits. Other float32 and complex64 matrix products, in your
+operator, in GCROT recycling, in the eigensolvers' Gram matrices and in periodic
+banded solves with several right-hand sides, still follow
+`jax_default_matmul_precision`; on Ampere and later GPUs, set it to `"highest"`
+if they matter. Measured with
 `benchmarks/benchmark_gmres_ir.py`, 8 CPU cores and an RTX A4000: the float32
 preconditioner reaches 1e-12 in 9-21 GCROT iterations where two refinement sweeps
 stop between 1e-6 and 1e-11. It pays on the CPU only where the float64
