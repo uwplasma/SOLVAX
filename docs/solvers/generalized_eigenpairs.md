@@ -1,9 +1,12 @@
 # Targeted generalized eigenpairs
 
 For a Hermitian block-tridiagonal pencil $F y=\lambda G y$ with $G$ positive
-definite, `generalized_eigenpairs` returns the `count` eigenpairs nearest a real
+definite, `generalized_eigenpairs` returns the `count` eigenpairs nearest
 `target`, with first-order derivatives with respect to the bands of $F$ and $G$.
-Both may depend on the parameters. The motivating case is a finite-element
+Both may depend on the parameters. The eigenvalues are real, and
+$\lvert\lambda-z\rvert^2=(\lambda-\operatorname{Re}z)^2+(\operatorname{Im}z)^2$,
+so the ones nearest a complex target $z$ are those nearest $\operatorname{Re}z$,
+which is the value the solver uses. The motivating case is a finite-element
 spectrum problem: $F$ is a stiffness matrix, $G$ a mass matrix that moves with
 the geometry, and the unknown is ordered by radial element.
 
@@ -96,16 +99,26 @@ zero vector ranked last, and if one were ever selected its residual is NaN and
 Block Thomas pivots inside each Schur complement but not across blocks. It
 therefore fails on an invertible matrix whose Schur complement is singular, for
 example $\begin{pmatrix}0&1\\1&0\end{pmatrix}$ with one scalar block per row, or
-on an indefinite pencil whose shift lands on a diagonal block. A probe solve
-with a fixed vector is checked against the band operator after every
-factorization; its backward error
+on an indefinite pencil whose shift lands on a diagonal block. It loses
+accuracy, without breaking down, when the shift is near an eigenvalue of a
+trailing block of the band: a pivot is then small and the next ones are large.
+A probe solve $Ax=b$ with $b=Ap$ for a fixed $p$ is checked against the band
+operator after every factorization; its backward error
 $\lVert b-Ax\rVert_2/(\lVert A\rVert\,\lVert x\rVert_2+\lVert b\rVert_2)$ is
-`result.probe_residual`. If it is above $\epsilon^{3/4}$ or is not finite,
-`result.fallback` is True, at any size. A shift near an eigenvalue leaves the
-backward error near $\epsilon$ (about $10^{-14}$ for `tridiag(1, 0, 1)`, 401
-unknowns, target 0), although $\lVert b-Ax\rVert/\lVert b\rVert$ is about
-$3\times10^{-10}$ there; a shift $\sqrt{\epsilon}$ away from a singular Schur
-pivot gives about $6\times10^{-11}$ and is flagged.
+`result.probe_residual`. Solves with backward error $\beta$ give the eigenpairs
+of a pencil perturbed by about $\beta$, and the iteration may stall near
+$\beta$, so if it is above
+$\max(\texttt{tol},\epsilon^{3/4})$ or is not finite, `result.fallback` is
+True, at any size. With $b$ fixed instead of $p$, a shift near an eigenvalue
+gives a solution dominated by that eigenvector, and the backward error stays
+near $\epsilon$ even when the factors are wrong by much more in the other
+directions. Measured: $5\times10^{-11}$ for `tridiag(1, 0, 1)`, 401 unknowns,
+target 0 (alternating small and large pivots; the iteration reaches
+$2\times10^{-11}$ and is not flagged at the default `tol`), $4\times10^{-10}$
+for a shift $\sqrt{\epsilon}$ away from a singular last Schur pivot, and
+$2\times10^{-8}$ for the $4\times4$ band of the tests with the shift
+$10^{-10}$ below the eigenvalue 1, where block Thomas stalls at a residual of
+about $10^{-6}$ and the dense path converges.
 A dense pivoted LU of the assembled band then takes over only if
 `n_blocks * m <= dense_limit`, and the default is 0: there is no dense path
 unless it is asked for, and a breakdown shows as large or non-finite residuals

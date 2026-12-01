@@ -473,6 +473,34 @@ def test_pseudo_arclength_bordered_residual_and_corrector():
     np.testing.assert_allclose(corrected[1], 0.0, atol=2e-11)
 
 
+def test_pseudo_arclength_constraint_uses_the_callers_inner_product():
+    """On the circle ``x^2 + alpha^2 = 1`` with ``<u, v> = w u_x v_x + u_alpha v_alpha``, the
+    corrected point is the intersection of the circle with the line through the predictor
+    ``w t_x (x - x_p) + t_alpha (alpha - alpha_p) = 0`` that lies nearest the predictor."""
+    w, theta, ds = 4.0, 0.6, 0.1
+    dot = lambda u, v: w * jnp.vdot(u[0], v[0]) + jnp.conj(u[1]) * v[1]  # noqa: E731
+    t = np.array([-np.sin(theta), np.cos(theta)])
+    t /= np.sqrt(w * t[0] ** 2 + t[1] ** 2)
+    p = np.array([np.cos(theta), np.sin(theta)]) + ds * t
+    c = np.array([w * t[0], t[1]])  # the line c . z = c . p
+    foot = c * (c @ p) / (c @ c)
+    along = np.array([-c[1], c[0]]) / np.linalg.norm(c)
+    half = np.sqrt(1 - foot @ foot)
+    exact = min((foot + half * along, foot - half * along), key=lambda z: np.linalg.norm(z - p))
+    tangent = (jnp.asarray(t[:1]), jnp.asarray(t[1]))
+    predictor = (jnp.asarray(p[:1]), jnp.asarray(p[1]))
+    solution = pseudo_arclength_corrector(
+        lambda x, alpha: x**2 + alpha**2 - 1.0,
+        predictor,
+        tangent=tangent,
+        predictor=predictor,
+        inner_product=dot,
+        config=_scalar_config(initial_dt=1.0),
+    )
+    assert bool(solution.converged)
+    np.testing.assert_allclose([solution.x[0][0], solution.x[1]], exact, rtol=0, atol=1e-10)
+
+
 def test_pseudo_arclength_reuses_compile_for_dynamic_branch_data():
     traces = 0
 

@@ -274,14 +274,15 @@ class EigenpairResult(NamedTuple):
             only sees the subspace: an
             eigenvalue the iteration never captured is not counted. Zero means the selection
             may split a degenerate or tied set; ``inf`` if every Ritz value was selected.
-        fallback: True if ``probe_residual`` is above ``eps**0.75`` (or not finite), at any
-            size; the dense pivoted path then ran if ``n_blocks * m <= dense_limit``.
+        fallback: True if ``probe_residual`` is above ``max(tol, eps**0.75)`` (or not
+            finite), at any size; the dense pivoted path then ran if
+            ``n_blocks * m <= dense_limit``.
         excluded_residual: relative residual of the Ritz pair that sets ``gap`` (the nearest
             excluded one); zero if every Ritz value was selected. It may exceed ``tol`` when
             ``converged``, if that pair resolved the gap.
         probe_residual: backward error ``||b - A x|| / (||A|| ||x|| + ||b||)`` of the
-            block-Thomas probe solve at the shift; above
-            ``eps**0.75`` (or not finite) it sets ``fallback``.
+            block-Thomas probe solve ``A x = b``, ``b = A p``, at the shift; above
+            ``max(tol, eps**0.75)`` (or not finite) it sets ``fallback``.
         hermitian_defect: the larger over ``F`` and ``G`` of ``||A - A_h|| / ||A_h||``, with
             ``A_h`` the Hermitian band the solver uses (``diag`` made Hermitian, ``lower[k]`` set
             to ``upper[k-1]^H``); ``A - A_h`` counts ``diag`` and ``lower[1:]``, and only ``diag``
@@ -379,25 +380,33 @@ def _thomas(factors, b):
     return sweep(lambda r, c, solve: r - solve(c), lower, z)
 
 
-def _shifted_solver(band, dense_limit):
+def _shifted_solver(band, dense_limit, tol=0.0):
     """``(solve, fallback, probe residual)`` for a Hermitian band: block Thomas, else dense LU.
 
     Block Thomas does not pivot across blocks, so it breaks down on an invertible matrix with a
-    singular Schur complement such as ``[[0, 1], [1, 0]]``. A probe solve whose backward error
-    ``||b - A x|| / (||A|| ||x|| + ||b||)`` is above ``eps**0.75``, or is not finite, selects the
-    dense path, which is compiled in only if ``n_blocks * m <= dense_limit``. The backward error,
-    unlike ``||b - A x|| / ||b||``, stays near ``eps`` for a shift near an eigenvalue.
+    singular Schur complement such as ``[[0, 1], [1, 0]]``, and loses accuracy when a shift near
+    an eigenvalue of a trailing block of the band makes a pivot small and the next ones large.
+    A probe solve whose backward error ``||b - A x|| / (||A|| ||x|| + ||b||)`` is above
+    ``max(tol, eps**0.75)``, or is not finite, selects the dense path, which is compiled in only
+    if ``n_blocks * m <= dense_limit``: solves with backward error ``beta`` give the eigenpairs of
+    a pencil perturbed by about ``beta``, and the iteration may stall near ``beta``, so a probe
+    above ``tol`` predicts that ``tol`` may not be reached. The returned residual is computed
+    from the bands and holds at any probe value. The probe is ``b = A p`` for a fixed ``p``.
+    With ``b`` fixed instead, a shift near an eigenvalue
+    gives a solution dominated by that eigenvector, whose backward error stays near ``eps``
+    even when the factors are wrong by much more in the other directions.
     """
     n, m = band[1].shape[:2]
     size = n * m
     factors = block_thomas_factor(*band)
     thomas = lambda b: _thomas(factors, b)  # noqa: E731
-    probe = jnp.sin(1.0 + jnp.arange(size)).reshape(n, m).astype(band[1].dtype)
+    p = jnp.sin(1.0 + jnp.arange(size)).reshape(n, m).astype(band[1].dtype)
+    probe = block_tridiag_matvec(*band, p)
     x = thomas(probe)
     residual = jnp.linalg.norm(probe - block_tridiag_matvec(*band, x)) / (
         _norm(band) * jnp.linalg.norm(x) + jnp.linalg.norm(probe)
     )
-    ok = residual <= jnp.finfo(band[1].dtype).eps ** 0.75
+    ok = residual <= jnp.maximum(tol, jnp.finfo(band[1].dtype).eps ** 0.75)
     if size > dense_limit:
         return thomas, ~ok, residual
     lu = jax.lax.cond(
@@ -434,11 +443,11 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit, start=N
     dtype = jnp.result_type(F[1], G[1])
     real = jnp.zeros((), dtype).real.dtype
     nF, nG = _norm(F), _norm(G)
-    target = jnp.asarray(target, real)
+    target = jnp.real(target).astype(real)  # real spectrum: nearest z is nearest Re z
     # A shift on an eigenvalue makes the factorization singular, and one within delta of it
     # leaves a solve error of about eps / delta in the other directions: nudge by sqrt(eps).
     sigma = target + jnp.sqrt(jnp.finfo(real).eps) * (nF + jnp.abs(target) * nG) / nG
-    solve, fallback, probe = _shifted_solver(_shift(F, G, sigma), dense_limit)
+    solve, fallback, probe = _shifted_solver(_shift(F, G, sigma), dense_limit, tol)
     matvec = lambda A, X: block_tridiag_matvec(*A, X)  # noqa: E731
     width = min(2 * count + 8, size)
     keep = min(count + 1, width)  # the selected pairs and the nearest excluded one
@@ -592,12 +601,13 @@ def generalized_eigenpairs(
     ``target`` moved by ``sqrt(eps) (||F|| + |target| ||G||) / ||G||``, so that a target equal to an
     eigenvalue does not give a singular factor. A probe solve checks every factorization (see
     ``_shifted_solver``); its backward error is ``probe_residual``, and ``fallback`` is True
-    when it is above ``eps**0.75``. A dense pivoted LU then takes over, for the solve and for the
-    derivative solves, only if ``n_blocks * m <= dense_limit``, which is 0 by default: without it
-    a breakdown gives large or non-finite residuals and ``converged=False``. Under
-    ``vmap`` a ``cond`` runs both branches, so a nonzero ``dense_limit`` pays for the dense
-    factorization on every call there. ``count`` and ``dense_limit`` are static; everything
-    else may be traced, so changing ``max_iter`` does not compile again.
+    when it is above ``max(tol, eps**0.75)``. A dense pivoted LU then takes over, for the solve and
+    for the derivative solves (whose probes use ``eps**0.75``), only if
+    ``n_blocks * m <= dense_limit``, which is 0 by default: without it a breakdown gives large or
+    non-finite residuals and ``converged=False``. Under ``vmap`` a ``cond`` runs both branches, so
+    a nonzero ``dense_limit`` pays for the dense factorization on every call there. ``count`` and
+    ``dense_limit`` are static; everything else may be traced, so changing ``max_iter`` does not
+    compile again.
 
     Derivatives are implicit, so the iteration is not differentiated, and are valid only when
     ``converged`` is True. They support ``jax.jvp``, ``jax.grad`` and ``jax.jacfwd/jacrev``.
@@ -627,7 +637,8 @@ def generalized_eigenpairs(
     Args:
         F: stiffness band triple.
         G: mass band triple, positive definite.
-        target: real number to search near.
+        target: number to search near. The eigenvalues are real, so those nearest a complex
+            target are those nearest its real part, which is the value used (also for ``gap``).
         count: number of eigenpairs, at most ``n_blocks * m``.
         tol: relative residual to stop at; None (the default) means ``max(1e-10, 100 eps)``
             of the pencil's dtype (1e-10 in float64, 1.2e-5 in float32).
