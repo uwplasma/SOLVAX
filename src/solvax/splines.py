@@ -25,13 +25,31 @@ closed by the end condition:
   next-to-last knot; a cubic is reproduced exactly.
 - ``"natural"``: zero second derivative at both ends.
 - ``"clamped"``: the first derivative at the ends is ``end_slopes``.
+- ``"parabolic-runout"``: the cubic term of the end interval is zero, so that
+  interval is a parabola, and so is the continuation beyond that end; the
+  slope row is :math:`s_0 + s_1 = 2\delta_0`.
 - ``"periodic"``: value, slope and curvature match across the seam; ``y[-1]``
   is ignored and taken as ``y[0]``, and the spline repeats with period
   ``x[-1] - x[0]``.
 
-These are the conventions of :class:`scipy.interpolate.CubicSpline`, and the
-systems are its rows. ``monotone=True`` takes instead the Fritsch-Carlson
-slopes, Fritsch & Carlson, *SIAM J. Numer. Anal.* 17 (1980) 238, in the
+A pair ``bc=(left, right)`` takes one of the first four per end, as
+``bc_type=(left, right)`` of :class:`scipy.interpolate.CubicSpline`; a single
+string is the same condition at both ends. These are SciPy's conventions, and
+the systems are its rows (SciPy has no run-out end).
+
+The run-out end reproduces any quadratic: it is the end condition
+:math:`f'''(x_0^+) = 0` that de Boor attributes to Kershaw among the end
+conditions of cubic spline interpolation
+(https://pages.cs.wisc.edu/~deboor/toast/pages011.html). Measured on smooth
+data, the value error next to that end falls as :math:`h^3`, against
+:math:`h^4` for not-a-knot and :math:`h^2` for natural; away from the ends all
+give :math:`h^4`. It suits
+data whose end slope is unknown and whose few points near the end do not fix a
+third derivative well, or a spline that must continue past its end knot as a
+parabola rather than a cubic.
+
+Instead of a C2 spline, ``monotone=True`` takes the Fritsch-Carlson slopes,
+Fritsch & Carlson, *SIAM J. Numer. Anal.* 17 (1980) 238, in the
 weighted-harmonic-mean form of Fritsch & Butland (1984) with the three-point
 end rule of Moler, *Numerical Computing with MATLAB* (2004), section 3.4: the
 algorithm of :class:`scipy.interpolate.PchipInterpolator`. It is C1 only, and on
@@ -83,7 +101,17 @@ __all__ = [
     "piecewise_bicubic_evaluate",
 ]
 
-_BCS = ("not-a-knot", "natural", "clamped", "periodic")
+_BCS = ("not-a-knot", "natural", "clamped", "periodic", "parabolic-runout")
+
+
+def _ends(bc) -> tuple[str, str]:
+    """The end conditions ``(left, right)`` of ``bc``, a name or a pair of names."""
+    ends = (bc, bc) if isinstance(bc, str) else bc
+    if not (isinstance(ends, tuple) and len(ends) == 2 and all(e in _BCS for e in ends)):
+        raise ValueError(f"unknown bc {bc!r}; expected one of {_BCS} or a pair of them")
+    if "periodic" in ends and ends[0] != ends[1]:
+        raise ValueError("bc='periodic' holds at both ends and cannot be paired with another")
+    return ends
 
 
 class CubicSpline(NamedTuple):
@@ -149,7 +177,7 @@ def cubic_spline(
     x: jax.Array,
     y: jax.Array,
     *,
-    bc: str = "not-a-knot",
+    bc: str | tuple[str, str] = "not-a-knot",
     end_slopes: tuple = (0.0, 0.0),
     monotone: bool = False,
     slopes: jax.Array | str | None = None,
@@ -159,12 +187,17 @@ def cubic_spline(
     Args:
         x: strictly increasing knots, shape ``(n,)``, ``n >= 2``.
         y: data, shape ``(n, *batch)``; trailing axes are fitted together.
-        bc: ``"not-a-knot"``, ``"natural"``, ``"clamped"`` or ``"periodic"``.
-            Not-a-knot needs ``n >= 4`` for a cubic: with three knots it is
-            the parabola and with two the line through the data, as in SciPy.
-            Periodic needs ``n >= 4`` and ignores ``y[-1]``.
-        end_slopes: first derivative at ``x[0]`` and ``x[-1]`` for
-            ``bc="clamped"``; scalars or arrays of the batch shape.
+        bc: ``"not-a-knot"``, ``"natural"``, ``"clamped"``,
+            ``"parabolic-runout"`` or ``"periodic"``, or a pair
+            ``(left, right)`` of the first four. Not-a-knot at both ends needs
+            ``n >= 4`` for a cubic: with three knots it is the parabola through
+            the data. With two knots and no clamped end the spline is the
+            line; next to a clamped end, a not-a-knot end of two knots takes
+            the secant as its slope, as in SciPy. Periodic needs ``n >= 4``
+            and ignores ``y[-1]``.
+        end_slopes: first derivative at ``x[0]`` and ``x[-1]``, used at the
+            ends that are ``"clamped"`` and ignored at the others; scalars or
+            arrays of the batch shape.
         monotone: Fritsch-Carlson (PCHIP) slopes instead of a C2 spline;
             ``bc`` must then be left at its default and is not used.
         slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data), or
@@ -191,17 +224,18 @@ def cubic_spline(
     n = x.shape[0]
     if x.ndim != 1 or y.shape[:1] != (n,):
         raise ValueError("x must be one-dimensional and y must have len(x) rows")
-    if bc not in _BCS:
-        raise ValueError(f"unknown bc {bc!r}; expected one of {_BCS}")
-    if (monotone or slopes is not None) and bc != "not-a-knot" or (monotone and slopes is not None):
+    ends = _ends(bc)
+    default = ends == ("not-a-knot", "not-a-knot")
+    if (monotone or slopes is not None) and not default or (monotone and slopes is not None):
         raise ValueError(
             "monotone=True and slopes take no boundary condition and exclude each other"
         )
     if isinstance(slopes, str) and slopes not in ("akima", "makima"):
         raise ValueError(f"unknown slopes {slopes!r}; expected 'akima', 'makima' or an array")
-    if n < 2 or (bc == "periodic" and n < 4):
-        raise ValueError(f"bc={bc!r} needs at least {4 if bc == 'periodic' else 2} knots")
-    if bc == "periodic":
+    periodic = ends[0] == "periodic"
+    if n < 2 or (periodic and n < 4):
+        raise ValueError(f"bc={bc!r} needs at least {4 if periodic else 2} knots")
+    if periodic:
         y = y.at[-1].set(y[0])
     h = jnp.diff(x)
     d = jnp.diff(y, axis=0) / _column(h, y.ndim)
@@ -209,7 +243,7 @@ def cubic_spline(
     zero, c2 = jnp.zeros((), x.dtype), jnp.asarray(smooth)
     if slopes is not None and not isinstance(slopes, str):
         return CubicSpline(x, y, jnp.broadcast_to(jnp.asarray(slopes, dtype), y.shape), zero, c2)
-    if (n == 2 and bc != "clamped") or (n == 3 and bc == "not-a-knot" and smooth):
+    if (n == 2 and "clamped" not in ends) or (n == 3 and default and smooth):
         # Line or parabola through the data: its slope at a knot is a weighted secant.
         if n == 2:
             return CubicSpline(x, y, jnp.concatenate([d, d]), zero, c2)
@@ -220,7 +254,7 @@ def cubic_spline(
     if monotone or slopes is not None:
         s = _pchip_slopes(h, d) if monotone else _akima_slopes(d, slopes == "makima")
         return CubicSpline(x, y, s, zero, c2)
-    if bc == "periodic":
+    if periodic:
         hl, hr = jnp.roll(h, 1), h  # widths left and right of knots 0 .. n-2
         dl, dr = jnp.roll(d, 1, axis=0), d
         rhs = 3.0 * (_column(hr, y.ndim) * dl + _column(hl, y.ndim) * dr)
@@ -231,26 +265,38 @@ def cubic_spline(
     diag = jnp.concatenate([zero[None], 2.0 * (h[:-1] + h[1:]), zero[None]])
     upper = jnp.concatenate([zero[None], h[:-1], zero[None]])
     rhs = 3.0 * (_column(h[1:], y.ndim) * d[:-1] + _column(h[:-1], y.ndim) * d[1:])
-    if bc == "not-a-knot":
-        w0, w1 = x[2] - x[0], x[-1] - x[-3]
-        diag = diag.at[0].set(h[1]).at[-1].set(h[-2])
-        upper, lower = upper.at[0].set(w0), lower.at[-1].set(w1)
-        r0 = ((h[0] + 2 * w0) * h[1] * d[0] + h[0] ** 2 * d[1]) / w0
-        r1 = (h[-1] ** 2 * d[-2] + (2 * w1 + h[-1]) * h[-2] * d[-1]) / w1
-    elif bc == "natural":
-        diag = diag.at[0].set(2.0).at[-1].set(2.0)
-        upper, lower = upper.at[0].set(1.0), lower.at[-1].set(1.0)
-        r0, r1 = 3.0 * d[0], 3.0 * d[-1]
-    else:
-        diag = diag.at[0].set(1.0).at[-1].set(1.0)
-        r0 = jnp.broadcast_to(jnp.asarray(end_slopes[0], dtype), y.shape[1:])
-        r1 = jnp.broadcast_to(jnp.asarray(end_slopes[1], dtype), y.shape[1:])
+
+    def end_row(kind, k):
+        """Diagonal, off-diagonal and right-hand side of the row of end ``k`` (0 left,
+        1 right); the right-hand side is formed when called, after both rows are set,
+        which keeps the order of operations, and so the rounding of the gradients."""
+        if kind == "not-a-knot" and n > 2:
+            if k == 0:
+                w = x[2] - x[0]
+                return h[1], w, lambda: ((h[0] + 2 * w) * h[1] * d[0] + h[0] ** 2 * d[1]) / w
+            w = x[-1] - x[-3]
+            return h[-2], w, lambda: (h[-1] ** 2 * d[-2] + (2 * w + h[-1]) * h[-2] * d[-1]) / w
+        if kind == "natural":
+            return 2.0, 1.0, lambda: 3.0 * d[-k]
+        if kind == "parabolic-runout":
+            return 1.0, 1.0, lambda: 2.0 * d[-k]
+        slope = d[0] if kind == "not-a-knot" else end_slopes[k]  # two knots: the secant
+        return 1.0, 0.0, lambda: jnp.broadcast_to(jnp.asarray(slope, dtype), y.shape[1:])
+
+    (d0, u0, r0), (d1, l1, r1) = end_row(ends[0], 0), end_row(ends[1], 1)
+    diag = diag.at[0].set(d0).at[-1].set(d1)
+    upper, lower = upper.at[0].set(u0), lower.at[-1].set(l1)
+    r0, r1 = r0(), r1()
     rhs = jnp.concatenate([r0[None], rhs, r1[None]], axis=0)
     return CubicSpline(x, y, tridiagonal_solve(lower, diag, upper, rhs), zero, c2)
 
 
 def cubic_spline_evaluate(
-    spline: CubicSpline, points: jax.Array, *, derivative: int | tuple[int, ...] = 0
+    spline: CubicSpline,
+    points: jax.Array,
+    *,
+    derivative: int | tuple[int, ...] = 0,
+    uniform: bool = False,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Value (``derivative=0``), first or second derivative of a spline.
 
@@ -261,6 +307,13 @@ def cubic_spline_evaluate(
         spline: the result of :func:`cubic_spline`.
         points: evaluation points of any shape.
         derivative: 0, 1 or 2, or a tuple of them.
+        uniform: the caller promises equally spaced knots; the interval
+            index is ``floor((p - x[0]) / h)``, moved by one where a
+            comparison with its knots disagrees, instead of a search. The
+            interval, and so every result, is the one the search gives, at
+            the knots and beyond the ends too, unlike the plain floor of
+            :func:`piecewise_cubic_evaluate`. Checked when ``x`` is
+            concrete; under a trace a non-uniform grid gives wrong values.
 
     Returns:
         Array (or tuple of arrays) of shape ``points.shape + batch``. A periodic spline is
@@ -271,7 +324,7 @@ def cubic_spline_evaluate(
         spline there and the derivative of any order with respect to the point.
     """
     _check_orders(derivative)
-    i, u, (y0, s0, c2, c3) = _locate(spline, points)
+    i, u, (y0, s0, c2, c3) = _locate(spline, points, uniform)
     if isinstance(derivative, tuple):
         return tuple(_horner(k, (c3, c2, s0, y0), u) for k in derivative)
     if derivative == 0:
@@ -298,20 +351,54 @@ def _horner(k: int, c, u):
     return 2.0 * c2 + 6.0 * u * c3
 
 
-def _interval(x: jax.Array, p: jax.Array) -> jax.Array:
-    """Index of the interval holding each point, the end intervals extended."""
+def _interval(
+    x: jax.Array, p: jax.Array, uniform: bool = False, exact: bool = True, barrier: bool = False
+) -> tuple[jax.Array, jax.Array]:
+    """Index ``i`` of the interval holding each point, ``x[i] <= p < x[i + 1]``,
+    the end intervals extended, and the points. ``uniform`` computes it directly
+    on equal spacings; without ``exact`` a point at a knot may get either
+    neighbour. ``barrier`` keeps a searched index out of the fusions that use it."""
+    n = x.shape[0]
+    if uniform:
+        try:
+            concrete = np.asarray(x)
+        except jax.errors.TracerArrayConversionError:
+            concrete = None
+        if concrete is not None and not np.allclose(np.diff(concrete), concrete[1] - concrete[0]):
+            raise ValueError("uniform=True needs equally spaced knots")
+        step = (x[-1] - x[0]) / (n - 1)
+        i = jnp.floor((p - x[0]) / step)
+        if not exact:
+            return jnp.clip(i, 0, n - 2).astype(jnp.int32), p  # clip, then cast
+        # A NaN point fails the comparison and takes the last interval, as in the search.
+        i = jnp.maximum(jnp.where(i < n - 2, i, n - 2), 0).astype(jnp.int32)
+        # Rounding can put the estimate one interval off at a knot.
+        i = i + (p >= x[i + 1]).astype(i.dtype) - (p < x[i]).astype(i.dtype)
+        return jnp.clip(i, 0, n - 2), p
     # Comparing with every knot is fastest for a few knots; binary search beyond.
-    method = "compare_all" if x.shape[0] <= 32 else "scan_unrolled"
-    i = jnp.searchsorted(x, p, side="right", method=method)
-    return jnp.clip(i - 1, 0, x.shape[0] - 2)
+    method = "compare_all" if n <= 32 else "scan_unrolled"
+    i = jnp.clip(jnp.searchsorted(x, p, side="right", method=method) - 1, 0, n - 2)
+    # XLA:CPU fuses the unrolled binary search into every gather that uses the index
+    # and repeats it per gathered column; the barrier stops that. The points pass
+    # with the index: a barrier on the index alone makes reverse mode through fit
+    # and evaluation slower. After the comparison with every knot the barrier gains
+    # nothing and costs a few per cent, so it is left out there.
+    barrier = barrier and method == "scan_unrolled"
+    return jax.lax.optimization_barrier((i, p)) if barrier else (i, p)
 
 
-def _locate(spline: CubicSpline, points):
+def _traced(points, p: jax.Array) -> bool:
+    """Whether the index of several points needs the barrier: not for constant
+    points, whose search XLA folds at compile time, as it does without it."""
+    return isinstance(points, jax.core.Tracer) and p.size > 1
+
+
+def _locate(spline: CubicSpline, points, uniform: bool = False, barrier: bool = True):
     """Interval index, offset and power coefficients at the (wrapped) points."""
     x, y, s, period, _ = spline
     p = jnp.asarray(points, x.dtype)
     p = jnp.where(period > 0, x[0] + jnp.mod(p - x[0], jnp.where(period > 0, period, 1.0)), p)
-    i = _interval(x, p)
+    i, p = _interval(x, p, uniform, barrier=barrier and _traced(points, p))
     h = _column(x[i + 1] - x[i], y.ndim - 1 + p.ndim)
     u = _column(p - x[i], y.ndim - 1 + p.ndim)
     y0, y1, s0, s1 = y[i], y[i + 1], s[i], s[i + 1]
@@ -340,7 +427,7 @@ def cubic_spline_antiderivative(spline: CubicSpline, points: jax.Array) -> jax.A
     """
     x, period = spline.x, spline.period
     p = jnp.asarray(points, x.dtype)
-    _, _, coef = _locate(spline, x[:-1])
+    _, _, coef = _locate(spline, x[:-1], barrier=False)
     h = _column(jnp.diff(x), spline.y.ndim)
     full = sum(c * h ** (k + 1) / (k + 1) for k, c in enumerate(coef))
     prefix = jnp.concatenate([jnp.zeros_like(full[:1]), jnp.cumsum(full, axis=0)])
@@ -394,11 +481,11 @@ def cubic_spline_coefficients(spline: CubicSpline) -> jax.Array:
         Array ``c`` of shape ``(4, n - 1, *batch)``, highest power first, with
         ``c[3]`` equal to the knot values ``y[:-1]``.
     """
-    return _coefficients(spline, natural=False)
+    return _coefficients(spline, natural=(False, False))
 
 
-def _coefficients(spline: CubicSpline, natural: bool) -> jax.Array:
-    """:func:`cubic_spline_coefficients`; ``natural`` closes the moments with zero end curvature."""
+def _coefficients(spline: CubicSpline, natural: tuple[bool, bool]) -> jax.Array:
+    """:func:`cubic_spline_coefficients`; ``natural[k]`` sets zero curvature at end ``k``."""
     x, y, s = spline.x, spline.y, spline.slopes
     h = _column(jnp.diff(x), y.ndim)
     d = jnp.diff(y, axis=0) / h
@@ -412,8 +499,10 @@ def _coefficients(spline: CubicSpline, natural: bool) -> jax.Array:
     dy = jnp.diff(y, axis=0)
     jump = (dy[1:] - dy[:-1] * (h[1:] / h[:-1])) / h[1:]
     rhs = 6.0 * jnp.concatenate([d[:1] - s[:1], jump, s[-1:] - d[-1:]], axis=0)
-    if natural:  # exact zeros, not the rounding of 6 (d - s) / h at the ends
-        hl, hr, rhs = hl.at[-1].set(0.0), hr.at[0].set(0.0), rhs.at[0].set(0.0).at[-1].set(0.0)
+    if natural[0]:  # exact zeros, not the rounding of 6 (d - s) / h at the end
+        hr, rhs = hr.at[0].set(0.0), rhs.at[0].set(0.0)
+    if natural[1]:
+        hl, rhs = hl.at[-1].set(0.0), rhs.at[-1].set(0.0)
     m = tridiagonal_solve(hl, 2.0 * (hl + hr), hr, rhs)
     c2 = jnp.stack(
         [(m[1:] - m[:-1]) / (6.0 * h), 0.5 * m[:-1], d - h * (2.0 * m[:-1] + m[1:]) / 6.0]
@@ -441,7 +530,9 @@ def piecewise_cubic_evaluate(
             then ``floor((p - x[0]) / h)`` instead of a search. Checked when
             ``x`` is concrete; under a trace a non-uniform grid gives wrong
             values. At a knot rounding may select either neighbouring
-            interval, which matters only where the second derivative jumps.
+            interval, which matters only where the second derivative jumps;
+            :func:`cubic_spline_evaluate` with ``uniform=True`` corrects the
+            floor to the interval of the search.
         periodic: reduce the points into ``[x[0], x[-1])``, period
             ``x[-1] - x[0]``; otherwise the end cubics continue beyond the knots.
 
@@ -462,20 +553,9 @@ def _index(x: jax.Array, points: jax.Array, uniform: bool, periodic: bool):
     """Interval index and offset of each point, as for :func:`piecewise_cubic_evaluate`."""
     x = jnp.asarray(x)
     p = jnp.asarray(points, x.dtype)
-    n = x.shape[0]
     if periodic:
         p = x[0] + jnp.mod(p - x[0], x[-1] - x[0])
-    if uniform:
-        try:
-            concrete = np.asarray(x)
-        except jax.errors.TracerArrayConversionError:
-            concrete = None
-        if concrete is not None and not np.allclose(np.diff(concrete), concrete[1] - concrete[0]):
-            raise ValueError("uniform=True needs equally spaced knots")
-        step = (x[-1] - x[0]) / (n - 1)
-        i = jnp.clip(jnp.floor((p - x[0]) / step), 0, n - 2).astype(jnp.int32)  # clip, then cast
-    else:
-        i = _interval(x, p)
+    i, p = _interval(x, p, uniform, exact=False, barrier=_traced(points, p))
     return i, p - x[i]
 
 
@@ -487,26 +567,26 @@ _FITS = {
 
 
 def tensor_spline_coefficients(
-    x: jax.Array, y: jax.Array, f: jax.Array, *, bc: tuple[str, str] = ("not-a-knot", "not-a-knot")
+    x: jax.Array, y: jax.Array, f: jax.Array, *, bc: tuple = ("not-a-knot", "not-a-knot")
 ) -> jax.Array:
     """Power coefficients of the tensor-product cubic spline through ``f[i, j]``.
 
     The spline is fitted along ``x`` (with ``bc[0]``), and its interval
     coefficients are fitted along ``y`` (with ``bc[1]``); by linearity this is
     the tensor-product interpolant, whatever the order. Each entry of ``bc`` is
-    an end condition of :func:`cubic_spline` or ``"monotone"``, ``"akima"``,
-    ``"makima"`` for those slopes. The C2 coefficients come from the knot
-    second derivatives, as in :func:`cubic_spline_coefficients`: formed from
-    the slopes, the highest coefficients carry one more power of ``1/h`` of
-    rounding and the block of ``d_x^3 d_y^3`` loses a digit; a natural axis
-    sets the end second derivatives to zero exactly, since through the end
-    slopes their rounding is amplified by the cross block. A slope rule along
-    ``y`` is not linear in the data, so it is applied instead to the knot
-    values and the x-slopes, the corner data of a bicubic Hermite patch: the
-    spline is then only C1 in ``x`` between the y-knots, and swapping the axes
-    of the data and of ``bc`` gives a different interpolant. ``"clamped"`` sets
-    the end slopes to zero. A periodic axis ignores the last row (``bc[0]``) or
-    column (``bc[1]``) of ``f``.
+    an end condition of :func:`cubic_spline`, a pair ``(left, right)`` of them,
+    or ``"monotone"``, ``"akima"``, ``"makima"`` for those slopes. The C2
+    coefficients come from the knot second derivatives, as in
+    :func:`cubic_spline_coefficients`: formed from the slopes, the highest
+    coefficients carry one more power of ``1/h`` of rounding and the block of
+    ``d_x^3 d_y^3`` loses a digit; a natural end has its second derivative set
+    to zero exactly, since through the end slopes their rounding is amplified
+    by the cross block. A slope rule along ``y`` is not linear in the data, so
+    it is applied instead to the knot values and the x-slopes, the corner data
+    of a bicubic Hermite patch: the spline is then only C1 in ``x`` between the
+    y-knots, and swapping the axes of the data and of ``bc`` gives a different
+    interpolant. ``"clamped"`` sets the slope at its end to zero. A periodic
+    axis ignores the last row (``bc[0]``) or column (``bc[1]``) of ``f``.
 
     Args:
         x, y: strictly increasing knots, shapes ``(nx,)`` and ``(ny,)``.
@@ -530,8 +610,10 @@ def tensor_spline_coefficients(
         )  # (nx, 4, ny - 1, 2, ...)
         hermite = CubicSpline(x, c[:, :, :, 0], c[:, :, :, 1], along_x.period, jnp.asarray(False))
         return cubic_spline_coefficients(hermite)
-    c = _coefficients(along_x, bc[0] == "natural")  # (4, nx - 1, ny, *batch)
-    c = _coefficients(fit(y, jnp.moveaxis(c, 2, 0), bc[1]), bc[1] == "natural")
+    ends = [("", "") if k in _FITS else _ends(k) for k in bc]  # a slope rule along x
+    natural = [(left == "natural", right == "natural") for left, right in ends]
+    c = _coefficients(along_x, natural[0])  # (4, nx - 1, ny, *batch)
+    c = _coefficients(fit(y, jnp.moveaxis(c, 2, 0), bc[1]), natural[1])
     return jnp.moveaxis(c, (0, 1), (2, 3))
 
 
