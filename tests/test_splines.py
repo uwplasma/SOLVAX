@@ -570,7 +570,7 @@ def test_given_slopes_match_scipy_hermite_and_differentiate():
         cubic_spline(X, y, slopes="akima")
 
 
-@pytest.mark.parametrize("slopes", ["akima", "makima", "given"])
+@pytest.mark.parametrize("slopes", ["akima", "makima", "secant-mean", "bessel", "given"])
 def test_slope_modes_against_finite_differences(slopes):
     rng = np.random.default_rng(31)
     y, s = np.sin(X) + 0.1 * rng.normal(size=X.size), rng.normal(size=X.size)
@@ -1151,7 +1151,7 @@ def test_akima_derivative_on_a_collinear_run_is_that_of_makima():
             np.testing.assert_allclose(akima, makima, rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize("rule", ["akima"])
+@pytest.mark.parametrize("rule", ["akima", "secant-mean", "bessel"])
 def test_slope_rules_follow_an_added_line_exactly(rule):
     """Adding the line a x + b to the data adds a to every secant and so to every
     slope, at the knots where Akima's weights vanish too."""
@@ -1160,4 +1160,73 @@ def test_slope_rules_follow_an_added_line_exactly(rule):
             lambda v: cubic_spline(XA, v, slopes=rule).slopes, (y,), (0.7 * XA - 0.2,)
         )
         np.testing.assert_allclose(tangent, 0.7, rtol=1e-12)
+
+
+def _local_slopes(x, y, rule):
+    """Knot slopes from their definitions, knot by knot: the mean of the secants
+    on either side (the one secant at an end), or the slope at the knot of the
+    parabola through it and its two neighbours (through the three end knots at an
+    end), by numpy.polyfit; two knots give the line."""
+    d = np.diff(y, axis=0) / np.diff(x).reshape((-1,) + (1,) * (y.ndim - 1))
+    if x.size == 2 or rule == "secant-mean":
+        return np.array([d[max(i - 1, 0) : i + 1].mean(axis=0) for i in range(x.size)])
+    first = [min(max(i - 1, 0), x.size - 3) for i in range(x.size)]
+    return np.array(
+        [np.polyfit(x[j : j + 3] - x[i], y[j : j + 3], 2)[1] for i, j in enumerate(first)]
+    )
+
+
+@pytest.mark.parametrize("rule", ["secant-mean", "bessel"])
+@pytest.mark.parametrize("n", [2, 3, 4, 11])
+def test_local_slope_rules(rule, n):
+    """Against the definitions; the Hermite cubics of those slopes as SciPy's;
+    complex data as its two parts; Bessel reproduces every quadratic and
+    secant-mean every line, inside and beyond the knots."""
+    rng = np.random.default_rng(n)
+    x = X if n == 11 else np.sort(rng.uniform(0.0, 2.0, n))
+    y = rng.normal(size=(n, 2)) + 1j * rng.normal(size=(n, 2))
+    spline = jax.jit(lambda x, y: cubic_spline(x, y, slopes=rule))(x, y)
+    for part in (np.real, np.imag):
+        slopes = _local_slopes(x, part(y), rule)
+        np.testing.assert_allclose(part(spline.slopes), slopes, rtol=1e-12, atol=1e-12)
+        ref = interpolate.CubicHermiteSpline(x, part(y), slopes)
+        for k in range(3):
+            want = ref(P, k)
+            got = part(cubic_spline_evaluate(spline, P, derivative=k))
+            np.testing.assert_allclose(got, want, atol=1e-12 * (1 + np.abs(want).max()))
+    one = jax.vmap(lambda v: cubic_spline(x, v, slopes=rule).slopes, 1, 1)(y)
+    np.testing.assert_allclose(one, spline.slopes, rtol=1e-15, atol=1e-15)
+    a, b, c = rng.normal(size=3)
+    exact = (a + b * P + c * P**2, b + 2 * c * P, 2 * c + 0 * P)
+    if rule == "secant-mean" or n == 2:
+        exact, c = (a + b * P, b + 0 * P, 0 * P), 0.0
+    fit = cubic_spline(x, a + b * x + c * x**2, slopes=rule)
+    for k in range(3):
+        got = cubic_spline_evaluate(fit, P, derivative=k)
+        np.testing.assert_allclose(
+            got, exact[k], atol=1e-12 * (1 + abs(b) + abs(c)) / np.diff(x).min() ** k
+        )
+    if n == 3 and rule == "bessel":  # the parabola, as not-a-knot on three knots
+        np.testing.assert_array_equal(spline.slopes, cubic_spline(x, y).slopes)
+
+
+@pytest.mark.parametrize("bc", [("bessel", "secant-mean"), ("not-a-knot", "bessel")])
+def test_tensor_spline_with_linear_slope_rules_is_the_tensor_product(bc):
+    """Linear rules commute: the reference interpolates each row along y with
+    its rule, then the results along x."""
+    rng = np.random.default_rng(47)
+    f = rng.normal(size=(GX.size, GY.size))
+    px, py = rng.uniform(-0.1, 2.1, 30), rng.uniform(-1.1, 1.1, 30)
+    c = tensor_spline_coefficients(GX, GY, f, bc=bc)
+
+    def along(t, v, rule, q, k):  # (len(t), m) data -> (len(q), m)
+        if rule == "not-a-knot":
+            return interpolate.CubicSpline(t, v)(q, k)
+        return interpolate.CubicHermiteSpline(t, v, _local_slopes(t, v, rule))(q, k)
+
+    for i, j in ORDERS:
+        rows = along(GY, f.T, bc[1], py, j)  # (30, nx): row k at py[k]
+        ref = [along(GX, rows[k], bc[0], px[k : k + 1], i)[0] for k in range(30)]
+        got = piecewise_bicubic_evaluate(GX, GY, c, px, py, derivative=(i, j))
+        np.testing.assert_allclose(got, ref, atol=1e-11 * (1 + np.abs(ref).max()))
 

@@ -69,8 +69,14 @@ of Akima with weights ``sqrt(w**2 + eps**2)`` for any ``eps > 0``; along any
 perturbation that adds a linear function to the data it is exact. Use
 ``"makima"`` where derivatives matter.
 
-An array ``slopes`` gives the knot slopes directly, a C1 Hermite spline as
-:class:`scipy.interpolate.CubicHermiteSpline`.
+``slopes="secant-mean"`` takes the mean of the two secants at each knot and
+the one secant at an end; on equal spacings this is the Catmull-Rom slope, on
+unequal ones it is first-order accurate. ``slopes="bessel"`` takes the slope of
+the parabola through the knot and its two neighbours, and of the parabola
+through the three end knots at an end (Bessel's slope, de Boor 2001, chapter
+IV): second-order accurate, it reproduces any quadratic. Both are linear in the
+data, so complex data are allowed. An array ``slopes`` gives the knot slopes
+directly, a C1 Hermite spline as :class:`scipy.interpolate.CubicHermiteSpline`.
 
 Knots lie on the leading axis of ``y``; trailing axes are independent data
 sets that share the knots and are fitted in one solve. Outside the knots a
@@ -82,11 +88,12 @@ respect to the knots, the data and the evaluation points.
 
 Knots must be real and strictly increasing; this is checked when ``x`` is
 concrete and not inside a trace, where repeated or unsorted knots give NaN or
-an undefined result. Data may be complex (except with ``monotone=True``);
-the knots and points stay real. With knot spacings that differ by a factor
-of 1e6 the values agree with SciPy to about 4e-10 of the data scale for every
-end condition on 16 or more knots, and for all but not-a-knot on fewer; the
-not-a-knot end rows lose more on few knots, up to 1e-4 on four.
+an undefined result. Data may be complex (except with ``monotone=True`` and
+the Akima slopes); the knots and points stay real. With knot spacings that
+differ by a factor of 1e6 the values agree with SciPy to about 4e-10 of the
+data scale for every end condition on 16 or more knots, and for all but
+not-a-knot on fewer; the not-a-knot end rows lose more on few knots, up to
+1e-4 on four.
 """
 
 from __future__ import annotations
@@ -183,6 +190,22 @@ def _akima_slopes(d: jax.Array, modified: bool) -> jax.Array:
     return jnp.where(ok, weighted, 0.5 * (m[1:-2] + m[2:-1]))
 
 
+def _bessel_slopes(h: jax.Array, d: jax.Array) -> jax.Array:
+    """Slope of the parabola through each knot and its neighbours, and through
+    the three end knots at the ends."""
+    w0, w1 = h[1:] / (h[:-1] + h[1:]), h[:-1] / (h[:-1] + h[1:])
+    mid = _column(w0, d.ndim) * d[:-1] + _column(w1, d.ndim) * d[1:]
+    return jnp.concatenate([2 * d[:1] - mid[:1], mid, 2 * d[-1:] - mid[-1:]])
+
+
+_RULES = {
+    "akima": lambda h, d: _akima_slopes(d, False),
+    "makima": lambda h, d: _akima_slopes(d, True),
+    "secant-mean": lambda h, d: jnp.concatenate([d[:1], 0.5 * (d[:-1] + d[1:]), d[-1:]]),
+    "bessel": _bessel_slopes,
+}
+
+
 def cubic_spline(
     x: jax.Array,
     y: jax.Array,
@@ -210,9 +233,10 @@ def cubic_spline(
             arrays of the batch shape.
         monotone: Fritsch-Carlson (PCHIP) slopes instead of a C2 spline;
             ``bc`` must then be left at its default and is not used.
-        slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data), or
-            the knot slopes themselves, shape of ``y``; ``bc`` and ``monotone``
-            must then be left at their defaults.
+        slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data),
+            ``"secant-mean"`` or ``"bessel"`` for those local rules, or the
+            knot slopes themselves, shape of ``y``; ``bc`` and ``monotone``
+            must then be left at their defaults. Two knots give the line.
 
     Returns:
         A :class:`CubicSpline` for :func:`cubic_spline_evaluate`.
@@ -229,7 +253,8 @@ def cubic_spline(
         raise ValueError("knots must be real")
     dtype = jnp.result_type(x, y)
     y = jnp.asarray(y, dtype)
-    if (monotone or isinstance(slopes, str)) and jnp.iscomplexobj(y):
+    nonlinear = monotone or isinstance(slopes, str) and slopes in ("akima", "makima")
+    if nonlinear and jnp.iscomplexobj(y):
         raise ValueError("monotone=True and Akima slopes need real data")
     n = x.shape[0]
     if x.ndim != 1 or y.shape[:1] != (n,):
@@ -240,8 +265,8 @@ def cubic_spline(
         raise ValueError(
             "monotone=True and slopes take no boundary condition and exclude each other"
         )
-    if isinstance(slopes, str) and slopes not in ("akima", "makima"):
-        raise ValueError(f"unknown slopes {slopes!r}; expected 'akima', 'makima' or an array")
+    if isinstance(slopes, str) and slopes not in _RULES:
+        raise ValueError(f"unknown slopes {slopes!r}; expected one of {tuple(_RULES)} or an array")
     periodic = ends[0] == "periodic"
     if n < 2 or (periodic and n < 4):
         raise ValueError(f"bc={bc!r} needs at least {4 if periodic else 2} knots")
@@ -255,14 +280,10 @@ def cubic_spline(
         return CubicSpline(x, y, jnp.broadcast_to(jnp.asarray(slopes, dtype), y.shape), zero, c2)
     if (n == 2 and "clamped" not in ends) or (n == 3 and default and smooth):
         # Line or parabola through the data: its slope at a knot is a weighted secant.
-        if n == 2:
-            return CubicSpline(x, y, jnp.concatenate([d, d]), zero, c2)
-        w0, w1 = h[1] / (h[0] + h[1]), h[0] / (h[0] + h[1])
-        mid = w0 * d[0] + w1 * d[1]
-        s = jnp.stack([2 * d[0] - mid, mid, 2 * d[1] - mid])
+        s = jnp.concatenate([d, d]) if n == 2 else _bessel_slopes(h, d)
         return CubicSpline(x, y, s, zero, c2)
     if monotone or slopes is not None:
-        s = _pchip_slopes(h, d) if monotone else _akima_slopes(d, slopes == "makima")
+        s = _pchip_slopes(h, d) if monotone else _RULES[slopes](h, d)
         return CubicSpline(x, y, s, zero, c2)
     if periodic:
         hl, hr = jnp.roll(h, 1), h  # widths left and right of knots 0 .. n-2
@@ -569,11 +590,7 @@ def _index(x: jax.Array, points: jax.Array, uniform: bool, periodic: bool):
     return i, p - x[i]
 
 
-_FITS = {
-    "monotone": {"monotone": True},
-    "akima": {"slopes": "akima"},
-    "makima": {"slopes": "makima"},
-}
+_FITS = {"monotone": {"monotone": True}} | {rule: {"slopes": rule} for rule in _RULES}
 
 
 def tensor_spline_coefficients(
@@ -585,18 +602,20 @@ def tensor_spline_coefficients(
     coefficients are fitted along ``y`` (with ``bc[1]``); by linearity this is
     the tensor-product interpolant, whatever the order. Each entry of ``bc`` is
     an end condition of :func:`cubic_spline`, a pair ``(left, right)`` of them,
-    or ``"monotone"``, ``"akima"``, ``"makima"`` for those slopes. The C2
+    or ``"monotone"`` or a ``slopes`` rule of :func:`cubic_spline`. The C2
     coefficients come from the knot second derivatives, as in
     :func:`cubic_spline_coefficients`: formed from the slopes, the highest
     coefficients carry one more power of ``1/h`` of rounding and the block of
     ``d_x^3 d_y^3`` loses a digit; a natural end has its second derivative set
     to zero exactly, since through the end slopes their rounding is amplified
-    by the cross block. A slope rule along ``y`` is not linear in the data, so
-    it is applied instead to the knot values and the x-slopes, the corner data
-    of a bicubic Hermite patch: the spline is then only C1 in ``x`` between the
-    y-knots, and swapping the axes of the data and of ``bc`` gives a different
-    interpolant. ``"clamped"`` sets the slope at its end to zero. A periodic
-    axis ignores the last row (``bc[0]``) or column (``bc[1]``) of ``f``.
+    by the cross block. A slope rule along ``y`` is applied to the knot values
+    and the x-slopes, the corner data of a bicubic Hermite patch. For the
+    linear rules ``"secant-mean"`` and ``"bessel"`` this is the tensor product;
+    the others are not linear in the data, so the spline is then only C1 in
+    ``x`` between the y-knots, and swapping the axes of the data and of ``bc``
+    gives a different interpolant. ``"clamped"`` sets the slope at its end to
+    zero. A periodic axis ignores the last row (``bc[0]``) or column
+    (``bc[1]``) of ``f``.
 
     Args:
         x, y: strictly increasing knots, shapes ``(nx,)`` and ``(ny,)``.
