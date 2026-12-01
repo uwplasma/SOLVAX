@@ -406,10 +406,10 @@ sol = sx.gcrot(apply, b, precond=precond, rtol=1e-12, fixed_precond=True)
 ```
 
 Float32 values passed to `sparse_solve` give float32 SuperLU/MUMPS factors the
-same way. On GPUs JAX's default float32 matmul precision may be TF32; set
-`jax.config.update("jax_default_matmul_precision", "highest")` (or keep the bands
-in float64 with `block_thomas_factor(..., factor_dtype=jnp.float32)`), or the
-preconditioner is only about three digits accurate. Measured with
+same way. The block-tridiagonal solvers request their block products at
+`jax.lax.Precision.HIGHEST`, so on GPUs, where JAX's default float32 matmul
+precision may be TF32, the float32 factors keep float32 accuracy instead of
+about three digits. Measured with
 `benchmarks/benchmark_gmres_ir.py`, 8 CPU cores and an RTX A4000: the float32
 preconditioner reaches 1e-12 in 9-21 GCROT iterations where two refinement sweeps
 stop between 1e-6 and 1e-11. It pays on the CPU only where the float64

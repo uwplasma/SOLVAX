@@ -32,6 +32,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import solvax as sx
 from solvax import low_rank_corrected, nystrom_preconditioner
 
 jax.config.update("jax_enable_x64", True)
@@ -297,3 +298,102 @@ def test_nystrom_shift_floor_is_inactive_in_exact_arithmetic():
     expected = spectrum[:numerical_rank]
     assert np.allclose(retained[:numerical_rank], expected, rtol=1e-8, atol=1e-12)
     assert np.all(retained[numerical_rank:] <= 1e-12)
+
+
+# ---------------------------------------------------------- block tridiagonal
+def _block_system(n_blocks=6, m=3, n_rhs=2):
+    """complex64 bands and a matrix right-hand side.
+
+    A matrix right-hand side makes every substitution product matrix-shaped, so
+    the guard sees the solves as well as the eliminations.
+    """
+    rng = np.random.default_rng(3)
+    z = rng.standard_normal((2, 3, n_blocks, m, m))
+    lower, diag, upper = (z[0] + 1j * z[1]).astype(np.complex64)
+    diag = diag + 4 * np.eye(m, dtype=np.complex64)
+    rhs = rng.standard_normal((n_blocks, m, n_rhs)).astype(np.complex64)
+    return tuple(map(jnp.asarray, (lower, diag, upper, rhs)))
+
+
+def _rows(lower, diag, upper):
+    return lambda k: (lower[k], diag[k], upper[k])
+
+
+def _scaled_coupling(params, k, z, *, which, transpose):
+    """A coupling that is not itself a dot, so only solvax's own dots appear."""
+    return params[0 if which == "lower" else 1][k] * z
+
+
+def _primal_and_transposed(factors, b):
+    return sx.block_thomas_solve(factors, b) + sx.block_thomas_solve(factors, b, transpose=True)
+
+
+_BLOCK_SOLVES = {
+    "thomas": lambda lo, d, up, b: _primal_and_transposed(sx.block_thomas_factor(lo, d, up), b),
+    "thomas normalized": lambda lo, d, up, b: _primal_and_transposed(
+        sx.block_thomas_factor(lo, d, up, normalized=True), b
+    ),
+    "cyclic reduction": lambda lo, d, up, b: _primal_and_transposed(
+        sx.block_cyclic_reduction_factor(lo, d, up, cutoff=2), b
+    ),
+    "generated": lambda lo, d, up, b: sx.block_thomas_solve(
+        sx.block_thomas_factor_fn(_rows(lo, d, up), d.shape[0], store_offdiagonals=False),
+        b,
+    ),
+    "block_thomas": sx.block_thomas,
+    "checkpointed": lambda lo, d, up, b: sx.block_thomas_checkpointed_fn(
+        _rows(lo, d, up), d.shape[0], b, 2
+    ),
+    "operator lu": lambda lo, d, up, b: sx.block_thomas_solve_ops(
+        sx.block_thomas_factor_ops(d, _scaled_coupling, (lo[:, 0, 0], up[:, 0, 0])), b
+    ),
+    "operator inverse": lambda lo, d, up, b: sx.block_thomas_solve_ops(
+        sx.block_thomas_factor_ops(
+            d, _scaled_coupling, (lo[:, 0, 0], up[:, 0, 0]), store="inverse"
+        ),
+        b,
+        transpose=True,
+    ),
+    "mixed precision": lambda lo, d, up, b: sx.mixed_precision_block_thomas(
+        lo, d, up, b, factor_dtype=jnp.complex64
+    ),
+    "residual": lambda lo, d, up, b: sx.block_tridiag_relative_residual(
+        lo, d, up, b, sx.block_tridiag_matvec(lo, d, up, b)
+    ),
+    "truncated": lambda lo, d, up, b: sx.block_thomas_truncated(
+        lo, d, up, b[:2], 2, adjoint_window=3
+    ),
+    "truncated fn": lambda lo, d, up, b: sx.block_thomas_truncated_fn(
+        lambda p, k: (p[0][k], p[1][k], p[2][k]), d.shape[0], b[:2], 2,
+        params=(lo, d, up), adjoint_window=3,
+    ),
+    "truncated fn with residual": lambda lo, d, up, b: sx.block_thomas_truncated_fn_with_residual(
+        lambda p, k: (p[0][k], p[1][k], p[2][k]), d.shape[0], b[:2], 2,
+        params=(lo, d, up), adjoint_window=3, residual_rhs_index=0,
+    )[0],
+    "selected tail": lambda lo, d, up, b: sx.block_thomas_selected_tail_fn(
+        _rows(lo, d, up), d.shape[0], b[:2], 2
+    ),
+    "localization profile": lambda lo, d, up, b: sx.localization_profile_fn(
+        _rows(lo, d, up), d.shape[0]
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_BLOCK_SOLVES))
+def test_block_solvers_pin_every_matrix_shaped_dot(name):
+    """Every block product, forward and reverse, is requested at HIGHEST.
+
+    Unpinned, XLA evaluates these batched and scanned block products in TF32 on
+    an RTX A4000: block Thomas and cyclic reduction then measured relative
+    errors of 2e-05 to 2e-04 in float32 and complex64, against 1e-07 to 5e-07
+    pinned or on CPU, for blocks of size 3 to 64.
+    """
+    solve = _BLOCK_SOLVES[name]
+    bands_and_rhs = _block_system()
+
+    def loss(*args):
+        return jnp.sum(jnp.abs(solve(*args)) ** 2)
+
+    jaxpr = jax.make_jaxpr(jax.value_and_grad(loss, argnums=(0, 1, 2, 3)))(*bands_and_rhs)
+    assert_matrix_dots_pinned(jaxpr.jaxpr, name)
