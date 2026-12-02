@@ -44,9 +44,41 @@ one. The test records zero collectives and checks the local batch size on an
 eight-device mesh.
 
 A `custom_linear_solve` in the local program needs `check_vma=False`.
-`sx.chunk_map(fun, xs, chunk_size=k, mesh=mesh)` does the same for per-item
-functions with any batch length: it pads an uneven tail by repeating the last
-item, evaluates those padded items, and trims their results.
+`sx.chunk_map(fun, xs, chunk_size=k, mesh=mesh, checkpoint=True)` does the same
+for per-item functions with any batch length while checkpointing each chunk
+(`jax.checkpoint`) so reverse-mode autodiff retains only one chunk of
+intermediates per device at a time.
+
+## Multi-node HPC startup
+
+Call `sx.initialize_distributed()` once at script startup before creating JAX
+arrays or meshes. On single-process CPU or single-node multi-GPU runs it is a
+no-op returning `(0, 1)`; under Slurm (`SLURM_NTASKS > 1`) or explicit
+`JAX_COORDINATOR_ADDRESS`, it initializes the JAX distributed runtime once and
+returns `(rank, world)`:
+
+```python
+import numpy as np
+import jax
+from jax.sharding import Mesh
+import solvax as sx
+
+rank, world = sx.initialize_distributed()
+mesh = Mesh(np.asarray(jax.devices(), dtype=object), ("d",))
+```
+
+- **Multi-core CPUs:** XLA threads across cores automatically; to expose
+  multiple logical host devices for sharding, set
+  `XLA_FLAGS="--xla_force_host_platform_device_count=4"`.
+- **Multi-node GPUs (Slurm / NERSC Perlmutter):** launch one process per GPU
+  and enable the interconnect NCCL plugin so multi-node collectives use RDMA
+  rather than TCP:
+
+```bash
+srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none \
+  shifter --module=gpu,nccl-cu13-plugin --image=nvcr.io/nvidia/jax:26.10-py3 \
+  python3 run_job.py
+```
 
 ## Independent Python tasks
 
