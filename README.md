@@ -314,6 +314,7 @@ page, which gives the arguments, return values and result fields.
 | `RK4_2` | Classical RK4 with an embedded midpoint estimate. |
 | `BS3_2` | Bogacki-Shampine 3(2) pair. |
 | `DOPRI5_4` | Dormand-Prince 5(4) pair. |
+| `DOPRI8_7` | Prince-Dormand 8(7) pair. |
 | `PAIRS` | Shipped tableaux by name. |
 
 ### [Propagators and matrix exponentials](https://solvax.readthedocs.io/en/latest/api/propagator.html)
