@@ -39,6 +39,12 @@ def advance(pair, n, t_end=2.0):
 
 @pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
 def test_observed_order_matches_tableau(pair):
+    if pair.order >= 8:
+        # 40 steps reach rounding here; on a longer horizon the linear oscillator shows about
+        # 8.8, as the z^9 coefficient of DOPRI8's stability polynomial is 0.9987/9!.
+        e1, e2 = advance(pair, 60, 30.0), advance(pair, 120, 30.0)
+        assert pair.order - 0.15 <= np.log2(e1 / e2) <= pair.order + 1
+        return
     e1, e2 = advance(pair, 40), advance(pair, 80)
     assert np.log2(e1 / e2) == pytest.approx(pair.order, abs=0.15)
 

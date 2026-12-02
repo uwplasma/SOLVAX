@@ -130,6 +130,7 @@ from solvax.nonlinear import (
 from solvax.ode import (
     BS3_2,
     DOPRI5_4,
+    DOPRI8_7,
     PAIRS,
     RK4_2,
     ERKPair,
@@ -496,6 +497,7 @@ __all__ = [
     "equilibrate",
     "BS3_2",
     "DOPRI5_4",
+    "DOPRI8_7",
     "PAIRS",
     "RK4_2",
     "ERKPair",
