@@ -285,17 +285,16 @@ def test_chunk_map_checkpoint_matches_vmap_and_shards_across_mesh():
     xs = jnp.linspace(0.1, 1.5, 11)
     scale = jnp.array(2.3)
 
+    def elem(s, x):
+        y = jnp.sin(s * x) + jnp.cos(x**2)
+        return y**2 + 0.5 * y
+
     def loss_vmap(a, s):
-        return jnp.sum(jax.vmap(lambda x: (jnp.sin(s * x) + jnp.cos(x**2)) ** 2 + 0.5 * (jnp.sin(s * x) + jnp.cos(x**2)))(a))
+        return jnp.sum(jax.vmap(lambda x: elem(s, x))(a))
 
     def loss_ckpt(a, s):
         return jnp.sum(
-            solvax.chunk_map(
-                lambda x: (jnp.sin(s * x) + jnp.cos(x**2)) ** 2 + 0.5 * (jnp.sin(s * x) + jnp.cos(x**2)),
-                a,
-                chunk_size=3,
-                checkpoint=True,
-            )
+            solvax.chunk_map(lambda x: elem(s, x), a, chunk_size=3, checkpoint=True)
         )
 
     v_ref, (gx_ref, gs_ref) = jax.value_and_grad(loss_vmap, argnums=(0, 1))(xs, scale)
@@ -309,11 +308,7 @@ def test_chunk_map_checkpoint_matches_vmap_and_shards_across_mesh():
     def loss_sharded(a, s):
         return jnp.sum(
             solvax.chunk_map(
-                lambda x: (jnp.sin(s * x) + jnp.cos(x**2)) ** 2 + 0.5 * (jnp.sin(s * x) + jnp.cos(x**2)),
-                a,
-                chunk_size=3,
-                mesh=mesh,
-                checkpoint=True,
+                lambda x: elem(s, x), a, chunk_size=3, mesh=mesh, checkpoint=True
             )
         )
 
@@ -335,5 +330,8 @@ def test_initialize_distributed_noop_and_slurm_dispatch(monkeypatch):
     assert calls == []
 
     monkeypatch.setenv("SLURM_NTASKS", "4")
-    assert solvax.initialize_distributed(coordinator_address="node0:1234", num_processes=4, process_id=0) == (0, 1)
+    got = solvax.initialize_distributed(
+        coordinator_address="node0:1234", num_processes=4, process_id=0
+    )
+    assert got == (0, 1)
     assert calls == [{"coordinator_address": "node0:1234", "num_processes": 4, "process_id": 0}]
