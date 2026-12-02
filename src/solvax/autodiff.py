@@ -89,6 +89,7 @@ import math
 import operator
 import os
 from collections.abc import Callable
+from functools import partial
 from typing import Literal
 
 import jax
@@ -246,6 +247,7 @@ def chunk_map(
     chunk_size: int | None = None,
     backend: Backend | None = None,
     mesh: Mesh | None = None,
+    checkpoint: bool = False,
     **kwargs,
 ) -> jax.Array:
     """Map ``fun`` over the leading axis of ``xs`` in fixed-size chunks.
@@ -277,6 +279,10 @@ def chunk_map(
             extra results are dropped, so the padded items are evaluated. Needs
             the native backend. Wrap the call in :func:`jax.jit` to reuse the
             compiled program.
+        checkpoint: if ``True``, wrap ``fun`` with :func:`jax.checkpoint`
+            (``prevent_cse=False``) so reverse-mode differentiation recomputes
+            each chunk's intermediates instead of retaining activations for
+            every chunk simultaneously. Needs the native backend.
 
     Returns:
         The stacked results, leading axis equal to ``len(xs)``.
@@ -288,17 +294,26 @@ def chunk_map(
         size = jnp.shape(jax.tree.leaves(xs)[0])[0]
         if size:
             return _sharded_map(
-                lambda local: chunk_map(fun, local, chunk_size=chunk_size, backend="native"),
+                lambda local: chunk_map(
+                    fun,
+                    local,
+                    chunk_size=chunk_size,
+                    backend="native",
+                    checkpoint=checkpoint,
+                ),
                 xs,
                 mesh,
             )
         backend = "native"
     if _resolve_backend(backend) == "adv":
+        if checkpoint:
+            raise ValueError("chunk_map(checkpoint=True) needs the native backend")
         return _adv().batch_vmap(fun, batch_size=chunk_size, **kwargs)(xs)
     _reject_adv_only(kwargs, "chunk_map")
+    body = partial(jax.checkpoint, prevent_cse=False)(fun) if checkpoint else fun
     if chunk_size is None:
-        return jax.vmap(fun)(xs)
-    return jax.lax.map(fun, xs, batch_size=int(chunk_size))
+        return jax.vmap(body)(xs)
+    return jax.lax.map(body, xs, batch_size=int(chunk_size))
 
 
 def auto_chunk_size(

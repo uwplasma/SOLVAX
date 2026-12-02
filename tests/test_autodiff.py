@@ -277,3 +277,63 @@ def test_auto_string_resolves_in_builder():
     x = jnp.asarray(np.random.default_rng(8).standard_normal(9))
     got = chunked_jacfwd(vector_fun, chunk_size="auto")(x)
     assert np.allclose(np.asarray(got), np.asarray(jax.jacfwd(vector_fun)(x)), atol=1e-12)
+
+
+def test_chunk_map_checkpoint_matches_vmap_and_shards_across_mesh():
+    import solvax
+
+    xs = jnp.linspace(0.1, 1.5, 11)
+    scale = jnp.array(2.3)
+
+    def loss_vmap(a, s):
+        return jnp.sum(jax.vmap(lambda x: (jnp.sin(s * x) + jnp.cos(x**2)) ** 2 + 0.5 * (jnp.sin(s * x) + jnp.cos(x**2)))(a))
+
+    def loss_ckpt(a, s):
+        return jnp.sum(
+            solvax.chunk_map(
+                lambda x: (jnp.sin(s * x) + jnp.cos(x**2)) ** 2 + 0.5 * (jnp.sin(s * x) + jnp.cos(x**2)),
+                a,
+                chunk_size=3,
+                checkpoint=True,
+            )
+        )
+
+    v_ref, (gx_ref, gs_ref) = jax.value_and_grad(loss_vmap, argnums=(0, 1))(xs, scale)
+    v_ck, (gx_ck, gs_ck) = jax.value_and_grad(loss_ckpt, argnums=(0, 1))(xs, scale)
+    np.testing.assert_allclose(v_ck, v_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gx_ck, gx_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gs_ck, gs_ref, rtol=1e-12, atol=1e-12)
+
+    mesh = jax.sharding.Mesh(np.asarray(jax.devices(), dtype=object), ("d",))
+
+    def loss_sharded(a, s):
+        return jnp.sum(
+            solvax.chunk_map(
+                lambda x: (jnp.sin(s * x) + jnp.cos(x**2)) ** 2 + 0.5 * (jnp.sin(s * x) + jnp.cos(x**2)),
+                a,
+                chunk_size=3,
+                mesh=mesh,
+                checkpoint=True,
+            )
+        )
+
+    v_sh, (gx_sh, gs_sh) = jax.jit(jax.value_and_grad(loss_sharded, argnums=(0, 1)))(xs, scale)
+    np.testing.assert_allclose(v_sh, v_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gx_sh, gx_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gs_sh, gs_ref, rtol=1e-12, atol=1e-12)
+
+
+def test_initialize_distributed_noop_and_slurm_dispatch(monkeypatch):
+    import solvax
+
+    for var in ("SLURM_NTASKS", "JAX_COORDINATOR_ADDRESS"):
+        monkeypatch.delenv(var, raising=False)
+    calls = []
+    monkeypatch.setattr(jax.distributed, "initialize", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(jax.distributed, "is_initialized", lambda: False, raising=False)
+    assert solvax.initialize_distributed() == (0, 1)
+    assert calls == []
+
+    monkeypatch.setenv("SLURM_NTASKS", "4")
+    assert solvax.initialize_distributed(coordinator_address="node0:1234", num_processes=4, process_id=0) == (0, 1)
+    assert calls == [{"coordinator_address": "node0:1234", "num_processes": 4, "process_id": 0}]

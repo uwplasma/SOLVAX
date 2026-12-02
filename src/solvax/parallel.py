@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import multiprocessing
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -271,3 +271,49 @@ def axis_inner_product(axis_name: str | tuple[str, ...], weights: Any = None):
         return jax.lax.psum(local, axis_name)
 
     return inner
+
+
+def initialize_distributed(
+    *,
+    coordinator_address: str | None = None,
+    num_processes: int | None = None,
+    process_id: int | None = None,
+    local_device_ids: int | Sequence[int] | None = None,
+) -> tuple[int, int]:
+    """Initialize multi-process JAX when running under an HPC launcher.
+
+    Call once at process startup, before any JAX computation creates a backend
+    client. On a single-process run with no distributed environment variables
+    and no explicit coordinator arguments, this is a no-op returning ``(0, 1)``.
+    When ``SLURM_NTASKS`` is greater than 1, ``JAX_COORDINATOR_ADDRESS`` is
+    set, or ``coordinator_address`` / ``num_processes > 1`` is passed, this
+    delegates to :func:`jax.distributed.initialize` (idempotently).
+
+    Args:
+        coordinator_address: Optional ``host:port`` of process 0.
+        num_processes: Optional total number of processes.
+        process_id: Optional rank of this process in ``[0, num_processes)``.
+        local_device_ids: Optional device index or sequence of indices visible
+            to this process.
+
+    Returns:
+        ``(process_index, process_count)`` as a pair of ``int`` values.
+    """
+    slurm_tasks = os.environ.get("SLURM_NTASKS", "")
+    has_slurm = slurm_tasks.isdecimal() and int(slurm_tasks) > 1
+    has_coord = bool(coordinator_address or os.environ.get("JAX_COORDINATOR_ADDRESS"))
+    has_multi = num_processes is not None and int(num_processes) > 1
+    if has_slurm or has_coord or has_multi:
+        already = bool(getattr(jax.distributed, "is_initialized", lambda: False)())
+        if not already:
+            kwargs: dict[str, Any] = {}
+            if coordinator_address is not None:
+                kwargs["coordinator_address"] = coordinator_address
+            if num_processes is not None:
+                kwargs["num_processes"] = int(num_processes)
+            if process_id is not None:
+                kwargs["process_id"] = int(process_id)
+            if local_device_ids is not None:
+                kwargs["local_device_ids"] = local_device_ids
+            jax.distributed.initialize(**kwargs)
+    return int(jax.process_index()), int(jax.process_count())
