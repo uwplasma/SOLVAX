@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import multiprocessing
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -271,51 +271,3 @@ def axis_inner_product(axis_name: str | tuple[str, ...], weights: Any = None):
         return jax.lax.psum(local, axis_name)
 
     return inner
-
-
-def initialize_distributed(
-    *,
-    coordinator_address: str | None = None,
-    num_processes: int | None = None,
-    process_id: int | None = None,
-    local_device_ids: int | Sequence[int] | None = None,
-) -> tuple[int, int]:
-    """Start multi-process JAX when this process is one task of a parallel step.
-
-    Call it first, before any JAX computation: JAX refuses to start the
-    distributed runtime once a backend exists. It is a no-op returning
-    ``(0, 1)`` unless one of these holds:
-
-    - ``srun`` or ``mpirun`` launched more than one task
-      (``SLURM_STEP_NUM_TASKS`` or ``OMPI_COMM_WORLD_SIZE`` above 1). A plain
-      ``python`` in a batch script is one task whatever ``SLURM_NTASKS`` says,
-      so it stays single-process.
-    - a coordinator is given, as an argument or in ``JAX_COORDINATOR_ADDRESS``;
-      ``num_processes`` and ``process_id`` then come from the arguments or from
-      ``JAX_NUM_PROCESSES`` and ``JAX_PROCESS_ID``.
-
-    Under Slurm each task takes the GPU whose index is its ``SLURM_LOCALID``;
-    launch one task per GPU with ``--gpu-bind=none``. CPU tasks exchange data
-    through Gloo. A second call returns the same pair without starting again.
-
-    Returns:
-        ``(process_index, process_count)``.
-    """
-    env = os.environ
-    tasks = env.get("SLURM_STEP_NUM_TASKS") or env.get("OMPI_COMM_WORLD_SIZE") or "1"
-    coordinator_address = coordinator_address or env.get("JAX_COORDINATOR_ADDRESS")
-    if coordinator_address:
-        num_processes = num_processes or int(env.get("JAX_NUM_PROCESSES", 0)) or None
-        if process_id is None and "JAX_PROCESS_ID" in env:
-            process_id = int(env["JAX_PROCESS_ID"])
-    several = (tasks.isdecimal() and int(tasks) > 1) or (num_processes or 1) > 1
-    if (several or coordinator_address) and not jax.distributed.is_initialized():
-        jax.config.update("jax_cpu_collectives_implementation", "gloo")
-        given = {
-            "coordinator_address": coordinator_address,
-            "num_processes": num_processes,
-            "process_id": process_id,
-            "local_device_ids": local_device_ids,
-        }
-        jax.distributed.initialize(**{k: v for k, v in given.items() if v is not None})
-    return int(jax.process_index()), int(jax.process_count())

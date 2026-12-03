@@ -318,37 +318,25 @@ def test_chunk_map_checkpoint_matches_vmap_and_shards_across_mesh():
     np.testing.assert_allclose(gs_sh, gs_ref, rtol=1e-12, atol=1e-12)
 
 
-def test_initialize_distributed_starts_only_for_a_parallel_step(monkeypatch):
+def test_chunk_map_checkpoint_lowers_reverse_mode_temporary_memory():
     import solvax
 
-    names = "SLURM_NTASKS SLURM_STEP_NUM_TASKS OMPI_COMM_WORLD_SIZE".split()
-    names += "JAX_COORDINATOR_ADDRESS JAX_NUM_PROCESSES JAX_PROCESS_ID".split()
-    for var in names:
-        monkeypatch.delenv(var, raising=False)
-    calls, started = [], [False]
-    monkeypatch.setattr(jax.distributed, "initialize", lambda **kw: calls.append(kw))
-    monkeypatch.setattr(jax.distributed, "is_initialized", lambda: started[0])
-    # A batch script's own python is one task, whatever the allocation holds.
-    monkeypatch.setenv("SLURM_NTASKS", "8")
-    assert solvax.initialize_distributed() == (0, 1)
-    assert calls == []
-    # srun and mpirun name the step's task count; JAX reads the rest from them.
-    for var in ("SLURM_STEP_NUM_TASKS", "OMPI_COMM_WORLD_SIZE"):
-        monkeypatch.setenv(var, "4")
-        solvax.initialize_distributed()
-        monkeypatch.delenv(var)
-    assert calls == [{}, {}]
-    # A bare coordinator needs the count and the rank, from the environment here.
-    monkeypatch.setenv("JAX_COORDINATOR_ADDRESS", "node0:1234")
-    monkeypatch.setenv("JAX_NUM_PROCESSES", "4")
-    monkeypatch.setenv("JAX_PROCESS_ID", "0")
-    solvax.initialize_distributed(local_device_ids=0)
-    assert calls[2] == {
-        "coordinator_address": "node0:1234",
-        "num_processes": 4,
-        "process_id": 0,
-        "local_device_ids": 0,
-    }
-    started[0] = True  # a second call does not start the runtime again
-    assert solvax.initialize_distributed() == (0, 1)
-    assert len(calls) == 3
+    xs = jnp.full((64, 64), 0.1)
+    weight = jnp.ones((64, 64)) / 64.0
+
+    def elem(s, x):
+        for _ in range(8):
+            x = jnp.sin(s * x) @ weight + x
+        return jnp.sum(x**2)
+
+    def temporary_bytes(checkpoint):
+        def loss(a, s):
+            mapped = solvax.chunk_map(
+                lambda x: elem(s, x), a, chunk_size=8, checkpoint=checkpoint
+            )
+            return jnp.sum(mapped)
+
+        compiled = jax.jit(jax.grad(loss, argnums=(0, 1))).lower(xs, jnp.array(1.1)).compile()
+        return compiled.memory_analysis().temp_size_in_bytes
+
+    assert temporary_bytes(True) < 0.5 * temporary_bytes(False)
