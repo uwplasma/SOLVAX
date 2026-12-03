@@ -59,6 +59,18 @@ list, task count, rank, coordinator port), so no arguments are needed.
 `chunk_map(..., mesh=mesh, checkpoint=True)` then shards over `jax.devices()` of
 all processes.
 
+```bash
+srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none python run.py
+```
+
+Each task takes the GPU with index `SLURM_LOCALID`, so every task must see all
+GPUs of its node (`--gpu-bind=none`). Call it only inside a launched step of
+several tasks: in the batch shell of an allocation, without `srun`, it waits for
+tasks that never start. CPU tasks also need
+`jax.config.update("jax_cpu_collectives_implementation", "gloo")` before the
+call. Checked on Perlmutter with 4 to 16 GPU tasks on 1 to 4 nodes and with 4
+CPU tasks on 2 nodes.
+
 `checkpoint=True` lowers reverse-mode memory only together with `chunk_size`.
 It stores each item's inputs for the backward pass and recomputes the
 intermediates, which costs about 1.5 times the run time. A test compares the
