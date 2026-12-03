@@ -56,27 +56,45 @@ algorithm of :class:`scipy.interpolate.PchipInterpolator`. It is C1 only, and on
 monotone data it cannot overshoot. ``slopes="akima"`` takes the slopes of Akima,
 *J. ACM* 17 (1970) 589, with his end extension (two secants beyond each end,
 continued linearly), and ``slopes="makima"`` the modified weights of Moler and
-Ionita (2019): the rules of :class:`scipy.interpolate.Akima1DInterpolator`,
-including its fallback to the mean secant where both weights are below 1e-9
-of their largest value (taken per data column here, over all of them in SciPy).
-An array ``slopes`` gives the knot slopes directly, a C1 Hermite spline as
-:class:`scipy.interpolate.CubicHermiteSpline`.
+Ionita (2019): the rules of :class:`scipy.interpolate.Akima1DInterpolator`.
+Where both Akima weights are below 1e-9 of their largest value (taken per data
+column here, over all of them in SciPy) the slope is Akima's own fallback, the
+mean of the two secants next to the knot; SciPy takes the mean of the two
+outer secants, and the values differ by less than that threshold. There, on
+four equal secants for instance, the slope is continuous but not
+differentiable in the data: finite differences in single knot values do not
+agree with any derivative. Automatic differentiation gives the derivative of
+the fallback. On a run of equal secants this is the derivative of makima, and
+of Akima with weights ``sqrt(w**2 + eps**2)`` for any ``eps > 0``; along any
+perturbation that adds a linear function to the data it is exact. Use
+``"makima"`` where derivatives matter.
+
+``slopes="secant-mean"`` takes the mean of the two secants at each knot and
+the one secant at an end; on equal spacings this is the Catmull-Rom slope, on
+unequal ones it is first-order accurate. ``slopes="bessel"`` takes the slope of
+the parabola through the knot and its two neighbours, and of the parabola
+through the three end knots at an end (Bessel's slope, de Boor 2001, chapter
+IV): second-order accurate, it reproduces any quadratic. Both are linear in the
+data, so complex data are allowed. An array ``slopes`` gives the knot slopes
+directly, a C1 Hermite spline as :class:`scipy.interpolate.CubicHermiteSpline`.
 
 Knots lie on the leading axis of ``y``; trailing axes are independent data
 sets that share the knots and are fitted in one solve. Outside the knots a
-non-periodic spline continues the cubic of the end interval. Everything is
-written in ``jax.numpy`` and the tridiagonal solves of :mod:`solvax.tridiagonal`,
-so fit and evaluation compose with ``jit``, ``vmap``, ``jvp`` and ``grad`` with
-respect to the knots, the data and the evaluation points.
+non-periodic spline continues the cubic of the end interval, or gives NaN
+with ``extrapolate=False``. Everything is written in ``jax.numpy`` and the
+tridiagonal solves of :mod:`solvax.tridiagonal`, so fit and evaluation compose
+with ``jit``, ``vmap``, ``jvp`` and ``grad`` with respect to the knots, the
+data and the evaluation points.
 :func:`cubic_spline_integrate` gives the exact integral between two limits.
 
 Knots must be real and strictly increasing; this is checked when ``x`` is
 concrete and not inside a trace, where repeated or unsorted knots give NaN or
-an undefined result. Data may be complex (except with ``monotone=True``);
-the knots and points stay real. With knot spacings that differ by a factor
-of 1e6 the values agree with SciPy to about 4e-10 of the data scale for every
-end condition on 16 or more knots, and for all but not-a-knot on fewer; the
-not-a-knot end rows lose more on few knots, up to 1e-4 on four.
+an undefined result. Data may be complex (except with ``monotone=True`` and
+the Akima slopes); the knots and points stay real. With knot spacings that
+differ by a factor of 1e6 the values agree with SciPy to about 4e-10 of the
+data scale for every end condition on 16 or more knots, and for all but
+not-a-knot on fewer; the not-a-knot end rows lose more on few knots, up to
+1e-4 on four.
 """
 
 from __future__ import annotations
@@ -170,7 +188,23 @@ def _akima_slopes(d: jax.Array, modified: bool) -> jax.Array:
     f12 = f1 + f2
     ok = f12 > 1e-9 * jnp.max(f12, axis=0)
     weighted = m[1:-2] + f2 / jnp.where(ok, f12, 1.0) * (m[2:-1] - m[1:-2])
-    return jnp.where(ok, weighted, 0.5 * (m[3:] + m[:-3]))
+    return jnp.where(ok, weighted, 0.5 * (m[1:-2] + m[2:-1]))
+
+
+def _bessel_slopes(h: jax.Array, d: jax.Array) -> jax.Array:
+    """Slope of the parabola through each knot and its neighbours, and through
+    the three end knots at the ends."""
+    w0, w1 = h[1:] / (h[:-1] + h[1:]), h[:-1] / (h[:-1] + h[1:])
+    mid = _column(w0, d.ndim) * d[:-1] + _column(w1, d.ndim) * d[1:]
+    return jnp.concatenate([2 * d[:1] - mid[:1], mid, 2 * d[-1:] - mid[-1:]])
+
+
+_RULES = {
+    "akima": lambda h, d: _akima_slopes(d, False),
+    "makima": lambda h, d: _akima_slopes(d, True),
+    "secant-mean": lambda h, d: jnp.concatenate([d[:1], 0.5 * (d[:-1] + d[1:]), d[-1:]]),
+    "bessel": _bessel_slopes,
+}
 
 
 def cubic_spline(
@@ -200,9 +234,10 @@ def cubic_spline(
             arrays of the batch shape.
         monotone: Fritsch-Carlson (PCHIP) slopes instead of a C2 spline;
             ``bc`` must then be left at its default and is not used.
-        slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data), or
-            the knot slopes themselves, shape of ``y``; ``bc`` and ``monotone``
-            must then be left at their defaults.
+        slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data),
+            ``"secant-mean"`` or ``"bessel"`` for those local rules, or the
+            knot slopes themselves, shape of ``y``; ``bc`` and ``monotone``
+            must then be left at their defaults. Two knots give the line.
 
     Returns:
         A :class:`CubicSpline` for :func:`cubic_spline_evaluate`.
@@ -219,7 +254,8 @@ def cubic_spline(
         raise ValueError("knots must be real")
     dtype = jnp.result_type(x, y)
     y = jnp.asarray(y, dtype)
-    if (monotone or isinstance(slopes, str)) and jnp.iscomplexobj(y):
+    nonlinear = monotone or isinstance(slopes, str) and slopes in ("akima", "makima")
+    if nonlinear and jnp.iscomplexobj(y):
         raise ValueError("monotone=True and Akima slopes need real data")
     n = x.shape[0]
     if x.ndim != 1 or y.shape[:1] != (n,):
@@ -230,8 +266,8 @@ def cubic_spline(
         raise ValueError(
             "monotone=True and slopes take no boundary condition and exclude each other"
         )
-    if isinstance(slopes, str) and slopes not in ("akima", "makima"):
-        raise ValueError(f"unknown slopes {slopes!r}; expected 'akima', 'makima' or an array")
+    if isinstance(slopes, str) and slopes not in _RULES:
+        raise ValueError(f"unknown slopes {slopes!r}; expected one of {tuple(_RULES)} or an array")
     periodic = ends[0] == "periodic"
     if n < 2 or (periodic and n < 4):
         raise ValueError(f"bc={bc!r} needs at least {4 if periodic else 2} knots")
@@ -245,15 +281,12 @@ def cubic_spline(
         return CubicSpline(x, y, jnp.broadcast_to(jnp.asarray(slopes, dtype), y.shape), zero, c2)
     if (n == 2 and "clamped" not in ends) or (n == 3 and default and smooth):
         # Line or parabola through the data: its slope at a knot is a weighted secant.
-        if n == 2:
-            return CubicSpline(x, y, jnp.concatenate([d, d]), zero, c2)
-        w0, w1 = h[1] / (h[0] + h[1]), h[0] / (h[0] + h[1])
-        mid = w0 * d[0] + w1 * d[1]
-        s = jnp.stack([2 * d[0] - mid, mid, 2 * d[1] - mid])
+        s = jnp.concatenate([d, d]) if n == 2 else _bessel_slopes(h, d)
         return CubicSpline(x, y, s, zero, c2)
-    if monotone or slopes is not None:
-        s = _pchip_slopes(h, d) if monotone else _akima_slopes(d, slopes == "makima")
-        return CubicSpline(x, y, s, zero, c2)
+    if isinstance(slopes, str):
+        return CubicSpline(x, y, _RULES[slopes](h, d), zero, c2)
+    if monotone:
+        return CubicSpline(x, y, _pchip_slopes(h, d), zero, c2)
     if periodic:
         hl, hr = jnp.roll(h, 1), h  # widths left and right of knots 0 .. n-2
         dl, dr = jnp.roll(d, 1, axis=0), d
@@ -297,6 +330,7 @@ def cubic_spline_evaluate(
     *,
     derivative: int | tuple[int, ...] = 0,
     uniform: bool = False,
+    extrapolate: bool = True,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Value (``derivative=0``), first or second derivative of a spline.
 
@@ -314,6 +348,10 @@ def cubic_spline_evaluate(
             the knots and beyond the ends too, unlike the plain floor of
             :func:`piecewise_cubic_evaluate`. Checked when ``x`` is
             concrete; under a trace a non-uniform grid gives wrong values.
+        extrapolate: false gives NaN at points outside ``[x[0], x[-1]]``, as
+            SciPy's ``extrapolate=False``; their gradients are zero, and those
+            of the other points are unchanged. A periodic spline always wraps,
+            unlike SciPy's.
 
     Returns:
         Array (or tuple of arrays) of shape ``points.shape + batch``. A periodic spline is
@@ -325,13 +363,11 @@ def cubic_spline_evaluate(
     """
     _check_orders(derivative)
     i, u, (y0, s0, c2, c3) = _locate(spline, points, uniform)
-    if isinstance(derivative, tuple):
-        return tuple(_horner(k, (c3, c2, s0, y0), u) for k in derivative)
-    if derivative == 0:
-        return y0 + u * (s0 + u * (c2 + u * c3))
-    if derivative == 1:
-        return s0 + u * (2.0 * c2 + 3.0 * u * c3)
-    return 2.0 * c2 + 6.0 * u * c3
+    orders = derivative if isinstance(derivative, tuple) else (derivative,)
+    values = tuple(_horner(k, (c3, c2, s0, y0), u) for k in orders)
+    if not extrapolate:
+        values = _within(values, _inside(spline.x, points, spline.period > 0))
+    return values if isinstance(derivative, tuple) else values[0]
 
 
 def _check_orders(derivative) -> None:
@@ -349,6 +385,18 @@ def _horner(k: int, c, u):
     if k == 1:
         return c1 + u * (2.0 * c2 + 3.0 * u * c3)
     return 2.0 * c2 + 6.0 * u * c3
+
+
+def _inside(x, points, periodic) -> jax.Array:
+    """Whether each point lies in ``[x[0], x[-1]]``; true everywhere on a periodic axis."""
+    x = jnp.asarray(x)
+    p = jnp.asarray(points, x.dtype)
+    return periodic | ((p >= x[0]) & (p <= x[-1]))
+
+
+def _within(values: tuple, inside: jax.Array) -> tuple:
+    """NaN at the points outside: a select, so their cotangents are zero."""
+    return tuple(jnp.where(_column(inside, v.ndim), v, jnp.nan) for v in values)
 
 
 def _interval(
@@ -518,6 +566,7 @@ def piecewise_cubic_evaluate(
     derivative: int | tuple[int, ...] = 0,
     uniform: bool = False,
     periodic: bool = False,
+    extrapolate: bool = True,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Evaluate stored interval coefficients, as returned by :func:`cubic_spline_coefficients`.
 
@@ -535,6 +584,7 @@ def piecewise_cubic_evaluate(
             floor to the interval of the search.
         periodic: reduce the points into ``[x[0], x[-1])``, period
             ``x[-1] - x[0]``; otherwise the end cubics continue beyond the knots.
+        extrapolate: as in :func:`cubic_spline_evaluate`.
 
     Returns:
         Array (or tuple) of shape ``points.shape + batch``.
@@ -546,6 +596,8 @@ def piecewise_cubic_evaluate(
     values = tuple(
         _horner(k, c, u) for k in (derivative if isinstance(derivative, tuple) else (derivative,))
     )
+    if not extrapolate:
+        values = _within(values, _inside(x, points, periodic))
     return values if isinstance(derivative, tuple) else values[0]
 
 
@@ -559,11 +611,7 @@ def _index(x: jax.Array, points: jax.Array, uniform: bool, periodic: bool):
     return i, p - x[i]
 
 
-_FITS = {
-    "monotone": {"monotone": True},
-    "akima": {"slopes": "akima"},
-    "makima": {"slopes": "makima"},
-}
+_FITS = {"monotone": {"monotone": True}} | {rule: {"slopes": rule} for rule in _RULES}
 
 
 def tensor_spline_coefficients(
@@ -575,18 +623,20 @@ def tensor_spline_coefficients(
     coefficients are fitted along ``y`` (with ``bc[1]``); by linearity this is
     the tensor-product interpolant, whatever the order. Each entry of ``bc`` is
     an end condition of :func:`cubic_spline`, a pair ``(left, right)`` of them,
-    or ``"monotone"``, ``"akima"``, ``"makima"`` for those slopes. The C2
+    or ``"monotone"`` or a ``slopes`` rule of :func:`cubic_spline`. The C2
     coefficients come from the knot second derivatives, as in
     :func:`cubic_spline_coefficients`: formed from the slopes, the highest
     coefficients carry one more power of ``1/h`` of rounding and the block of
     ``d_x^3 d_y^3`` loses a digit; a natural end has its second derivative set
     to zero exactly, since through the end slopes their rounding is amplified
-    by the cross block. A slope rule along ``y`` is not linear in the data, so
-    it is applied instead to the knot values and the x-slopes, the corner data
-    of a bicubic Hermite patch: the spline is then only C1 in ``x`` between the
-    y-knots, and swapping the axes of the data and of ``bc`` gives a different
-    interpolant. ``"clamped"`` sets the slope at its end to zero. A periodic
-    axis ignores the last row (``bc[0]``) or column (``bc[1]``) of ``f``.
+    by the cross block. A slope rule along ``y`` is applied to the knot values
+    and the x-slopes, the corner data of a bicubic Hermite patch. For the
+    linear rules ``"secant-mean"`` and ``"bessel"`` this is the tensor product;
+    the others are not linear in the data, so the spline is then only C1 in
+    ``x`` between the y-knots, and swapping the axes of the data and of ``bc``
+    gives a different interpolant. ``"clamped"`` sets the slope at its end to
+    zero. A periodic axis ignores the last row (``bc[0]``) or column
+    (``bc[1]``) of ``f``.
 
     Args:
         x, y: strictly increasing knots, shapes ``(nx,)`` and ``(ny,)``.
@@ -627,6 +677,7 @@ def piecewise_bicubic_evaluate(
     derivative: tuple = (0, 0),
     uniform: tuple[bool, bool] = (False, False),
     periodic: tuple[bool, bool] = (False, False),
+    extrapolate: bool = True,
 ) -> jax.Array | tuple[jax.Array, ...]:
     """Evaluate :func:`tensor_spline_coefficients` or a mixed partial derivative.
 
@@ -638,6 +689,8 @@ def piecewise_bicubic_evaluate(
         derivative: ``(i, j)`` for ``d^(i+j) / dx^i dy^j`` with ``i, j`` in
             0, 1, 2, or a tuple of such pairs, evaluated from one search.
         uniform, periodic: per axis, as in :func:`piecewise_cubic_evaluate`.
+        extrapolate: false gives NaN where a point is outside the knots of a
+            non-periodic axis, as in :func:`cubic_spline_evaluate`.
 
     Returns:
         Array (or tuple) of the broadcast shape of the points plus ``batch``.
@@ -659,4 +712,7 @@ def piecewise_bicubic_evaluate(
         _horner(b, jnp.unstack(along_x[a], axis=1), v.reshape(-1, 1)).reshape(u.shape + batch)
         for a, b in pairs
     )
+    if not extrapolate:
+        inside = _inside(x, px, periodic[0]) & _inside(y, py, periodic[1])
+        values = _within(values, inside)
     return values if isinstance(derivative[0], tuple) else values[0]
