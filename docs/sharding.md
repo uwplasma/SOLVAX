@@ -73,10 +73,21 @@ CPU tasks on 2 nodes.
 
 `checkpoint=True` lowers reverse-mode memory only together with `chunk_size`.
 It stores each item's inputs for the backward pass and recomputes the
-intermediates, which costs about 1.5 times the run time. A test compares the
-compiled temporary memory of the gradient with and without it. On one
-measured case the peak memory fell from 608 to 309 MB while the time rose from
-0.85 to 1.32 s; that measurement has no script in the repository.
+intermediates, which costs a second forward evaluation. A test compares the
+compiled temporary memory of the gradient with and without it.
+`benchmarks/benchmark_chunk_map_checkpoint.py` times it. On one RTX A4000, 16384
+items of 12 matrix-vector layers of width 512, chunks of 512, `value_and_grad`:
+
+| dtype | `checkpoint` | warm time | compiled temporary memory |
+|---|---|---|---|
+| float32 | False | 31 ms | 830 MB |
+| float32 | True | 37 ms | 30 MB |
+| float64 | False | 0.71 s | 1659 MB |
+| float64 | True | 1.07 s | 57 MB |
+
+The time cost is 1.2 times in float32 and 1.5 times in float64. On a 36-core CPU
+the same case with 4096 items of width 256 in float64 took 0.58 s without and
+0.52 s with `checkpoint`, so the factor depends on the device.
 
 ## Independent Python tasks
 
