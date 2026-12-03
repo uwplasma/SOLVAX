@@ -1,3 +1,5 @@
+from fractions import Fraction
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -73,6 +75,21 @@ def test_stability_polynomial_on_the_linear_test_equation(pair):
     assert abs(rk[p + 1] - taylor[p + 1]) > 1e-3 * taylor[p + 1]  # the order is not higher
     if pair is DOPRI5_4:
         np.testing.assert_allclose(rk[6:], [1 / 600, *[0.0] * 9], rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
+def test_update_rounds_y_once(pair):
+    # y + h sum_i b_i k_i with the increment summed first is within about half an ulp of y
+    # of the exact value; adding the terms to y one at a time reached 2.9 ulp.
+    rng = np.random.default_rng(0)
+    y, k = rng.uniform(1.0, 2.0, 256), rng.uniform(-1.0, 1.0, 256)
+    h = 2.0**-6  # t = c_i h is exact, so the stage values k (1 + t) are reproduced bitwise
+    y_new = np.asarray(erk_step(lambda t, _: k * (1.0 + t), 0.0, jnp.asarray(y), h, pair)[0])
+    stages = [k * (1.0 + c * h) for c in pair.c]
+    for j in range(y.size):
+        increment = sum(Fraction(b) * Fraction(s[j]) for b, s in zip(pair.b, stages, strict=True))
+        exact = Fraction(y[j]) + Fraction(h) * increment
+        assert abs(Fraction(y_new[j]) - exact) <= 0.55 * Fraction(np.spacing(y_new[j]))
 
 
 @pytest.mark.parametrize("pair", [BS3_2, DOPRI5_4])
