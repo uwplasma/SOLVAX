@@ -236,9 +236,10 @@ root = sx.root_solve(
 linearized system $g(v)=y$, where `g` is a Jacobian-vector product at the root.
 The default uses scalar division for scalar roots, a dense Jacobian for vectors
 of at most `dense_limit` unknowns (1024, `solvax.implicit.DENSE_TANGENT_LIMIT`),
-and above that unpreconditioned restarted GMRES (cycle of 50, 40 restarts,
-relative residual `max(1e-10, 100 eps)`), so no `n x n` buffer is formed. The
-limit is not a cost crossover; it keeps the dense solve, which never gives NaN
+built eight rows at a time so that its scratch memory is that of eight
+linearizations whatever `n` is, and above that unpreconditioned restarted
+GMRES (cycle of 50, 40 restarts, relative residual `max(1e-10, 100 eps)`), so
+no `n x n` buffer is formed. The limit is not a cost crossover; it keeps the dense solve, which never gives NaN
 on a nonsingular Jacobian, where it is affordable: on a well-conditioned
 Jacobian GMRES is already cheaper at 512 unknowns, but unpreconditioned GMRES
 fails on hard Jacobians (a random non-normal one of condition 1e2 is enough),
