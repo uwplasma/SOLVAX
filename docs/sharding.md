@@ -60,21 +60,37 @@ returns `(rank, world)`:
 ```python
 import numpy as np
 import jax
-from jax.sharding import Mesh
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import solvax as sx
 
 rank, world = sx.initialize_distributed()
 mesh = Mesh(np.asarray(jax.devices(), dtype=object), ("d",))
+
+# On multi-process runs, promote host arrays to global JAX arrays before jit:
+def to_global(arr):
+    if world == 1:
+        return jax.device_put(arr, NamedSharding(mesh, P()))
+    return jax.make_array_from_process_local_data(NamedSharding(mesh, P()), arr)
+
+out = sx.chunk_map(fn, to_global(xs), chunk_size=1024, mesh=mesh, checkpoint=True)
 ```
 
-- **Multi-core CPUs:** XLA threads across cores automatically; to expose
-  multiple logical host devices for sharding, set
-  `XLA_FLAGS="--xla_force_host_platform_device_count=4"`.
-- **Multi-node GPUs (Slurm / NERSC Perlmutter):** launch one process per GPU
-  and enable the interconnect NCCL plugin so multi-node collectives use RDMA
-  rather than TCP:
+Key parameters and environment settings for HPC and multi-device runs:
+
+| Parameter / Setting | Role & Recommended Value |
+|---|---|
+| `sx.chunk_map(..., chunk_size=, mesh=, checkpoint=True)` | `chunk_size` caps per-device working set; `mesh` shards axis 0 across devices; `checkpoint=True` bounds reverse-mode AD VRAM to one chunk per device. |
+| `sx.initialize_distributed(coordinator_address=, num_processes=, process_id=, local_device_ids=)` | All args optional; auto-detects `SLURM_NTASKS > 1` or `JAX_COORDINATOR_ADDRESS` and returns `(rank, world)`. |
+| `sx.pcg(..., single_reduction=True)` | Fuses inner-product collectives (3→2 primal, 6→4 adjoint), halving multi-node latency per iteration. |
+| `sx.map_independent(..., workers=None, executor="thread")` | `workers=None` uses `sx.available_cpus()` (honors Slurm/cgroup/affinity); `"thread"` overlaps XLA, `"process"` uses `spawn`. |
+| `XLA_FLAGS="--xla_force_host_platform_device_count=N"` | Exposes `N` logical CPU devices before importing JAX (on multi-core CPUs without GPUs). |
+| `JAX_ENABLE_X64=1`, `XLA_PYTHON_CLIENT_PREALLOCATE=false` | Enables float64 across ranks and avoids OOM when multiple processes share GPUs. |
+| `--module=gpu,nccl-cu13-plugin` (Perlmutter Shifter) | Enables Slingshot-11 RDMA collectives; omitting it falls back to TCP. |
+
+Multi-node Slurm launch (one process per GPU):
 
 ```bash
+export JAX_ENABLE_X64=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
 srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none \
   shifter --module=gpu,nccl-cu13-plugin --image=nvcr.io/nvidia/jax:26.10-py3 \
   python3 run_job.py
