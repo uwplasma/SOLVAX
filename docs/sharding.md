@@ -45,17 +45,22 @@ eight-device mesh.
 
 A `custom_linear_solve` in the local program needs `check_vma=False`.
 `sx.chunk_map(fun, xs, chunk_size=k, mesh=mesh, checkpoint=True)` does the same
-for per-item functions with any batch length while checkpointing each chunk
-(`jax.checkpoint`) so reverse-mode autodiff retains only one chunk of
-intermediates per device at a time.
+for per-item functions with any batch length: it pads an uneven tail by
+repeating the last item, evaluates those padded items, and trims their
+results. `checkpoint=True` wraps each item in `jax.checkpoint`, so reverse mode
+stores the items' inputs and recomputes their intermediates instead of keeping
+every item's.
 
 ## Multi-node HPC startup
 
-Call `sx.initialize_distributed()` once at script startup before creating JAX
-arrays or meshes. On single-process CPU or single-node multi-GPU runs it is a
-no-op returning `(0, 1)`; under Slurm (`SLURM_NTASKS > 1`) or explicit
-`JAX_COORDINATOR_ADDRESS`, it initializes the JAX distributed runtime once and
-returns `(rank, world)`:
+Call `sx.initialize_distributed()` first in the script, before any JAX
+computation: JAX cannot start its distributed runtime once a backend exists.
+It returns `(rank, world)` and does nothing, returning `(0, 1)`, unless `srun`
+or `mpirun` launched more than one task (`SLURM_STEP_NUM_TASKS` or
+`OMPI_COMM_WORLD_SIZE` above 1) or a coordinator is given. A plain `python` in
+a batch script is one task whatever `SLURM_NTASKS` says, so it stays
+single-process. Without a launcher, set `JAX_COORDINATOR_ADDRESS`,
+`JAX_NUM_PROCESSES` and `JAX_PROCESS_ID` on every process.
 
 ```python
 import numpy as np
@@ -80,7 +85,7 @@ Key parameters and environment settings for HPC and multi-device runs:
 | Parameter / Setting | Role & Recommended Value |
 |---|---|
 | `sx.chunk_map(..., chunk_size=, mesh=, checkpoint=True)` | `chunk_size` caps per-device working set; `mesh` shards axis 0 across devices; `checkpoint=True` bounds reverse-mode AD VRAM to one chunk per device. |
-| `sx.initialize_distributed(coordinator_address=, num_processes=, process_id=, local_device_ids=)` | All args optional; auto-detects `SLURM_NTASKS > 1` or `JAX_COORDINATOR_ADDRESS` and returns `(rank, world)`. |
+| `sx.initialize_distributed(coordinator_address=, num_processes=, process_id=, local_device_ids=)` | All args optional; starts the runtime for an `srun`/`mpirun` step of several tasks or a given coordinator and returns `(rank, world)`. |
 | `sx.pcg(..., single_reduction=True)` | Fuses inner-product collectives (3→2 primal, 6→4 adjoint), halving multi-node latency per iteration. |
 | `sx.map_independent(..., workers=None, executor="thread")` | `workers=None` uses `sx.available_cpus()` (honors Slurm/cgroup/affinity); `"thread"` overlaps XLA, `"process"` uses `spawn`. |
 | `XLA_FLAGS="--xla_force_host_platform_device_count=N"` | Exposes `N` logical CPU devices before importing JAX (on multi-core CPUs without GPUs). |

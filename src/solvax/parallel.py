@@ -280,40 +280,42 @@ def initialize_distributed(
     process_id: int | None = None,
     local_device_ids: int | Sequence[int] | None = None,
 ) -> tuple[int, int]:
-    """Initialize multi-process JAX when running under an HPC launcher.
+    """Start multi-process JAX when this process is one task of a parallel step.
 
-    Call once at process startup, before any JAX computation creates a backend
-    client. On a single-process run with no distributed environment variables
-    and no explicit coordinator arguments, this is a no-op returning ``(0, 1)``.
-    When ``SLURM_NTASKS`` is greater than 1, ``JAX_COORDINATOR_ADDRESS`` is
-    set, or ``coordinator_address`` / ``num_processes > 1`` is passed, this
-    delegates to :func:`jax.distributed.initialize` (idempotently).
+    Call it first, before any JAX computation: JAX refuses to start the
+    distributed runtime once a backend exists. It is a no-op returning
+    ``(0, 1)`` unless one of these holds:
 
-    Args:
-        coordinator_address: Optional ``host:port`` of process 0.
-        num_processes: Optional total number of processes.
-        process_id: Optional rank of this process in ``[0, num_processes)``.
-        local_device_ids: Optional device index or sequence of indices visible
-            to this process.
+    - ``srun`` or ``mpirun`` launched more than one task
+      (``SLURM_STEP_NUM_TASKS`` or ``OMPI_COMM_WORLD_SIZE`` above 1). A plain
+      ``python`` in a batch script is one task whatever ``SLURM_NTASKS`` says,
+      so it stays single-process.
+    - a coordinator is given, as an argument or in ``JAX_COORDINATOR_ADDRESS``;
+      ``num_processes`` and ``process_id`` then come from the arguments or from
+      ``JAX_NUM_PROCESSES`` and ``JAX_PROCESS_ID``.
+
+    Under Slurm each task takes the GPU whose index is its ``SLURM_LOCALID``;
+    launch one task per GPU with ``--gpu-bind=none``. CPU tasks exchange data
+    through Gloo. A second call returns the same pair without starting again.
 
     Returns:
-        ``(process_index, process_count)`` as a pair of ``int`` values.
+        ``(process_index, process_count)``.
     """
-    slurm_tasks = os.environ.get("SLURM_NTASKS", "")
-    has_slurm = slurm_tasks.isdecimal() and int(slurm_tasks) > 1
-    has_coord = bool(coordinator_address or os.environ.get("JAX_COORDINATOR_ADDRESS"))
-    has_multi = num_processes is not None and int(num_processes) > 1
-    if has_slurm or has_coord or has_multi:
-        already = bool(getattr(jax.distributed, "is_initialized", lambda: False)())
-        if not already:
-            kwargs: dict[str, Any] = {}
-            if coordinator_address is not None:
-                kwargs["coordinator_address"] = coordinator_address
-            if num_processes is not None:
-                kwargs["num_processes"] = int(num_processes)
-            if process_id is not None:
-                kwargs["process_id"] = int(process_id)
-            if local_device_ids is not None:
-                kwargs["local_device_ids"] = local_device_ids
-            jax.distributed.initialize(**kwargs)
+    env = os.environ
+    tasks = env.get("SLURM_STEP_NUM_TASKS") or env.get("OMPI_COMM_WORLD_SIZE") or "1"
+    coordinator_address = coordinator_address or env.get("JAX_COORDINATOR_ADDRESS")
+    if coordinator_address:
+        num_processes = num_processes or int(env.get("JAX_NUM_PROCESSES", 0)) or None
+        if process_id is None and "JAX_PROCESS_ID" in env:
+            process_id = int(env["JAX_PROCESS_ID"])
+    several = (tasks.isdecimal() and int(tasks) > 1) or (num_processes or 1) > 1
+    if (several or coordinator_address) and not jax.distributed.is_initialized():
+        jax.config.update("jax_cpu_collectives_implementation", "gloo")
+        given = {
+            "coordinator_address": coordinator_address,
+            "num_processes": num_processes,
+            "process_id": process_id,
+            "local_device_ids": local_device_ids,
+        }
+        jax.distributed.initialize(**{k: v for k, v in given.items() if v is not None})
     return int(jax.process_index()), int(jax.process_count())
