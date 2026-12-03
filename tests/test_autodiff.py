@@ -316,6 +316,8 @@ def test_chunk_map_checkpoint_matches_vmap_and_shards_across_mesh():
     np.testing.assert_allclose(v_sh, v_ref, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(gx_sh, gx_ref, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(gs_sh, gs_ref, rtol=1e-12, atol=1e-12)
+    with pytest.raises(ValueError, match="native backend"):
+        solvax.chunk_map(jnp.sin, xs, backend="adv", checkpoint=True)
 
 
 def test_chunk_map_checkpoint_lowers_reverse_mode_temporary_memory():

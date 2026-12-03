@@ -305,9 +305,9 @@ def chunk_map(
                 mesh,
             )
         backend = "native"
-    if _resolve_backend(backend) == "adv":
-        if checkpoint:
-            raise ValueError("chunk_map(checkpoint=True) needs the native backend")
+    if checkpoint and backend == "adv":
+        raise ValueError("chunk_map(checkpoint=True) needs the native backend")
+    if not checkpoint and _resolve_backend(backend) == "adv":
         return _adv().batch_vmap(fun, batch_size=chunk_size, **kwargs)(xs)
     _reject_adv_only(kwargs, "chunk_map")
     body = partial(jax.checkpoint, prevent_cse=False)(fun) if checkpoint else fun
