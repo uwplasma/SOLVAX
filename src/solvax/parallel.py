@@ -173,10 +173,11 @@ def shard_batch(
         axis_name: Mesh axis that partitions the batch.
         check_vma: Turn on JAX's varying-axis type check (``check_rep`` on
             JAX 0.4). Off by default: the check rejects correct batch programs
-            (``custom_linear_solve`` auxiliary outputs, solver loop carries
-            started from constants, derivatives with respect to replicated
-            values the local program closes over, ``while_loop`` on JAX 0.4).
-            Turning it off changes no result and inserts no collective.
+            (a right-hand side that is not mapped while the operator is,
+            ``fixed_work`` loops, loop carries started from constants on JAX
+            0.6, derivatives with respect to replicated values the local
+            program closes over, ``while_loop`` on JAX 0.4). Turning it off
+            changes no result and inserts no collective.
 
     Returns:
         A global function with the same call signature as ``local_function``.

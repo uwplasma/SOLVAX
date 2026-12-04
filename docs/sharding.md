@@ -45,12 +45,14 @@ eight-device mesh.
 
 `shard_batch` turns JAX's varying-axis check (`check_vma`) off by default.
 The check types every value by the mesh axes it varies over and rejects
-correct batch programs: a `custom_linear_solve` whose auxiliary outputs (an
-iteration count) are typed replicated, a solver loop whose carry starts from a
-constant, and reverse- or forward-mode derivatives with respect to a replicated
-value the local program closes over, such as an operator coefficient shared by
-every case. With the check off the results are the same, and no collective is
-inserted. Pass `check_vma=True` to type-check a local program of your own.
+correct batch programs: a `custom_linear_solve` whose right-hand side is not
+mapped while its operator is, a loop whose carry starts from a constant (in
+`fixed_work` solves, on JAX 0.6, or in the caller's own loops), and reverse- or
+forward-mode derivatives with respect to a replicated value the local program
+closes over, such as an operator coefficient shared by every case. With the
+check off the results are the same and no collective is inserted. On JAX 0.7 and
+later the iterative solvers pass the check when every case maps its own
+right-hand side, so `check_vma=True` can type-check a local program of your own.
 `sx.chunk_map(fun, xs, chunk_size=k, mesh=mesh)` does the same for per-item
 functions with any batch length: it pads an uneven tail by repeating the last
 item, evaluates those padded items, and trims their results.
