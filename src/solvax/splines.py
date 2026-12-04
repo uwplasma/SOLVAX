@@ -45,7 +45,7 @@ the systems are its rows (SciPy has no run-out end).
 
     x = jnp.array([0.0, 0.1, 0.35, 0.6, 1.0])
     spline = cubic_spline(x, x**2 - 3 * x + 1, bc="clamped", end_slopes="bessel")
-    cubic_spline_evaluate(spline, 0.8)  # -0.76, the quadratic itself
+    cubic_spline_evaluate(spline, 0.8)  # -0.76 up to rounding: the quadratic itself
 
 The run-out end reproduces any quadratic: it is the end condition
 :math:`f'''(x_0^+) = 0` that de Boor attributes to Kershaw among the end
@@ -241,8 +241,9 @@ def cubic_spline(
             and ignores ``y[-1]``.
         end_slopes: first derivative at ``x[0]`` and ``x[-1]``, used at the
             ends that are ``"clamped"`` and ignored at the others; scalars or
-            arrays of the batch shape, or ``"bessel"`` for the slope of the
-            parabola through the three end knots (the Bessel end condition).
+            arrays of the batch shape; ``"bessel"``, for one end or both,
+            takes the slope of the parabola through the three end knots (the
+            Bessel end condition).
         monotone: Fritsch-Carlson (PCHIP) slopes instead of a C2 spline;
             ``bc`` must then be left at its default and is not used.
         slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data),
@@ -287,10 +288,13 @@ def cubic_spline(
     h = jnp.diff(x)
     d = jnp.diff(y, axis=0) / _column(h, y.ndim)
     if isinstance(end_slopes, str):
-        if end_slopes != "bessel":
-            raise ValueError(f"unknown end_slopes {end_slopes!r}; expected 'bessel' or numbers")
+        end_slopes = (end_slopes, end_slopes)
+    if any(isinstance(e, str) for e in end_slopes):
+        if any(isinstance(e, str) and e != "bessel" for e in end_slopes):
+            raise ValueError(f"end_slopes {end_slopes!r}: each end is 'bessel' or a number")
         b = _bessel_slopes(h, d) if n > 2 else jnp.concatenate([d, d])
-        end_slopes = (b[0], b[-1])
+        pairs = zip(end_slopes, (0, -1), strict=True)
+        end_slopes = tuple(b[i] if isinstance(e, str) else e for e, i in pairs)
     smooth = not monotone and slopes is None
     zero, c2 = jnp.zeros((), x.dtype), jnp.asarray(smooth)
     if slopes is not None and not isinstance(slopes, str):

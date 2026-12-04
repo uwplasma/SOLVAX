@@ -33,6 +33,7 @@ InputT = TypeVar("InputT")
 OutputT = TypeVar("OutputT")
 
 _CGROUP_ROOT = "/sys/fs/cgroup"
+_PROC = "/proc"
 _SCHEDULER_CPU_VARIABLES = ("SLURM_CPUS_PER_TASK", "PBS_NP", "NSLOTS", "LSB_DJOB_NUMPROC")
 
 
@@ -75,14 +76,86 @@ def available_cpus() -> int:
     return max(min(limit for limit in limits if limit is not None), 1)
 
 
+def _cgroup_memory_room() -> int | None:
+    """Smallest ``limit - usage`` over this process's memory cgroup and its parents."""
+    try:
+        lines = Path(_PROC, "self", "cgroup").read_text().splitlines()
+    except OSError:
+        return None
+    rooms = []
+    for line in lines:
+        _, controllers, path = line.split(":", 2)
+        if controllers == "":  # cgroup v2
+            base, names = Path(_CGROUP_ROOT), ("memory.max", "memory.current")
+        elif "memory" in controllers.split(","):
+            base = Path(_CGROUP_ROOT) / "memory"
+            names = ("memory.limit_in_bytes", "memory.usage_in_bytes")
+        else:
+            continue
+        parts = Path(path).parts[1:]
+        for depth in range(len(parts), -1, -1):
+            try:  # an unlimited v2 group reads "max"
+                limit, used = (int((base.joinpath(*parts[:depth]) / f).read_text()) for f in names)
+            except (OSError, ValueError):
+                continue
+            rooms.append(limit - used)
+    return max(min(rooms), 0) if rooms else None
+
+
+def _host_memory() -> int | None:
+    """Free host bytes: the smallest of the limits that apply to this process."""
+    free = None
+    try:
+        for line in Path(_PROC, "meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                free = int(line.split()[1]) * 1024
+    except OSError:
+        try:
+            import psutil
+
+            free = int(psutil.virtual_memory().available)
+        except ImportError:
+            pass
+    try:  # resident size of this process, subtracted from the limits that are totals
+        pages = int(Path(_PROC, "self", "statm").read_text().split()[1])
+        resident = pages * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, IndexError):
+        resident = 0
+    totals = []
+    try:
+        import resource
+
+        for name in ("RLIMIT_AS", "RLIMIT_RSS"):
+            limit = resource.getrlimit(getattr(resource, name))[0]
+            if limit != resource.RLIM_INFINITY:
+                totals.append(limit)
+    except (ImportError, AttributeError, ValueError):
+        pass
+    node = os.environ.get("SLURM_MEM_PER_NODE", "")
+    per_cpu = os.environ.get("SLURM_MEM_PER_CPU", "")
+    if node.isdecimal() and int(node) > 0:  # megabytes
+        totals.append(int(node) * 2**20)
+    elif per_cpu.isdecimal() and int(per_cpu) > 0:
+        totals.append(int(per_cpu) * 2**20 * available_cpus())
+    rooms = [free, _cgroup_memory_room(), *(max(t - resident, 0) for t in totals)]
+    known = [room for room in rooms if room is not None]
+    return min(known) if known else None
+
+
 def available_memory(device: Any = None) -> int | None:
     """Free bytes on ``device``, or ``None`` when nothing trustworthy is measurable.
 
-    An accelerator reports ``bytes_limit - bytes_in_use`` from ``memory_stats()``;
-    the host (``device`` ``None`` or a CPU) reports ``MemAvailable`` from
-    ``/proc/meminfo``, or ``psutil`` where that file does not exist. Pass the
+    An accelerator reports ``bytes_limit - bytes_in_use`` from ``memory_stats()``,
+    and ``None`` if that fails. The host (``device`` ``None`` or a CPU) reports
+    the smallest of ``MemAvailable`` (``/proc/meminfo``, or ``psutil`` where that
+    file does not exist), the room left in this process's memory cgroup and its
+    parents (v1 or v2), and, less this process's resident size, finite
+    ``RLIMIT_AS``/``RLIMIT_RSS`` and the Slurm allocation (``SLURM_MEM_PER_NODE``,
+    or ``SLURM_MEM_PER_CPU`` times :func:`available_cpus`). The Slurm and rlimit
+    values are an upper bound when other processes share the allocation.
+    ``device=None`` means the host even when ``jax.default_device`` pins a GPU.
+    Memory another process holds on the same accelerator is not seen. Pass the
     result to :func:`solvax.auto_chunk_size` as ``max_memory_bytes``.
-    Memory another process holds on the same accelerator is not seen.
 
     Args:
         device: a ``jax.Device``, or ``None`` for the host.
@@ -90,21 +163,14 @@ def available_memory(device: Any = None) -> int | None:
     Returns:
         Free bytes, or ``None``.
     """
-    if device is not None and getattr(device, "platform", "cpu") != "cpu":
-        stats = (device.memory_stats() if hasattr(device, "memory_stats") else None) or {}
-        limit = stats.get("bytes_limit")
-        return max(int(limit) - int(stats.get("bytes_in_use", 0)), 0) if limit else None
+    if device is None or getattr(device, "platform", "cpu") == "cpu":
+        return _host_memory()
     try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) * 1024
-    except OSError:
-        pass
-    try:
-        import psutil
-    except ImportError:
+        stats = device.memory_stats() or {}
+    except Exception:  # a backend without memory statistics
         return None
-    return int(psutil.virtual_memory().available)
+    limit = stats.get("bytes_limit")
+    return max(int(limit) - int(stats.get("bytes_in_use", 0)), 0) if limit else None
 
 
 def map_independent(

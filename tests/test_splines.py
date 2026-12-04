@@ -1302,5 +1302,8 @@ def test_bessel_end_slopes_match_scipy_clamped_at_the_end_parabolas(n):
     p = np.linspace(x[0], x[-1], 41)
     for k, v in enumerate(_eval_all(spline, p)):
         np.testing.assert_allclose(v, ref(p, k), rtol=0, atol=1e-12 / np.diff(x).min() ** k)
+    mixed = cubic_spline(x, y, bc="clamped", end_slopes=("bessel", 0.7))
+    np.testing.assert_allclose(mixed.slopes[0], spline.slopes[0], rtol=1e-12)
+    np.testing.assert_allclose(mixed.slopes[-1], 0.7, rtol=1e-12)
     with pytest.raises(ValueError, match="end_slopes"):
-        cubic_spline(x, y, bc="clamped", end_slopes="parabola")
+        cubic_spline(x, y, bc="clamped", end_slopes=("parabola", 0.0))
