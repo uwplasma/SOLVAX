@@ -942,9 +942,26 @@ def _pallas_thomas(lower, diag, upper, rhs, *, interpret=False):
     return x[:n0, :width].reshape(full), piv
 
 
+def _triton_targets_device():
+    """False where this jax's Triton backend refuses the default GPU.
+
+    jax 0.11.0-0.11.1 compile Triton kernels only for GPUs in their own table
+    (A100, H100, ...): an RTX A4000 raises "No supported GPU devices found".
+    """
+    try:
+        from jax._src.pallas.triton.gpu_info import get_gpu_info
+    except ImportError:  # jax <= 0.10 and >= 0.12 have no such table
+        return True
+    try:
+        get_gpu_info()
+    except ValueError:
+        return False
+    return True
+
+
 @jax.custom_jvp
 def _pallas_with_pivots(lower, diag, upper, rhs):
-    if int(np.prod(rhs.shape[1:], dtype=np.int64)) > _MAX_WIDTH:
+    if int(np.prod(rhs.shape[1:], dtype=np.int64)) > _MAX_WIDTH or not _triton_targets_device():
         return _scan_with_pivots(lower, diag, upper, rhs)
     return _pallas_thomas(lower, diag, upper, rhs)
 

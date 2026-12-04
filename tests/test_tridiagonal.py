@@ -27,6 +27,7 @@ from solvax.tridiagonal import (
     _pallas_thomas,
     _scan_with_pivots,
     _thomas_pivots,
+    _triton_targets_device,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -737,6 +738,8 @@ def test_cuda_thomas_kernel_lowers_as_triton_when_jax_prefers_mosaic_gpu():
     # jax 0.9.2-0.11.1 send a pallas_call without compiler parameters to Mosaic GPU,
     # which needs Hopper and absl-py: on an A100 or A4000 the checked solve failed
     # with "Cannot lower pallas_call on platform: gpu". The kernel asks for Triton.
+    if not _triton_targets_device():
+        pytest.skip("this jax has no Triton target for the default device; the scan runs")
     args = tuple(jnp.ones((6, 4)) * v for v in (0.1, 2.0, 0.2, 1.0))
     solve = jax.jit(lambda *a: solvax.tridiagonal_solve_checked(*a, method="thomas").solution)
     previous = getattr(jax.config, "jax_pallas_use_mosaic_gpu", None)
