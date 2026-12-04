@@ -6,8 +6,10 @@ import numpy as np
 import pytest
 
 from solvax import (
+    LeastSquaresConfig,
     gcrot,
     gmres,
+    implicit_least_squares,
     linear_solve,
     newton_krylov,
     recycled_linear_solve,
@@ -793,6 +795,39 @@ def test_root_solve_small_default_is_the_dense_solve():
     assert np.array_equal(np.asarray(default), np.asarray(explicit))
     krylov = jax.jvp(lambda q: root(q, dense_limit=0), (p,), (t,))[1]
     assert np.allclose(np.asarray(krylov), np.asarray(default), rtol=1e-9)
+
+
+def test_dense_tangent_memory_does_not_grow_with_size():
+    # A field-fit least-squares problem whose linearization holds (targets x nodes)
+    # arrays: jax.jacobian vmaps all 32 rows of the tangent at once, the default
+    # only 8, so its compiled scratch is smaller (2.6x on JAX 0.4.38, 4.7x on 0.12).
+    n, m = 32, 64
+    th = jnp.linspace(0, 2 * jnp.pi, m, endpoint=False)
+    k = jnp.arange(1, n // 2 + 1)[:, None] * th
+    basis = jnp.concatenate([jnp.cos(k), jnp.sin(k)])
+    targets = 0.3 * jnp.stack([jnp.cos(th), jnp.sin(th)], 1)[::2]
+    circle = jnp.stack([jnp.cos(th), jnp.sin(th)], 1)
+
+    def residual(x, p):
+        d = targets[:, None, :] - circle[None] * (1.0 + 0.1 * (x @ basis))[None, :, None]
+        field = jnp.sum(d[..., 0] / jnp.sum(d * d, -1) ** 1.5, 1)
+        return jnp.concatenate([field - p, 1e-2 * x])
+
+    def dense(g, y):
+        return jnp.linalg.solve(jax.jacobian(g)(jnp.zeros_like(y)), y)
+
+    config = LeastSquaresConfig(max_steps=4, linear_max_steps=10)
+    grads, temps = [], []
+    for tangent in (None, dense):
+        loss = lambda p, t=tangent: jnp.sum(  # noqa: E731
+            implicit_least_squares(lambda x: residual(x, p), jnp.zeros(n),
+                                   config=config, tangent_solve=t) ** 2
+        )
+        compiled = jax.jit(jax.grad(loss)).lower(1.0).compile()
+        temps.append(compiled.memory_analysis().temp_size_in_bytes)
+        grads.append(float(compiled(1.0)))
+    assert np.isclose(grads[0], grads[1], rtol=1e-10, atol=0)
+    assert temps[0] < temps[1] / 2
 
 
 def complex_newton(f, z0):
