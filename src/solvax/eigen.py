@@ -13,7 +13,6 @@ import numpy as np
 from jax import lax
 from jax.scipy.linalg import lu_factor, lu_solve
 
-from solvax import _vma
 from solvax.direct import (
     block_thomas_factor,
     block_tridiag_matvec,
@@ -760,7 +759,7 @@ def inverse_iteration(
 
     v = jnp.asarray(v0, fixed.dtype)
     v = v / norm(v)
-    v, _, count = _vma.while_loop(unfinished, step, (v, solve(fixed * v), jnp.int32(0)))
+    v, _, count = lax.while_loop(unfinished, step, (v, solve(fixed * v), jnp.int32(0)))
     v = lax.stop_gradient(v)
     mu, residual = measure(weight, v, solve(weight * v))
     ok = (residual <= tol) & (mu > 0.0) & jnp.all(weight > 0.0)

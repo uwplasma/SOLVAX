@@ -151,7 +151,7 @@ def shard_batch(
     output_rank: int,
     output_batch_axis: int = 0,
     axis_name: str = "device",
-    check_vma: bool | None = None,
+    check_vma: bool = False,
 ) -> Callable[[InputT], OutputT]:
     """Run independent batch shards without compiler-inserted replication.
 
@@ -171,12 +171,12 @@ def shard_batch(
         output_rank: Rank of the global output array.
         output_batch_axis: Batch-axis position in the output.
         axis_name: Mesh axis that partitions the batch.
-        check_vma: Keep JAX's varying-axis check. ``None`` keeps it where
-            JAX has it (``check_vma``) and turns it off on JAX 0.4, whose
-            ``check_rep`` has no rule for ``while_loop`` and so rejects every
-            iterative solver. SOLVAX's iterative solvers pass the check: their
-            loop carries are cast to the mesh axes their updates vary over.
-            Pass ``False`` for a local program of your own it rejects.
+        check_vma: Turn on JAX's varying-axis type check (``check_rep`` on
+            JAX 0.4). Off by default: the check rejects correct batch programs
+            (``custom_linear_solve`` auxiliary outputs, solver loop carries
+            started from constants, derivatives with respect to replicated
+            values the local program closes over, ``while_loop`` on JAX 0.4).
+            Turning it off changes no result and inserts no collective.
 
     Returns:
         A global function with the same call signature as ``local_function``.
@@ -198,8 +198,6 @@ def shard_batch(
     output_axes: list[str | None] = [None] * output_rank
     output_axes[normalized_output_axis] = axis_name
     output_spec = P(*output_axes)
-    if check_vma is None:
-        check_vma = _CHECK_KEYWORD == "check_vma"
     check: dict[str, Any] = {_CHECK_KEYWORD: check_vma}
     return _shard_map(
         local_function,
@@ -257,10 +255,11 @@ def axis_inner_product(axis_name: str | tuple[str, ...], weights: Any = None):
             cell volumes for a finite-volume norm, zeros to mask inactive cells.
 
     Note:
-        On JAX 0.4 call ``shard_map`` with ``check_rep=False``: its
-        replication check has no rule for ``while_loop``. Later releases
-        accept the solvers with ``check_vma=True``; their loop carries are
-        cast to the mesh axes their updates vary over.
+        Call ``shard_map`` with ``check_vma=False`` around a solver using
+        this inner product (the flag is spelled ``check_rep`` on JAX
+        0.4): the Krylov basis carry starts replicated and becomes
+        shard-varying inside the iteration, which the varying-axis type
+        checker rejects even though the computation is correct.
 
     Returns:
         A callable ``inner(left, right) -> scalar`` with the global value

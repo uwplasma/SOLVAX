@@ -7,8 +7,8 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
+from jax import lax
 
-from solvax import _vma
 from solvax.krylov import KrylovSolution, gmres
 
 PyTree = Any
@@ -299,7 +299,7 @@ def affine_fixed_point_gmres(
 
     correction_x, correction_diagnostics = jax.lax.custom_linear_solve(
         operator,
-        _vma.like_image(operator, residual0),
+        residual0,
         solve=solver(precond, rtol, atol, max_restarts),
         transpose_solve=solver(
             adjoint_precond,
@@ -391,7 +391,7 @@ def fixed_point_iteration(
             mapped = mapping(x)
             return x + omega * (mapped - x)
 
-        x = _vma.fori_loop(0, max_steps, update, x0)
+        x = lax.fori_loop(0, max_steps, update, x0)
         final_norm = (
             jnp.linalg.norm(mapping(x) - x)
             if residual_norm is None
@@ -424,7 +424,7 @@ def fixed_point_iteration(
             return next_x, next_mapped, next_norm, iterations + 1
 
         initial = (x0, mapped0, norm0, jnp.int32(0))
-        x, _, final_norm, iterations = _vma.while_loop(condition, body, initial)
+        x, _, final_norm, iterations = lax.while_loop(condition, body, initial)
     else:
         norm0 = jnp.asarray(residual_norm(x0), dtype=real_dtype)
 
@@ -440,7 +440,7 @@ def fixed_point_iteration(
             return next_x, next_norm, iterations + 1
 
         initial = (x0, norm0, jnp.int32(0))
-        x, final_norm, iterations = _vma.while_loop(condition, body, initial)
+        x, final_norm, iterations = lax.while_loop(condition, body, initial)
 
     return FixedPointSolution(
         x=x,
@@ -527,7 +527,7 @@ def aitken_fixed_point(
         return next_x, next_residual, residual, next_omega, next_norm, iterations + 1
 
     initial = (x0, residual0, previous0, omega0, norm0, jnp.int32(0))
-    x, _, _, omega, _, iterations = _vma.while_loop(condition, body, initial)
+    x, _, _, omega, _, iterations = lax.while_loop(condition, body, initial)
     residual_norm = jnp.linalg.norm(mapping(x) - x)
     return FixedPointSolution(
         x=x,

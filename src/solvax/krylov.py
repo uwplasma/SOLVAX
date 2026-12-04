@@ -60,7 +60,6 @@ import jax.numpy as jnp
 from jax import lax
 from jax.scipy.linalg import solve_triangular
 
-from solvax import _vma
 from solvax._reuse import call_reusing_compile
 
 PyTree = Any
@@ -199,7 +198,7 @@ def _array_norm(value: jax.Array) -> jax.Array:
 
 
 def _tree_basis(value: PyTree, size: int) -> PyTree:
-    return jax.tree.map(lambda x: jnp.zeros((size, *x.shape), x.dtype), value)
+    return jax.tree.map(lambda x: jnp.zeros_like(x, shape=(size, *x.shape)), value)
 
 
 def _tree_basis_dot(
@@ -273,13 +272,13 @@ def _filled_cgs(V: jax.Array, w: jax.Array, rows: jax.Array):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
         return lax.dynamic_update_slice_in_dim(h, jnp.conj(block) @ w, i * c, 0)
 
-    h = _vma.fori_loop(0, chunks, project, jnp.zeros((V.shape[0],), w.dtype))
+    h = lax.fori_loop(0, chunks, project, jnp.zeros_like(w, shape=(V.shape[0],)))
 
     def subtract(i, w):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
         return w - lax.dynamic_slice_in_dim(h, i * c, c) @ block
 
-    return h, _vma.fori_loop(0, chunks, subtract, w)
+    return h, lax.fori_loop(0, chunks, subtract, w)
 
 
 def _masked_rotations(apply_rotation, count, size, values):
@@ -293,7 +292,7 @@ def _masked_rotations(apply_rotation, count, size, values):
     def body(i, current):
         return jnp.where(i < count, apply_rotation(i, current), current)
 
-    return _vma.fori_loop(0, size, body, values)
+    return lax.fori_loop(0, size, body, values)
 
 
 def _fgmres_cycle(
@@ -349,13 +348,14 @@ def _fgmres_cycle(
     # the basis is padded to whole chunks (rows past m stay zero).
     partial = not fixed_work and m + 1 > 2 * _ORTHO_CHUNK
     rows = -(-(m + 1) // _ORTHO_CHUNK) * _ORTHO_CHUNK if partial else m + 1
-    V = jnp.zeros((rows, n), dtype).at[0].set(r0 / beta_safe)
-    Z = jnp.zeros((m if store_z else 0, n), dtype)
-    H = jnp.zeros((m + 1, m), dtype)  # Hessenberg (Arnoldi relation)
-    R = jnp.zeros((m, m), dtype)  # Givens-rotated triangular factor
-    B = jnp.zeros((k, m), dtype)
-    Q = jnp.eye(m + 1, dtype=dtype)
-    g = jnp.zeros((m + 1,), dtype).at[0].set(beta)
+    zeros = functools.partial(jnp.zeros_like, r0)  # typed like r0 inside shard_map
+    V = zeros(shape=(rows, n)).at[0].set(r0 / beta_safe)
+    Z = zeros(shape=(m if store_z else 0, n))
+    H = zeros(shape=(m + 1, m))  # Hessenberg (Arnoldi relation)
+    R = zeros(shape=(m, m))  # Givens-rotated triangular factor
+    B = zeros(shape=(k, m))
+    Q = zeros(shape=(m + 1, m + 1)) + jnp.eye(m + 1, dtype=dtype)
+    g = zeros(shape=(m + 1,)).at[0].set(beta)
 
     def cond_fun(state):
         j, _, _, _, _, _, _, _, res_est = state
@@ -406,7 +406,7 @@ def _fgmres_cycle(
         Q = Q.at[j].set(c_j * Qj + s_j * Qj1).at[j + 1].set(-jnp.conj(s_j) * Qj + c_j * Qj1)
         return (j + 1, V, Z, H, R, B, Q, g, res_est)
 
-    init = (jnp.int32(0), V, Z, H, R, B, Q, g, beta)
+    init = (jnp.zeros_like(beta, jnp.int32), V, Z, H, R, B, Q, g, beta)
     if fixed_work:
         def scan_body(carry, index):
             used_count, V, Z, H, R, B, Q, g, res_est = carry
@@ -420,10 +420,10 @@ def _fgmres_cycle(
             ), None
 
         fixed_init = (jnp.int32(0), V, Z, H, R, B, Q, g, beta)
-        fixed_final, _ = _vma.scan(scan_body, fixed_init, jnp.arange(m, dtype=jnp.int32))
+        fixed_final, _ = lax.scan(scan_body, fixed_init, jnp.arange(m, dtype=jnp.int32))
         j_f, V, Z, H, R, B, Q, g, res_est = fixed_final
     else:
-        j_f, V, Z, H, R, B, Q, g, res_est = _vma.while_loop(
+        j_f, V, Z, H, R, B, Q, g, res_est = lax.while_loop(
             cond_fun, body_fun, init
         )
 
@@ -670,8 +670,8 @@ def _restarted(
         x0,
         r0,
         _array_norm(r0),
-        jnp.int32(0),
-        jnp.int32(0),
+        jnp.zeros_like(r0, jnp.int32, shape=()),
+        jnp.zeros_like(r0, jnp.int32, shape=()),
         C,
         U,
         fill,
@@ -681,9 +681,9 @@ def _restarted(
             active = state[2] > tol
             return lax.cond(active, body_fun, lambda value: value, state), None
 
-        final, _ = _vma.scan(scan_body, init, xs=None, length=max_restarts)
+        final, _ = lax.scan(scan_body, init, xs=None, length=max_restarts)
     else:
-        final = _vma.while_loop(cond_fun, body_fun, init)
+        final = lax.while_loop(cond_fun, body_fun, init)
     # final[2] is the norm of the exact residual b - A x recomputed at the last
     # cycle boundary (or of r0 when no cycle ran); recomputing it here only
     # cost another operator application.
@@ -710,11 +710,11 @@ def _pytree_fgmres_cycle(
     basis = _tree_basis_set(
         basis, jnp.int32(0), jax.tree.map(lambda x: x / beta_safe, residual)
     )
-    triangular = jnp.zeros((restart, restart), dtype)
-    real_dtype = jnp.real(jnp.zeros((), dtype)).dtype
-    cosines = jnp.zeros((restart,), real_dtype)
-    sines = jnp.zeros((restart,), dtype)
-    rotated_rhs = jnp.zeros((restart + 1,), dtype).at[0].set(beta)
+    zeros = functools.partial(jnp.zeros_like, beta, dtype)  # typed like beta in shard_map
+    triangular = zeros(shape=(restart, restart))
+    cosines = jnp.zeros_like(beta, shape=(restart,))
+    sines = zeros(shape=(restart,))
+    rotated_rhs = zeros(shape=(restart + 1,)).at[0].set(beta)
 
     def cond_fun(state):
         index, _, _, _, _, _, _, residual_estimate = state
@@ -771,7 +771,7 @@ def _pytree_fgmres_cycle(
         )
 
     initial = (
-        jnp.int32(0),
+        jnp.zeros_like(beta, jnp.int32),
         basis,
         preconditioned,
         triangular,
@@ -798,12 +798,12 @@ def _pytree_fgmres_cycle(
             jnp.int32(0), basis, preconditioned, triangular,
             cosines, sines, rotated_rhs, beta,
         )
-        fixed_final, _ = _vma.scan(
+        fixed_final, _ = lax.scan(
             scan_body, fixed_initial, jnp.arange(restart, dtype=jnp.int32)
         )
         used_count, _, z_basis, triangular, _, _, rhs, _ = fixed_final
     else:
-        used_count, _, z_basis, triangular, _, _, rhs, _ = _vma.while_loop(
+        used_count, _, z_basis, triangular, _, _, rhs, _ = lax.while_loop(
             cond_fun, body_fun, initial
         )
     used = jnp.arange(restart) < used_count
@@ -848,19 +848,18 @@ def _pytree_gmres(
         return (x, residual, _tree_norm(residual, inner_product),
                 iterations + used, cycles + 1)
 
-    initial = (
-        x0, residual, _tree_norm(residual, inner_product),
-        jnp.int32(0), jnp.int32(0),
-    )
+    residual_norm = _tree_norm(residual, inner_product)
+    count = jnp.zeros_like(residual_norm, jnp.int32)
+    initial = (x0, residual, residual_norm, count, count)
     if fixed_work:
         def scan_body(state, _):
             active = state[2] > tolerance
             return lax.cond(active, body_fun, lambda value: value, state), None
 
-        final, _ = _vma.scan(scan_body, initial, xs=None, length=max_restarts)
+        final, _ = lax.scan(scan_body, initial, xs=None, length=max_restarts)
         x, _, residual_norm, iterations, _ = final
     else:
-        x, _, residual_norm, iterations, _ = _vma.while_loop(
+        x, _, residual_norm, iterations, _ = lax.while_loop(
             cond_fun, body_fun, initial
         )
     return KrylovSolution(x, residual_norm, iterations, residual_norm <= tolerance, None)
@@ -1077,10 +1076,9 @@ def _gcrot_impl(
     tol = jnp.maximum(atol, rtol * _array_norm(b))
 
     if recycle is None:
-        C = jnp.zeros((n, k), dtype)
-        U = jnp.zeros((n, k), dtype)
-        fill = jnp.int32(0)
-        drift = jnp.asarray(0.0, jnp.real(jnp.zeros((), dtype)).dtype)
+        C = U = jnp.zeros_like(b, shape=(n, k))
+        fill = jnp.zeros_like(b, jnp.int32, shape=())
+        drift = jnp.zeros_like(b, jnp.real(b).dtype, shape=())
     else:
         C_in, U_in = recycle
         if C_in.shape != (n, k) or U_in.shape != (n, k):

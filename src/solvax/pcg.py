@@ -7,8 +7,7 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
-
-from solvax import _vma
+from jax import lax
 
 PyTree = Any
 MatVec = Callable[[PyTree], PyTree]
@@ -232,7 +231,7 @@ def _single_reduction_pcg(
         )
 
     initial = (
-        jnp.int32(0),
+        jnp.zeros_like(residual_norm0, jnp.int32),
         x0,
         residual0,
         z0,
@@ -244,7 +243,7 @@ def _single_reduction_pcg(
         status0,
         history0,
     )
-    iterations, x, _, _, _, _, _, _, residual_norm, status, history = _vma.while_loop(
+    iterations, x, _, _, _, _, _, _, residual_norm, status, history = lax.while_loop(
         cond_fun, body_fun, initial
     )
     status = jnp.where(status == RUNNING, MAX_ITERATIONS, status).astype(jnp.int32)
@@ -416,7 +415,7 @@ def pcg(
         )
 
     initial = (
-        jnp.int32(0),
+        jnp.zeros_like(residual_norm0, jnp.int32),
         x0,
         residual0,
         z0,
@@ -426,7 +425,7 @@ def pcg(
         status0,
         history0,
     )
-    iterations, x, _, _, _, _, residual_norm, status, history = _vma.while_loop(
+    iterations, x, _, _, _, _, residual_norm, status, history = lax.while_loop(
         cond_fun, body_fun, initial
     )
     status = jnp.where(status == RUNNING, MAX_ITERATIONS, status).astype(jnp.int32)
@@ -531,7 +530,7 @@ def pcg_linear_solve(
 
     x, diagnostics = jax.lax.custom_linear_solve(
         matvec,
-        _vma.like_image(matvec, b),
+        b,
         solve=solve,
         transpose_solve=transpose_solve,
         has_aux=True,

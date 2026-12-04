@@ -119,9 +119,23 @@ def test_shard_batch_validates_layout():
         shard_batch(identity, mesh=mesh, input_rank=1, output_rank=1, axis_name="missing")
 
 
-def test_shard_batch_default_check_admits_iterative_solvers():
-    """An ensemble of solves over a closed-over operator, under the default check."""
+def test_shard_batch_check_vma_admits_custom_linear_solve():
     mesh = _mesh()
+    values = jnp.arange(1.0, 17.0)
+
+    def solve_one(value):
+        return jax.lax.custom_linear_solve(lambda x: value * x, value**2, lambda _, b: b / value)
+
+    def local(batch):
+        return jax.lax.map(solve_one, batch)
+
+    mapped = shard_batch(
+        local, mesh=mesh, input_rank=1, output_rank=1, axis_name="i", check_vma=False
+    )
+    assert np.allclose(mapped(values), values)
+
+
+def _ensemble():
     n = 6
     operator = 4.0 * jnp.eye(n) + jnp.eye(n, k=1) + jnp.eye(n, k=-1)
     batch = jnp.arange(1.0, 16 * n + 1).reshape(16, n) / 10
@@ -129,29 +143,68 @@ def test_shard_batch_default_check_admits_iterative_solvers():
     def matvec(x):
         return operator @ x
 
-    def newton(b):
-        return newton_krylov(lambda x: matvec(x) + 0.1 * x**3 - b, b).x
-
     solves = {
         "pcg_linear_solve": lambda b: pcg_linear_solve(matvec, b).x,
         "gmres": lambda b: gmres(matvec, b).x,
         "gcrot": lambda b: gcrot(matvec, b).x,
-        "newton_krylov": newton,
-        # The right-hand side is a closed-over constant; only the operator is mapped.
-        "fixed_rhs": lambda s: pcg_linear_solve(lambda x: matvec(x) + s[0] * x, jnp.ones(n)).x,
+        "newton_krylov": lambda b: newton_krylov(lambda x: matvec(x) + 0.1 * x**3 - b, b).x,
     }
+    return matvec, batch, solves
+
+
+def _gap(mapped, reference, batch):
+    return float(np.max(np.abs(np.asarray(jax.jit(mapped)(batch) - reference(batch)))))
+
+
+def test_shard_batch_default_matches_vmap_for_iterative_solvers():
+    """Ensembles of solves over a closed-over operator, with the default check off."""
+    matvec, batch, solves = _ensemble()
+    n = batch.shape[1]
+    solves["fixed_rhs"] = lambda s: pcg_linear_solve(lambda x: matvec(x) + s[0] * x, jnp.ones(n)).x
+    solves["gmres_fixed_work"] = lambda b: gmres(matvec, b, fixed_work=True, max_restarts=3).x
+    meshes = [_mesh(), Mesh(np.array(jax.devices()[:8]).reshape(4, 2), ("i", "j"))]
+    for mesh in meshes:  # the second mesh maps only one of its two axes
+        for name, solve in solves.items():
+            mapped = shard_batch(
+                jax.vmap(solve), mesh=mesh, input_rank=2, output_rank=2, axis_name="i"
+            )
+            assert _gap(mapped, jax.vmap(solve), batch) < 1e-13, (mesh.axis_names, name)
+
+    def local(theta):  # theta is a replicated operator coefficient shared by every case
+        return jax.vmap(lambda b: pcg_linear_solve(lambda x: theta * matvec(x), b).x)
+
+    def loss(theta, values, mapped):
+        solve = local(theta)
+        if mapped:
+            solve = shard_batch(solve, mesh=meshes[0], input_rank=2, output_rank=2, axis_name="i")
+        return jnp.sum(solve(values) ** 2)
+
+    for argnum in (0, 1):  # the closed-over coefficient, then the mapped input
+        gradient = jax.jit(jax.grad(loss, argnum), static_argnums=2)
+        grads = [gradient(1.3, batch, mapped) for mapped in (True, False)]
+        assert np.max(np.abs(np.asarray(grads[0] - grads[1]))) < 1e-13
+    tangents = [jax.jvp(lambda t, m=m: loss(t, batch, m), (1.3,), (1.0,))[1] for m in (True, False)]
+    assert abs(float(tangents[0] - tangents[1])) < 1e-13
+
+
+@pytest.mark.skipif(
+    tuple(int(part) for part in jax.__version__.split(".")[:2]) < (0, 7),
+    reason="JAX 0.6 does not type zeros_like by its operand; JAX 0.4 has no while_loop rule",
+)
+def test_shard_batch_explicit_check_admits_iterative_solvers():
+    """With ``check_vma=True`` the solvers pass when every case maps its own right-hand side.
+
+    Still rejected with the check on, so not tested here: ``fixed_work=True``,
+    a right-hand side that does not depend on the mapped input, and derivatives
+    with respect to a replicated value the local program closes over.
+    """
+    _, batch, solves = _ensemble()
     for name, solve in solves.items():
-        mapped = shard_batch(jax.vmap(solve), mesh=mesh, input_rank=2, output_rank=2, axis_name="i")
-        gap = np.max(np.abs(np.asarray(jax.jit(mapped)(batch) - jax.vmap(solve)(batch))))
-        assert gap < 1e-13, (name, gap)
-
-    def loss(local_solve):
-        return lambda values: jnp.sum(local_solve(values) ** 2)
-
-    implicit = jax.vmap(solves["pcg_linear_solve"])
-    mapped = shard_batch(implicit, mesh=mesh, input_rank=2, output_rank=2, axis_name="i")
-    gap = jax.grad(loss(mapped))(batch) - jax.grad(loss(implicit))(batch)
-    assert np.max(np.abs(np.asarray(gap))) < 1e-13
+        mapped = shard_batch(
+            jax.vmap(solve), mesh=_mesh(), input_rank=2, output_rank=2, axis_name="i",
+            check_vma=True,
+        )
+        assert _gap(mapped, jax.vmap(solve), batch) < 1e-13, name
 
 
 @pytest.mark.parametrize("chunk_size", [None, 2])
