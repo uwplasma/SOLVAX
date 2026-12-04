@@ -908,6 +908,7 @@ def _thomas_kernel(l_ref, d_ref, u_ref, r_ref, eps_ref, x_ref, uu_ref, p_ref, *,
 def _pallas_thomas(lower, diag, upper, rhs, *, interpret=False):
     """Solve and return pivots with one fused Pallas launch (CUDA branch)."""
     from jax.experimental import pallas as pl
+    from jax.experimental.pallas import triton as pltriton
     pivot_shape = diag.shape
     if rhs.ndim > diag.ndim:
         expand = (1,) * (rhs.ndim - diag.ndim)
@@ -932,6 +933,9 @@ def _pallas_thomas(lower, diag, upper, rhs, *, interpret=False):
         in_specs=[spec] * 4 + [pl.BlockSpec((_BLOCK,), lambda i: (i,))],
         out_specs=[spec] * 3,
         interpret=interpret,
+        # A Triton kernel: jax 0.9.2-0.11.1 otherwise route it to Mosaic GPU,
+        # which needs Hopper and absl-py and fails to lower on other GPUs.
+        compiler_params=None if interpret else pltriton.CompilerParams(),
     )(prep(lower), prep(diag, 1.0), prep(upper), prep(rhs), eps)
     piv = piv[:n0, :width].reshape(full)
     piv = piv[(slice(None),) * len(pivot_shape) + (0,) * (rhs.ndim - len(pivot_shape))]
