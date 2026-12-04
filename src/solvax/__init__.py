@@ -268,7 +268,7 @@ from solvax.tridiagonal import (
     tridiagonal_solve_factored_checked,
 )
 
-__version__ = "0.37.1"
+__version__ = "0.38.0"
 
 if (0, 5) <= __import__("jax").__version_info__[:3] < (0, 8, 2):
     __import__("warnings").warn(
