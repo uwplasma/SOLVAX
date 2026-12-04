@@ -167,8 +167,9 @@ single `vmap`; an integer uses batched `lax.map`, including internal handling
 of a short final chunk. This helper is useful for parameter scans and batched
 local physics even when no Jacobian is formed.
 
-In reverse mode a chunked map keeps every chunk's intermediates, so
-`chunk_size` alone uses more memory than one `vmap`. `checkpoint=True` stores
+In reverse mode a chunked map stores every chunk's residuals in stacked
+buffers and copies them through the loop, so `chunk_size` alone can use more
+memory than one `vmap`. `checkpoint=True` stores
 only each item's inputs and recomputes the rest chunk by chunk:
 
 ```python
@@ -181,7 +182,7 @@ loss = lambda s: jnp.sum(sx.chunk_map(lambda x: jnp.sin(s * x) ** 2, xs, chunk_s
 jax.grad(loss)(1.3)
 ```
 
-On one A100 a Biot-Savart sum over 12288 coil segments at 16384 points took
+On one A100 (measured with a separate script) a Biot-Savart sum over 12288 coil segments at 16384 points took
 14.5 GB of compiled temporaries as one `vmap` (39 ms per gradient) and 0.23 to
 0.91 GB with `checkpoint=True` at 64 to 16 chunks (50 to 51 ms). It is a memory
 option: it is never faster than a `vmap` that fits. See {doc}`sharding` for

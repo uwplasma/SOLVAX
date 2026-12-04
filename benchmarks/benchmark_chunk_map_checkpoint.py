@@ -6,6 +6,11 @@ arguments to execute the whole table, or select one configuration with
 ``--child``.
 
     python benchmarks/benchmark_chunk_map_checkpoint.py --items 8192 --width 512
+
+The table in ``docs/sharding.md`` is ``--items 16384 --width 512 --chunk-size
+512`` (add ``--x64`` for its float64 rows). ``--kernel biot-savart`` replaces
+the matrix-vector layers by the field of a ring of ``--segments`` straight
+segments at ``--items`` points.
 """
 
 from __future__ import annotations
@@ -21,7 +26,6 @@ import time
 CONFIGS = [
     # (chunk_size, checkpoint, backend)
     (None, False, "native"),
-    (None, True, "native"),
     ("k", False, "native"),
     ("k", True, "native"),
     ("k", False, "auto"),
@@ -50,6 +54,18 @@ def _child(args) -> dict[str, object]:
         for _ in range(args.depth):
             x = jnp.sin(scale * x) @ weight + x
         return jnp.sum(x**2)
+
+    if args.kernel == "biot-savart":
+        angle = jnp.linspace(0.0, 2 * jnp.pi, args.segments, endpoint=False, dtype=dtype)
+        ring = jnp.stack([jnp.cos(angle), jnp.sin(angle), jnp.zeros_like(angle)], axis=1)
+        segment = jnp.roll(ring, -1, axis=0) - ring
+        t = jnp.linspace(0.0, 1.0, args.items, dtype=dtype)
+        xs = jnp.stack([0.5 * t, jnp.full_like(t, 0.3), t - 0.5], axis=1)
+
+        def item(scale, x):
+            d = x - ring
+            field = jnp.cross(segment, d) / jnp.sum(d * d, axis=1, keepdims=True) ** 1.5
+            return jnp.sum((scale * jnp.sum(field, axis=0)) ** 2)
 
     def loss(a, scale):
         mapped = solvax.chunk_map(
@@ -97,6 +113,8 @@ def main() -> None:
     parser.add_argument("--items", type=int, default=8192)
     parser.add_argument("--width", type=int, default=512)
     parser.add_argument("--depth", type=int, default=12)
+    parser.add_argument("--kernel", choices=("mlp", "biot-savart"), default="mlp")
+    parser.add_argument("--segments", type=int, default=3072)
     parser.add_argument("--chunk-size", type=int, default=256, help="width of the chunked rows")
     parser.add_argument("--devices", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=5)
@@ -119,6 +137,8 @@ def main() -> None:
             "--items", str(args.items),
             "--width", str(args.width),
             "--depth", str(args.depth),
+            "--kernel", args.kernel,
+            "--segments", str(args.segments),
             "--devices", str(args.devices),
             "--repeats", str(args.repeats),
             "--backend", backend,
