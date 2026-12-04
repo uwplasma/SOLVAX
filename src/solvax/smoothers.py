@@ -184,47 +184,61 @@ def jacobi_smoother(
     return relaxation(lambda residual: inverse * residual, omega=omega, sweeps=sweeps)
 
 
-def _inverse_action(inverse: jax.Array | MatVec | None) -> MatVec:
-    """``r -> M^{-1} r`` from ``diag(A)``, a callable, or ``None`` (identity)."""
+def _inverse_action(inverse: Any) -> MatVec:
+    """``r -> M^{-1} r`` from ``diag(A)`` (array or pytree), a callable, or ``None``."""
     if inverse is None:
         return lambda r: r
     if callable(inverse):
         return inverse
-    diagonal = jnp.asarray(inverse)
-    return lambda r: r / diagonal
+    return lambda r: jax.tree.map(jnp.divide, r, inverse)
+
+
+def _combine(a: Any, x: Any, b: Any, y: Any) -> Any:
+    """``a x + b y`` leaf by leaf."""
+    return jax.tree.map(lambda u, v: a * u + b * v, x, y)
 
 
 def lambda_max_estimate(
     matvec: MatVec,
-    x0: jax.Array,
+    x0: Any,
     *,
-    inverse: jax.Array | MatVec | None = None,
+    inverse: Any = None,
     iterations: int = 10,
 ) -> jax.Array:
     """Power-iteration estimate of the largest eigenvalue of ``M^{-1} A``.
 
     ``inverse`` is ``diag(A)`` or a callable ``r -> M^{-1} r`` (identity if
-    omitted). The estimate approaches the eigenvalue from below, so pad it
-    (for example by 1.1) before passing it to :func:`chebyshev_smoother`.
-    Deterministic for a given start vector ``x0``.
+    omitted); ``x0`` may be a pytree. For a spectrum in ``[0, lambda_max]``
+    the estimate approaches the eigenvalue from below, so pad it (PETSc uses
+    1.1) before passing it to :func:`chebyshev_smoother`.
+
+    Args:
+        matvec: ``v -> A v``.
+        x0: start vector (array or pytree); the result is deterministic in it.
+        inverse: ``diag(A)``, a callable ``r -> M^{-1} r``, or ``None``.
+        iterations: power-iteration steps (static int, >= 1).
+
+    Returns:
+        The estimate, a scalar.
     """
     if iterations < 1:
         raise ValueError("iterations must be >= 1")
     apply_inverse = _inverse_action(inverse)
 
-    def body(_, state):
-        v, _ = state
-        w = apply_inverse(matvec(v))
-        norm = jnp.linalg.norm(w)
-        return w / jnp.where(norm > 0, norm, 1.0), norm
+    def norm(v):
+        return jnp.sqrt(sum(jnp.vdot(leaf, leaf).real for leaf in jax.tree.leaves(v)))
 
-    v0 = x0 / jnp.linalg.norm(x0)
-    _, estimate = lax.fori_loop(0, int(iterations), body, (v0, jnp.zeros((), v0.dtype)))
-    return estimate
+    def body(_, state):
+        w = apply_inverse(matvec(state[0]))
+        size = norm(w)
+        return jax.tree.map(lambda leaf: leaf / jnp.where(size > 0, size, 1.0), w), size
+
+    v0 = jax.tree.map(lambda leaf: leaf / norm(x0), x0)
+    return lax.fori_loop(0, int(iterations), body, (v0, norm(x0) * 0))[1]
 
 
 def chebyshev_smoother(
-    inverse: jax.Array | MatVec,
+    inverse: Any,
     lambda_max: float | jax.Array,
     *,
     ratio: float = 10.0,
@@ -233,27 +247,31 @@ def chebyshev_smoother(
     """Chebyshev polynomial smoother for ``M^{-1} A``.
 
     Runs ``degree`` steps of preconditioned Chebyshev iteration (Saad,
-    algorithm 12.1) tuned to the interval ``[lambda_max/ratio, lambda_max]``
-    of the eigenvalues of ``M^{-1} A``: the error polynomial is the one of
-    least size on that interval, which damps the upper part of the spectrum
-    harder than ``degree`` damped sweeps do (Adams et al. 2003). The
-    residual recurrence costs ``degree`` matvecs per application including
-    the initial residual. With ``degree = 1`` it is damped relaxation with
-    ``omega = 2 / (lambda_max (1 + 1/ratio))``.
+    algorithm 12.1) on the interval ``[lambda_max/ratio, lambda_max]``. The
+    error is multiplied by ``T_k((a + b - 2 lambda)/(b - a)) / T_k((a + b)/(b
+    - a))`` on each eigenvalue ``lambda`` of ``M^{-1} A``, the polynomial of
+    least maximum on the interval, so every mode in it is reduced by at least
+    ``1 / T_k((a + b)/(b - a))``. It costs ``degree`` matvecs, the initial
+    residual included, and needs no ordering of the unknowns (Adams et al.
+    2003). With ``degree = 1`` it is damped relaxation with ``omega = 2 /
+    (lambda_max (1 + 1/ratio))``.
+
+    ``lambda_max`` must bound the spectrum: a mode above it is amplified
+    (by 1.75 at ``1.15 lambda_max`` for degree 4 and ratio 10), so pad an
+    estimate from :func:`lambda_max_estimate`.
 
     Args:
-        inverse: ``diag(A)`` (so ``M^{-1} r = r / diag``) or a callable
-            ``r -> M^{-1} r``.
-        lambda_max: upper bound of the spectrum of ``M^{-1} A``; see
-            :func:`lambda_max_estimate`.
+        inverse: ``diag(A)`` (array or pytree, ``M^{-1} r = r / diag``) or a
+            callable ``r -> M^{-1} r``.
+        lambda_max: upper bound of the spectrum of ``M^{-1} A``.
         ratio: ``lambda_max`` over the lower end of the targeted interval
-            (> 1). Multigrid smoothing needs the upper part of the spectrum
-            only. 10 is PETSc's default and gave the best 2-D Poisson
-            smoothing factor among 4, 10 and 30 (30 smooths poorly).
+            (> 1). The default is PETSc's; hypre uses 1/0.3 and pyamg 33. On a
+            2-D Poisson multigrid-preconditioned CG, ratios 3.3 to 10 gave the
+            same iteration counts within one, and 30 needed up to twice as many.
         degree: polynomial degree (static int, >= 1).
 
     Returns:
-        A callable ``smooth(matvec, x, b) -> x``.
+        A callable ``smooth(matvec, x, b) -> x``; ``x`` and ``b`` may be pytrees.
     """
     if degree < 1:
         raise ValueError("degree must be >= 1")
@@ -261,23 +279,19 @@ def chebyshev_smoother(
         raise ValueError("ratio must be > 1")
     apply_inverse = _inverse_action(inverse)
 
-    def smooth(matvec: MatVec, x: jax.Array, b: jax.Array) -> jax.Array:
-        upper = lambda_max
-        theta = 0.5 * (upper + upper / ratio)
-        delta = 0.5 * (upper - upper / ratio)
+    def smooth(matvec: MatVec, x: Any, b: Any) -> Any:
+        theta = 0.5 * lambda_max * (1 + 1 / ratio)
+        delta = 0.5 * lambda_max * (1 - 1 / ratio)
         sigma = theta / delta
-        rho = 1.0 / sigma
-        r = b - matvec(x)
-        d = apply_inverse(r) / theta
-        for step in range(degree):
-            x = x + d
-            if step == degree - 1:
-                break
-            r = r - matvec(d)
-            rho_new = 1.0 / (2.0 * sigma - rho)
-            d = rho_new * rho * d + (2.0 * rho_new / delta) * apply_inverse(r)
-            rho = rho_new
-        return x
+        rho = 1 / sigma
+        r = _combine(1.0, b, -1.0, matvec(x))
+        d = jax.tree.map(lambda z: z / theta, apply_inverse(r))
+        for _ in range(degree - 1):
+            x = _combine(1.0, x, 1.0, d)
+            r = _combine(1.0, r, -1.0, matvec(d))
+            rho, previous = 1 / (2 * sigma - rho), rho
+            d = _combine(rho * previous, d, 2 * rho / delta, apply_inverse(r))
+        return _combine(1.0, x, 1.0, d)
 
     return smooth
 

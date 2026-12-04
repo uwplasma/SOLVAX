@@ -225,6 +225,8 @@ page, which gives the arguments, return values and result fields.
 | `prolongation_matrix` | One-dimensional prolongation matrix. |
 | `relaxation` | Damped relaxation sweep from an approximate inverse. |
 | `jacobi_smoother` | Damped point-Jacobi smoother. |
+| `chebyshev_smoother` | Chebyshev polynomial smoother of degree k: k matvecs, no ordering of unknowns. |
+| `lambda_max_estimate` | Power-iteration estimate of the largest eigenvalue of M^{-1} A, for `chebyshev_smoother`. |
 | `block_jacobi_smoother` | Damped block-Jacobi smoother. |
 | `tridiagonal_smoother` | Line smoother along one grid axis. |
 | `upwind_smoother` | Line smoother ordered along an advection field. |
