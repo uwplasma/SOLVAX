@@ -29,9 +29,11 @@ import solvax.parallel
 from solvax import (
     available_cpus,
     chunk_map,
+    gcrot,
     gmres,
     linear_solve,
     map_independent,
+    newton_krylov,
     pcg,
     pcg_linear_solve,
     shard_batch,
@@ -117,20 +119,39 @@ def test_shard_batch_validates_layout():
         shard_batch(identity, mesh=mesh, input_rank=1, output_rank=1, axis_name="missing")
 
 
-def test_shard_batch_check_vma_admits_custom_linear_solve():
+def test_shard_batch_default_check_admits_iterative_solvers():
+    """An ensemble of solves over a closed-over operator, under the default check."""
     mesh = _mesh()
-    values = jnp.arange(1.0, 17.0)
+    n = 6
+    operator = 4.0 * jnp.eye(n) + jnp.eye(n, k=1) + jnp.eye(n, k=-1)
+    batch = jnp.arange(1.0, 16 * n + 1).reshape(16, n) / 10
 
-    def solve_one(value):
-        return jax.lax.custom_linear_solve(lambda x: value * x, value**2, lambda _, b: b / value)
+    def matvec(x):
+        return operator @ x
 
-    def local(batch):
-        return jax.lax.map(solve_one, batch)
+    def newton(b):
+        return newton_krylov(lambda x: matvec(x) + 0.1 * x**3 - b, b).x
 
-    mapped = shard_batch(
-        local, mesh=mesh, input_rank=1, output_rank=1, axis_name="i", check_vma=False
-    )
-    assert np.allclose(mapped(values), values)
+    solves = {
+        "pcg_linear_solve": lambda b: pcg_linear_solve(matvec, b).x,
+        "gmres": lambda b: gmres(matvec, b).x,
+        "gcrot": lambda b: gcrot(matvec, b).x,
+        "newton_krylov": newton,
+        # The right-hand side is a closed-over constant; only the operator is mapped.
+        "fixed_rhs": lambda s: pcg_linear_solve(lambda x: matvec(x) + s[0] * x, jnp.ones(n)).x,
+    }
+    for name, solve in solves.items():
+        mapped = shard_batch(jax.vmap(solve), mesh=mesh, input_rank=2, output_rank=2, axis_name="i")
+        gap = np.max(np.abs(np.asarray(jax.jit(mapped)(batch) - jax.vmap(solve)(batch))))
+        assert gap < 1e-13, (name, gap)
+
+    def loss(local_solve):
+        return lambda values: jnp.sum(local_solve(values) ** 2)
+
+    implicit = jax.vmap(solves["pcg_linear_solve"])
+    mapped = shard_batch(implicit, mesh=mesh, input_rank=2, output_rank=2, axis_name="i")
+    gap = jax.grad(loss(mapped))(batch) - jax.grad(loss(implicit))(batch)
+    assert np.max(np.abs(np.asarray(gap))) < 1e-13
 
 
 @pytest.mark.parametrize("chunk_size", [None, 2])

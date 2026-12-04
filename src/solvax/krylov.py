@@ -60,6 +60,7 @@ import jax.numpy as jnp
 from jax import lax
 from jax.scipy.linalg import solve_triangular
 
+from solvax import _vma
 from solvax._reuse import call_reusing_compile
 
 PyTree = Any
@@ -272,13 +273,13 @@ def _filled_cgs(V: jax.Array, w: jax.Array, rows: jax.Array):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
         return lax.dynamic_update_slice_in_dim(h, jnp.conj(block) @ w, i * c, 0)
 
-    h = lax.fori_loop(0, chunks, project, jnp.zeros((V.shape[0],), w.dtype))
+    h = _vma.fori_loop(0, chunks, project, jnp.zeros((V.shape[0],), w.dtype))
 
     def subtract(i, w):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
         return w - lax.dynamic_slice_in_dim(h, i * c, c) @ block
 
-    return h, lax.fori_loop(0, chunks, subtract, w)
+    return h, _vma.fori_loop(0, chunks, subtract, w)
 
 
 def _masked_rotations(apply_rotation, count, size, values):
@@ -292,7 +293,7 @@ def _masked_rotations(apply_rotation, count, size, values):
     def body(i, current):
         return jnp.where(i < count, apply_rotation(i, current), current)
 
-    return lax.fori_loop(0, size, body, values)
+    return _vma.fori_loop(0, size, body, values)
 
 
 def _fgmres_cycle(
@@ -419,10 +420,10 @@ def _fgmres_cycle(
             ), None
 
         fixed_init = (jnp.int32(0), V, Z, H, R, B, Q, g, beta)
-        fixed_final, _ = lax.scan(scan_body, fixed_init, jnp.arange(m, dtype=jnp.int32))
+        fixed_final, _ = _vma.scan(scan_body, fixed_init, jnp.arange(m, dtype=jnp.int32))
         j_f, V, Z, H, R, B, Q, g, res_est = fixed_final
     else:
-        j_f, V, Z, H, R, B, Q, g, res_est = lax.while_loop(
+        j_f, V, Z, H, R, B, Q, g, res_est = _vma.while_loop(
             cond_fun, body_fun, init
         )
 
@@ -680,9 +681,9 @@ def _restarted(
             active = state[2] > tol
             return lax.cond(active, body_fun, lambda value: value, state), None
 
-        final, _ = lax.scan(scan_body, init, xs=None, length=max_restarts)
+        final, _ = _vma.scan(scan_body, init, xs=None, length=max_restarts)
     else:
-        final = lax.while_loop(cond_fun, body_fun, init)
+        final = _vma.while_loop(cond_fun, body_fun, init)
     # final[2] is the norm of the exact residual b - A x recomputed at the last
     # cycle boundary (or of r0 when no cycle ran); recomputing it here only
     # cost another operator application.
@@ -797,12 +798,12 @@ def _pytree_fgmres_cycle(
             jnp.int32(0), basis, preconditioned, triangular,
             cosines, sines, rotated_rhs, beta,
         )
-        fixed_final, _ = lax.scan(
+        fixed_final, _ = _vma.scan(
             scan_body, fixed_initial, jnp.arange(restart, dtype=jnp.int32)
         )
         used_count, _, z_basis, triangular, _, _, rhs, _ = fixed_final
     else:
-        used_count, _, z_basis, triangular, _, _, rhs, _ = lax.while_loop(
+        used_count, _, z_basis, triangular, _, _, rhs, _ = _vma.while_loop(
             cond_fun, body_fun, initial
         )
     used = jnp.arange(restart) < used_count
@@ -856,10 +857,10 @@ def _pytree_gmres(
             active = state[2] > tolerance
             return lax.cond(active, body_fun, lambda value: value, state), None
 
-        final, _ = lax.scan(scan_body, initial, xs=None, length=max_restarts)
+        final, _ = _vma.scan(scan_body, initial, xs=None, length=max_restarts)
         x, _, residual_norm, iterations, _ = final
     else:
-        x, _, residual_norm, iterations, _ = lax.while_loop(
+        x, _, residual_norm, iterations, _ = _vma.while_loop(
             cond_fun, body_fun, initial
         )
     return KrylovSolution(x, residual_norm, iterations, residual_norm <= tolerance, None)

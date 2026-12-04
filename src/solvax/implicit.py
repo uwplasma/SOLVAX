@@ -49,6 +49,7 @@ from typing import Any, Literal, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from solvax import _vma
 from solvax.krylov import gmres
 from solvax.nonlinear import eisenstat_walker_forcing
 
@@ -279,7 +280,7 @@ def newton_krylov(
                     return theta, eta, k + 1, norm(residual_fn(trial(theta)))
 
                 one = jnp.ones((), residual_norm.dtype)
-                theta, eta, _, trial_norm = jax.lax.while_loop(
+                theta, eta, _, trial_norm = _vma.while_loop(
                     failing, halve,
                     (one, current_forcing, jnp.int32(0), norm(residual_fn(trial(one)))),
                 )
@@ -309,7 +310,7 @@ def newton_krylov(
                 jnp.array(True),
             )
 
-        return jax.lax.cond(update, update_fn, finish_fn, operand=None)
+        return _vma.cond(update, update_fn, finish_fn, None)
 
     finished0 = (
         (residual_norm0 <= tolerance) | (max_steps == 0)
@@ -328,9 +329,9 @@ def newton_krylov(
         def scan_body(state, _):
             return body_fun(state), None
 
-        final, _ = jax.lax.scan(scan_body, initial, xs=None, length=max_steps)
+        final, _ = _vma.scan(scan_body, initial, xs=None, length=max_steps)
     else:
-        final = jax.lax.while_loop(cond_fun, body_fun, initial)
+        final = _vma.while_loop(cond_fun, body_fun, initial)
     (
         x,
         residual_norm,
@@ -406,7 +407,7 @@ def linear_solve(
 
     return jax.lax.custom_linear_solve(
         matvec,
-        b,
+        _vma.like_image(matvec, b),
         solve=solver,
         transpose_solve=_transpose_solve,
         has_aux=has_aux,
@@ -579,7 +580,7 @@ def _default_tangent_solve(
         return jnp.where(sol.converged, sol.x, jnp.nan)
 
     return jax.lax.custom_linear_solve(
-        g, y, partial(krylov, m), transpose_solve=partial(krylov, m_t)
+        g, _vma.like_image(g, y), partial(krylov, m), transpose_solve=partial(krylov, m_t)
     )
 
 
