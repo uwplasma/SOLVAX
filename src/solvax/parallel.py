@@ -75,6 +75,31 @@ def available_cpus() -> int:
     return max(min(limit for limit in limits if limit is not None), 1)
 
 
+def available_memory(device: Any = None) -> int | None:
+    """Free bytes on ``device``, or ``None`` when nothing trustworthy is measurable.
+
+    An accelerator reports ``bytes_limit - bytes_in_use`` from ``memory_stats()``;
+    the host (``device`` ``None`` or a CPU) reports ``MemAvailable`` from
+    ``/proc/meminfo``, or ``psutil`` where that file does not exist. Pass the
+    result to :func:`solvax.auto_chunk_size` as ``max_memory_bytes``.
+    """
+    if device is not None and getattr(device, "platform", "cpu") != "cpu":
+        stats = (device.memory_stats() if hasattr(device, "memory_stats") else None) or {}
+        limit = stats.get("bytes_limit")
+        return max(int(limit) - int(stats.get("bytes_in_use", 0)), 0) if limit else None
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return int(psutil.virtual_memory().available)
+
+
 def map_independent(
     fn: Callable[[InputT], OutputT],
     items: Iterable[InputT],

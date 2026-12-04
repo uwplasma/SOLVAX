@@ -360,3 +360,17 @@ def test_adjoint_stays_in_the_primal_communication_class(solver):
     assert forward > 0  # global inner products do communicate
     assert reverse > 0  # the adjoint really is compiled, not folded away
     assert reverse <= 3 * forward  # primal + one transposed solve, same class
+
+
+def test_available_memory_reads_the_device_or_the_host(monkeypatch, tmp_path):
+    class Gpu:
+        platform = "gpu"
+
+        def memory_stats(self):
+            return {"bytes_limit": 10, "bytes_in_use": 4}
+
+    assert solvax.parallel.available_memory(Gpu()) == 6
+    Gpu.memory_stats = lambda self: {}
+    assert solvax.parallel.available_memory(Gpu()) is None
+    memory = solvax.parallel.available_memory()
+    assert memory is None or memory > 0

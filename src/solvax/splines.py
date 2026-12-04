@@ -212,7 +212,7 @@ def cubic_spline(
     y: jax.Array,
     *,
     bc: str | tuple[str, str] = "not-a-knot",
-    end_slopes: tuple = (0.0, 0.0),
+    end_slopes: tuple | str = (0.0, 0.0),
     monotone: bool = False,
     slopes: jax.Array | str | None = None,
 ) -> CubicSpline:
@@ -231,7 +231,8 @@ def cubic_spline(
             and ignores ``y[-1]``.
         end_slopes: first derivative at ``x[0]`` and ``x[-1]``, used at the
             ends that are ``"clamped"`` and ignored at the others; scalars or
-            arrays of the batch shape.
+            arrays of the batch shape, or ``"bessel"`` for the slope of the
+            parabola through the three end knots (the Bessel end condition).
         monotone: Fritsch-Carlson (PCHIP) slopes instead of a C2 spline;
             ``bc`` must then be left at its default and is not used.
         slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data),
@@ -275,6 +276,11 @@ def cubic_spline(
         y = y.at[-1].set(y[0])
     h = jnp.diff(x)
     d = jnp.diff(y, axis=0) / _column(h, y.ndim)
+    if isinstance(end_slopes, str):
+        if end_slopes != "bessel":
+            raise ValueError(f"unknown end_slopes {end_slopes!r}; expected 'bessel' or numbers")
+        b = _bessel_slopes(h, d) if n > 2 else jnp.concatenate([d, d])
+        end_slopes = (b[0], b[-1])
     smooth = not monotone and slopes is None
     zero, c2 = jnp.zeros((), x.dtype), jnp.asarray(smooth)
     if slopes is not None and not isinstance(slopes, str):
