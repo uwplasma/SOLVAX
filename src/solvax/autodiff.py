@@ -282,7 +282,9 @@ def chunk_map(
         checkpoint: if ``True``, wrap ``fun`` with :func:`jax.checkpoint`
             (``prevent_cse=False``) so reverse-mode differentiation recomputes
             each chunk's intermediates instead of retaining activations for
-            every chunk simultaneously. Needs the native backend.
+            every chunk simultaneously. Needs the native backend. It lowers
+            memory only together with ``chunk_size``: without it the batch is
+            one ``vmap`` and only the recomputation is added.
 
     Returns:
         The stacked results, leading axis equal to ``len(xs)``.

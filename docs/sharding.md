@@ -65,13 +65,18 @@ srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none python run.py
 
 Each task takes the GPU with index `SLURM_LOCALID`, so every task must see all
 GPUs of its node (`--gpu-bind=none`). Call it only inside a launched step of
-several tasks: in the batch shell of an allocation, without `srun`, it waits for
-tasks that never start. CPU tasks also need
+several tasks: in the batch shell of an allocation, without `srun`, it fails
+(`ValueError: coordinator_address should be defined` on Perlmutter with JAX
+0.12.1, `KeyError: 'SLURM_STEP_NODELIST'` with JAX 0.4.38). CPU tasks also need
 `jax.config.update("jax_cpu_collectives_implementation", "gloo")` before the
 call. Checked on Perlmutter with 4 to 16 GPU tasks on 1 to 4 nodes and with 4
 CPU tasks on 2 nodes.
 
 `checkpoint=True` lowers reverse-mode memory only together with `chunk_size`.
+Without `checkpoint`, `chunk_size` makes reverse mode worse than one `vmap`: the
+scan keeps every chunk's intermediates, about twice the compiled temporaries
+(830 against 407 MB in the float32 case below), and it ran 1.8 times slower on
+the A4000 and 1.9 times slower on an M3 Max CPU.
 It stores each item's inputs for the backward pass and recomputes the
 intermediates, which costs a second forward evaluation. A test compares the
 compiled temporary memory of the gradient with and without it.
@@ -87,7 +92,10 @@ items of 12 matrix-vector layers of width 512, chunks of 512, `value_and_grad`:
 
 The time cost is 1.2 times in float32 and 1.5 times in float64. On a 36-core CPU
 the same case with 4096 items of width 256 in float64 took 0.58 s without and
-0.52 s with `checkpoint`, so the factor depends on the device.
+0.52 s with `checkpoint`, so the factor depends on the device. The first
+compile of a checkpointed gradient on a GPU took 10 to 40 s (GEMM autotuning);
+the persistent compilation cache (`jax_compilation_cache_dir`) keeps it across
+runs.
 
 ## Independent Python tasks
 
