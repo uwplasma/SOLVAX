@@ -259,6 +259,14 @@ def tangent_solve(jvp, rhs):
 
 To keep the dense tangent above the limit, pass `dense_limit=n`.
 
+The batches of eight cost time when each linearization is a few matrix
+products with little scratch memory: with 512 or 1024 unknowns such a residual
+took 1.4-2.9 times as long as one `jax.jacobian` on an A100 and 2.2-8.5 times
+on an EPYC 7763 CPU. A residual whose linearization holds large arrays (a field
+fit with 63 unknowns) used a quarter of the memory or less and was as fast or
+faster. To build the Jacobian in one batch, pass
+`tangent_solve=lambda g, y: jnp.linalg.solve(jax.jacobian(g)(jnp.zeros_like(y)), y)`.
+
 The default GMRES tangent also takes a right preconditioner and its options,
 which avoids writing the wrapper above:
 
