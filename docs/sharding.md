@@ -104,8 +104,11 @@ python benchmarks/benchmark_chunk_map_checkpoint.py --items 16384 --width 512 --
 On a CPU, `--items 4096 --width 256 --chunk-size 128 --x64` gives compiled
 temporaries of 109 MB for one `vmap`, 205 MB with `chunk_size` and 4.0 MB with
 `checkpoint` (JAX 0.12.1 on an Apple-silicon laptop and on a 36-core x86 node).
-CPU times varied from run to run and between machines by more than the
-difference between the methods, so none are quoted. On one A100 80 GB (JAX
+The Biot-Savart case on the laptop (`--kernel biot-savart --items 2048
+--chunk-size 128 --x64`, 3072 segments) is an exception to the doubling: 1007 MB
+for one `vmap`, 463 MB with `chunk_size` and 63 MB with `checkpoint`. CPU times
+varied from run to run and between machines by more than the difference
+between the methods, so none are quoted. On one A100 80 GB (JAX
 0.11.2), a Biot-Savart sum over 12288 coil segments at 16384 points in float64
 took 39 ms and 14.5 GB of compiled temporaries as one `vmap`, 103 ms and 24 GB
 with `chunk_size` alone, and 50 ms and 0.9 GB (16 chunks) or 0.23 GB (64
