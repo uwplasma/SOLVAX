@@ -24,7 +24,17 @@ closed by the end condition:
 - ``"not-a-knot"``: the third derivative is continuous at the second and the
   next-to-last knot; a cubic is reproduced exactly.
 - ``"natural"``: zero second derivative at both ends.
-- ``"clamped"``: the first derivative at the ends is ``end_slopes``.
+- ``"clamped"``: the first derivative at the ends is ``end_slopes``, or with
+  ``end_slopes="bessel"`` the slope of the parabola through the three end
+  knots, de Boor's Bessel end condition (VMEC's ``spline_cubic`` uses it); it
+  equals SciPy clamped at those slopes to round-off and reproduces any
+  quadratic.
+
+.. code-block:: python
+
+    x = jnp.array([0.0, 0.1, 0.35, 0.6, 1.0])
+    spline = cubic_spline(x, x**2 - 3 * x + 1, bc="clamped", end_slopes="bessel")
+    cubic_spline_evaluate(spline, 0.8)  # -0.76, the quadratic itself
 - ``"parabolic-runout"``: the cubic term of the end interval is zero, so that
   interval is a parabola, and so is the continuation beyond that end; the
   slope row is :math:`s_0 + s_1 = 2\delta_0`.

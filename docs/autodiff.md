@@ -155,6 +155,17 @@ balancing chunk width and chunk count. The automatic default is intentionally
 device-independent: reported accelerator capacity cannot account for the
 larger intermediates of an arbitrary traced program. Pass a byte budget
 explicitly to opt into the wider policy.
+`sx.available_memory(device)` measures one: the free bytes of an
+accelerator's allocator, or the host's available memory for `None` or a CPU,
+and `None` when nothing is measurable (then the square-root rule applies):
+
+```python
+import jax
+import solvax as sx
+
+budget = sx.available_memory(jax.devices()[0])
+chunk = sx.auto_chunk_size(4096, 8 * 4096, max_memory_bytes=budget, element_bytes=1)
+```
 
 ## General chunked mapping
 

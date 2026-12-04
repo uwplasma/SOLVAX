@@ -82,6 +82,13 @@ def available_memory(device: Any = None) -> int | None:
     the host (``device`` ``None`` or a CPU) reports ``MemAvailable`` from
     ``/proc/meminfo``, or ``psutil`` where that file does not exist. Pass the
     result to :func:`solvax.auto_chunk_size` as ``max_memory_bytes``.
+    Memory another process holds on the same accelerator is not seen.
+
+    Args:
+        device: a ``jax.Device``, or ``None`` for the host.
+
+    Returns:
+        Free bytes, or ``None``.
     """
     if device is not None and getattr(device, "platform", "cpu") != "cpu":
         stats = (device.memory_stats() if hasattr(device, "memory_stats") else None) or {}
