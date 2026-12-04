@@ -29,12 +29,6 @@ closed by the end condition:
   knots, de Boor's Bessel end condition (VMEC's ``spline_cubic`` uses it); it
   equals SciPy clamped at those slopes to round-off and reproduces any
   quadratic.
-
-.. code-block:: python
-
-    x = jnp.array([0.0, 0.1, 0.35, 0.6, 1.0])
-    spline = cubic_spline(x, x**2 - 3 * x + 1, bc="clamped", end_slopes="bessel")
-    cubic_spline_evaluate(spline, 0.8)  # -0.76, the quadratic itself
 - ``"parabolic-runout"``: the cubic term of the end interval is zero, so that
   interval is a parabola, and so is the continuation beyond that end; the
   slope row is :math:`s_0 + s_1 = 2\delta_0`.
@@ -46,6 +40,12 @@ A pair ``bc=(left, right)`` takes one of the first four per end, as
 ``bc_type=(left, right)`` of :class:`scipy.interpolate.CubicSpline`; a single
 string is the same condition at both ends. These are SciPy's conventions, and
 the systems are its rows (SciPy has no run-out end).
+
+.. code-block:: python
+
+    x = jnp.array([0.0, 0.1, 0.35, 0.6, 1.0])
+    spline = cubic_spline(x, x**2 - 3 * x + 1, bc="clamped", end_slopes="bessel")
+    cubic_spline_evaluate(spline, 0.8)  # -0.76, the quadratic itself
 
 The run-out end reproduces any quadratic: it is the end condition
 :math:`f'''(x_0^+) = 0` that de Boor attributes to Kershaw among the end
