@@ -92,10 +92,14 @@ items of 12 matrix-vector layers of width 512, chunks of 512, `value_and_grad`:
 
 The time cost is 1.2 times in float32 and 1.5 times in float64. On a 36-core CPU
 the same case with 4096 items of width 256 in float64 took 0.58 s without and
-0.52 s with `checkpoint`, so the factor depends on the device. The first
-compile of a checkpointed gradient on a GPU took 10 to 40 s (GEMM autotuning);
-the persistent compilation cache (`jax_compilation_cache_dir`) keeps it across
-runs.
+0.52 s with `checkpoint`, so the factor depends on the device. On one A100, a
+Biot-Savart sum over 12288 coil segments at 16384 points in float64 took 39 ms
+and 14.5 GB of compiled temporaries as one `vmap`, 103 ms and 24 GB with
+`chunk_size` alone, and 50 ms and 0.9 GB (16 chunks) or 0.23 GB (64 chunks)
+with `checkpoint`. The first compile of a chunked gradient took up to 8 s on the
+A100 with or without `checkpoint`, and 10 to 40 s with it on the A4000 (GEMM
+autotuning); the persistent compilation cache (`jax_compilation_cache_dir`)
+keeps it across runs.
 
 ## Independent Python tasks
 
