@@ -1,0 +1,42 @@
+name: gpu
+
+# The device-sensitive solver paths on a CUDA GPU: the tests marked `gpu`.
+# The runners (office-gpu0 and office-gpu1, one RTX A4000 each) sit on a shared
+# machine, so pull requests do not run this workflow and it is not a required
+# check. Pushes to main, a nightly run (a new jax[cuda12] or driver can break
+# main without a commit) and manual runs do. A separate workflow keeps the
+# nightly trigger off the CPU suite in tests.yml.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gpu:
+    name: GPU (CUDA 12)
+    runs-on: [self-hosted, Linux, uwplasma-gpu]
+    timeout-minutes: 20
+    env:
+      XLA_PYTHON_CLIENT_PREALLOCATE: "false"  # the GPUs are shared
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: false
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
+      - run: uv pip install -e '.[dev]' 'jax[cuda12]'
+      - run: python -c "import jax; assert jax.default_backend() == 'gpu', jax.devices()"
+      - run: python -m pytest -q -m gpu

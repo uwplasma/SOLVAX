@@ -5,7 +5,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from solvax import block_thomas, lu_factor_banded, lu_solve_banded, pcg, tridiagonal_solve
+from solvax import (
+    block_thomas,
+    gmres,
+    lu_factor_banded,
+    lu_solve_banded,
+    pcg,
+    tridiagonal_solve,
+    tridiagonal_solve_checked,
+)
+from solvax.direct import block_tridiag_matvec
 
 jax.config.update("jax_enable_x64", True)
 
@@ -78,3 +87,70 @@ def test_pcg_jit_solves_spd_system():
     assert _on_default_device(solution.x)
     expected = np.linalg.solve(np.asarray(matrix), np.asarray(rhs))
     assert np.allclose(np.asarray(solution.x), expected, atol=1e-8)
+
+
+def test_eager_solves_do_not_copy_to_the_host():
+    """Called outside `jit` on device arrays, the solvers never wait on a device-to-host copy.
+
+    A host read inside a call (`int`, `float`, `bool`, `np.asarray` of a device value)
+    blocks until the device has finished, on every call. The guard sees such copies
+    only on an accelerator: on CPU the host already holds the data, so there the test
+    checks the solutions alone.
+    """
+    rng = np.random.default_rng(4)
+    n, m = 32, 4
+    bands = [jnp.asarray(rng.standard_normal((n, 8))) for _ in range(4)]
+    bands[1] = bands[1] + 6.0
+    blocks = [jnp.asarray(rng.standard_normal((n, m, m))) for _ in range(3)]
+    blocks[1] = blocks[1] + 4.0 * m * jnp.eye(m)
+    block_rhs = jnp.asarray(rng.standard_normal((n, m)))
+    q = rng.standard_normal((n, n))
+    matrix = jnp.asarray(q @ q.T / n + np.eye(n))
+    lower, diag, upper, rhs = bands
+
+    def tridiagonal(x):
+        below = jnp.concatenate([jnp.zeros_like(x[:1]), x[:-1]])
+        above = jnp.concatenate([x[1:], jnp.zeros_like(x[:1])])
+        return lower * below + diag * x + upper * above
+
+    def spd(x):
+        return matrix @ x
+
+    cases = {  # name: (solve, operator, right-hand side)
+        "tridiagonal_solve auto": (lambda: tridiagonal_solve(*bands), tridiagonal, rhs),
+        "tridiagonal_solve lax": (
+            lambda: tridiagonal_solve(*bands, method="lax"),
+            tridiagonal,
+            rhs,
+        ),
+        "tridiagonal_solve thomas": (
+            lambda: tridiagonal_solve(*bands, method="thomas"),
+            tridiagonal,
+            rhs,
+        ),
+        "tridiagonal_solve_checked thomas": (
+            lambda: tridiagonal_solve_checked(*bands, method="thomas").solution,
+            tridiagonal,
+            rhs,
+        ),
+        "block_thomas": (
+            lambda: block_thomas(*blocks, block_rhs),
+            lambda x: block_tridiag_matvec(*blocks, x),
+            block_rhs,
+        ),
+        "pcg": (lambda: pcg(spd, rhs[:, 0], rtol=1e-12).x, spd, rhs[:, 0]),
+        "gmres": (lambda: gmres(spd, rhs[:, 0], rtol=1e-12).x, spd, rhs[:, 0]),
+    }
+    copied = []
+    for name, (solve, operator, b) in cases.items():
+        x = solve()
+        assert _on_default_device(x), name
+        assert np.abs(np.asarray(operator(x) - b)).max() < 1e-8, name
+        try:
+            with jax.transfer_guard_device_to_host("disallow"):
+                solve()
+        except Exception as error:  # JaxRuntimeError; its import path differs across JAX
+            if "device-to-host" not in str(error):
+                raise
+            copied.append(name)
+    assert not copied, f"device-to-host copy inside {copied}"

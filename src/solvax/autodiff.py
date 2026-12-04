@@ -266,6 +266,11 @@ def chunk_map(
         fun: callable applied to a single leading-axis slice of ``xs``.
         xs: array (or pytree of arrays) with a common leading axis.
         chunk_size: chunk width, or ``None`` for a single vmap.
+        backend: chunking backend, ``"native"``, ``"adv"`` (optional
+            adv-jax-math dependency) or ``"auto"`` (first importable);
+            ``None`` uses :func:`default_backend`.
+        kwargs: extra options forwarded to the adv backend only; with the
+            native backend any keyword raises ``TypeError``.
         mesh: one-axis device mesh. Each device then maps its own part of the
             leading axis, with ``chunk_size`` applying per device. A tail that
             does not divide evenly is padded by repeating the last item, whose
@@ -389,6 +394,11 @@ def chunked_jacfwd(
         chunk_size: column-chunk width. ``"auto"`` (default) uses
             :func:`auto_chunk_size` on the input dimension; ``None`` reproduces
             :func:`jax.jacfwd` exactly (a single vmap); an int fixes the width.
+        backend: chunking backend, ``"native"``, ``"adv"`` (optional
+            adv-jax-math dependency) or ``"auto"`` (first importable);
+            ``None`` uses :func:`default_backend`.
+        kwargs: extra options forwarded to the adv backend only; with the
+            native backend any keyword raises ``TypeError``.
 
     Returns:
         A callable ``jac(*args) -> Jacobian`` of shape
@@ -444,6 +454,11 @@ def chunked_jacrev(
         chunk_size: row-chunk width. ``"auto"`` (default) uses
             :func:`auto_chunk_size` on the output dimension; ``None``
             reproduces :func:`jax.jacrev` exactly; an int fixes the width.
+        backend: chunking backend, ``"native"``, ``"adv"`` (optional
+            adv-jax-math dependency) or ``"auto"`` (first importable);
+            ``None`` uses :func:`default_backend`.
+        kwargs: extra options forwarded to the adv backend only; with the
+            native backend any keyword raises ``TypeError``.
 
     Returns:
         A callable ``jac(*args) -> Jacobian`` of shape
@@ -496,6 +511,8 @@ def chunked_jacobian(
             ``"auto"`` — pick forward mode when the input has no more elements
             than the output (fewer basis vectors), reverse otherwise.
         chunk_size: forwarded to the chosen builder.
+        backend: forwarded to the chosen builder (see :func:`chunked_jacfwd`).
+        kwargs: forwarded to the chosen builder; accepted only by the adv backend.
 
     Returns:
         A callable ``jac(*args) -> Jacobian`` of shape

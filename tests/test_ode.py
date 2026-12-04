@@ -1,8 +1,11 @@
+from fractions import Fraction
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import solvax.ode as ode
 from solvax import (
     BS3_2,
     DOPRI5_4,
@@ -39,6 +42,12 @@ def advance(pair, n, t_end=2.0):
 
 @pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
 def test_observed_order_matches_tableau(pair):
+    if pair.order >= 8:
+        # 40 steps reach rounding here; on a longer horizon the linear oscillator shows about
+        # 8.8, as the z^9 coefficient of DOPRI8's stability polynomial is 0.9987/9!.
+        e1, e2 = advance(pair, 60, 30.0), advance(pair, 120, 30.0)
+        assert pair.order - 0.15 <= np.log2(e1 / e2) <= pair.order + 1
+        return
     e1, e2 = advance(pair, 40), advance(pair, 80)
     assert np.log2(e1 / e2) == pytest.approx(pair.order, abs=0.15)
 
@@ -49,6 +58,39 @@ def test_embedded_estimate_tracks_embedded_error(pair):
     h1, h2 = 0.2, 0.1
     err = [float(jnp.abs(erk_step(oscillator, 0.0, Y0, h, pair)[1]).max()) for h in (h1, h2)]
     assert np.log2(err[0] / err[1]) == pytest.approx(pair.embedded_order + 1, abs=0.4)
+
+
+@pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
+def test_stability_polynomial_on_the_linear_test_equation(pair):
+    # On y' = lam y one step multiplies y by a polynomial R(z), z = h lam, whose coefficients
+    # b^T A^(j-1) 1 equal 1/j! up to j = order (Hairer, Norsett and Wanner, Solving ODEs I,
+    # II.2); the same holds for the embedded solution up to its order. For DOPRI5,
+    # R(z) = 1 + z + ... + z^5/120 + z^6/600 (Hairer and Wanner, Solving ODEs II, IV.2).
+    z = jnp.exp(2j * np.pi * jnp.arange(16) / 16)  # coefficients by a discrete Fourier transform
+    y_new, err, _ = erk_step(lambda t, y: z * y, 0.0, jnp.ones(16, complex), 1.0, pair)
+    taylor = 1.0 / np.cumprod([1.0, *range(1, 16)])
+    rk, embedded = (np.real(np.fft.fft(np.asarray(r))) / 16 for r in (y_new, y_new - err))
+    p, q = pair.order, pair.embedded_order
+    np.testing.assert_allclose(rk[: p + 1], taylor[: p + 1], rtol=0, atol=1e-14)
+    np.testing.assert_allclose(embedded[: q + 1], taylor[: q + 1], rtol=0, atol=1e-14)
+    assert abs(rk[p + 1] - taylor[p + 1]) > 1e-3 * taylor[p + 1]  # the order is not higher
+    if pair is DOPRI5_4:
+        np.testing.assert_allclose(rk[6:], [1 / 600, *[0.0] * 9], rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
+def test_update_rounds_y_once(pair):
+    # y + h sum_i b_i k_i with the increment summed first is within about half an ulp of y
+    # of the exact value; adding the terms to y one at a time reached 2.9 ulp.
+    rng = np.random.default_rng(0)
+    y, k = rng.uniform(1.0, 2.0, 256), rng.uniform(-1.0, 1.0, 256)
+    h = 2.0**-6  # t = c_i h is exact, so the stage values k (1 + t) are reproduced bitwise
+    y_new = np.asarray(erk_step(lambda t, _: k * (1.0 + t), 0.0, jnp.asarray(y), h, pair)[0])
+    stages = [k * (1.0 + c * h) for c in pair.c]
+    for j in range(y.size):
+        increment = sum(Fraction(b) * Fraction(s[j]) for b, s in zip(pair.b, stages, strict=True))
+        exact = Fraction(y[j]) + Fraction(h) * increment
+        assert abs(Fraction(y_new[j]) - exact) <= 0.55 * Fraction(np.spacing(y_new[j]))
 
 
 @pytest.mark.parametrize("pair", [BS3_2, DOPRI5_4])
@@ -71,6 +113,7 @@ def test_project_applies_to_stages_only():
     assert len(calls) == 3
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
 def test_integrate_meets_tolerance_and_counts_work(pair):
     sol = erk_integrate(oscillator, Y0, 0.0, 10.0, pair=pair, rtol=1e-8, atol=1e-10)
@@ -111,3 +154,18 @@ def test_scan_compatible():
         return jax.lax.scan(body, y, None, length=5)[0]
 
     assert np.isfinite(np.asarray(jax.jit(run)(Y0))).all()
+
+
+@pytest.mark.skipif(jax.__version_info__ < (0, 6), reason="no barrier before JAX 0.6")
+def test_stage_values_are_stored_on_cpu_only(monkeypatch):
+    # One barrier per stage when lowered for CPU, none for GPU, and the same values.
+    def run(y):
+        return erk_step(lambda t, u: jnp.roll(u, 1) - u * t, 0.0, y, 0.1, DOPRI5_4)[0]
+
+    y = jnp.linspace(0.0, 1.0, 64)
+    for platform, barriers in (("cpu", 6), ("cuda", 0)):
+        text = jax.jit(run).trace(y).lower(lowering_platforms=(platform,)).as_text()
+        assert text.count("optimization_barrier") == barriers
+    stored = jax.jit(run)(y)
+    monkeypatch.setattr(ode, "_store_on_cpu", lambda k: k)
+    np.testing.assert_array_equal(stored, jax.jit(run)(y))

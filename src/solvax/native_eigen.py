@@ -26,7 +26,16 @@ __all__ = ["SparseEigenSolution", "sparse_eigenpairs", "sparse_operator_matrix"]
 
 
 class SparseEigenSolution(NamedTuple):
-    """Host-solved eigenpairs and sparse-matrix residual certificates."""
+    """Host-solved eigenpairs and sparse-matrix residual certificates.
+
+    Attributes:
+        eigenvalues: Complex eigenvalues, shape ``(candidates,)``, in ARPACK's order.
+        eigenvectors: Eigenvectors as rows, shape ``(candidates, n)``.
+        residuals: Relative residuals ``|A v - lam v| / max(|A v|, |lam| |v|)``, one per pair,
+            for the operator actually solved (the adjoint when ``adjoint=True``).
+        converged: Boolean per pair, true when the eigenvalue and residual are finite and the
+            residual is below ``residual_tolerance``.
+    """
 
     eigenvalues: jax.Array
     eigenvectors: jax.Array
@@ -41,7 +50,21 @@ def sparse_operator_matrix(
     batch_size: int = 64,
     drop_tolerance: float = 0.0,
 ):
-    """Sample a shape-preserving JAX operator into CSR without a dense matrix."""
+    """Sample a shape-preserving JAX operator into CSR without a dense matrix.
+
+    Eager only: raises when ``prototype`` is traced.
+
+    Args:
+        apply: Linear map taking and returning arrays of ``prototype``'s shape.
+        prototype: Array fixing the shape and dtype of the operator input; values unused.
+        batch_size: Number of unit vectors applied per jitted, vmapped batch; bounds memory.
+        drop_tolerance: Entries with ``|a_ij| <= drop_tolerance`` are dropped; 0 keeps every
+            nonzero.
+
+    Returns:
+        SciPy ``csr_matrix`` of shape ``(n, n)``, ``n = prototype.size``, whose column ``j`` is
+        ``apply`` of the ``j``-th unit vector, flattened.
+    """
 
     _check_not_traced(prototype, "sparse_operator_matrix")
     if batch_size < 1 or drop_tolerance < 0.0:
@@ -81,6 +104,23 @@ def sparse_eigenpairs(
     When ``factorization`` is supplied it must factor ``matrix - shift * I``.
     The adjoint path applies its conjugate-transpose factors, avoiding a second
     factorization during implicit reverse-mode differentiation.
+
+    Args:
+        matrix: Square SciPy sparse matrix of size ``n``.
+        candidates: Number of eigenpairs requested, ``1 <= candidates < n - 1``.
+        shift: Shift for shift-invert mode (eigenvalues nearest it, ``which="LM"``); None
+            requests the largest real parts (``which="LR"``) without shift-invert.
+        initial: Optional starting vector of size ``n`` for Arnoldi; must not be traced.
+        tolerance: ARPACK convergence tolerance, positive.
+        maxiter: ARPACK iteration cap; None uses SciPy's default.
+        residual_tolerance: Relative residual below which a pair is flagged converged.
+        factorization: Optional LU of ``matrix - shift * I`` reused as the shift-invert
+            operator; requires ``shift``.
+        adjoint: Solve for the conjugate transpose of ``matrix`` (shift conjugated).
+
+    Returns:
+        :class:`SparseEigenSolution` with eigenvalues, row eigenvectors, residuals and
+        convergence flags.
     """
 
     sparse, sparse_linalg = _import_scipy_sparse()

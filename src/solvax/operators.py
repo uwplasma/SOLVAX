@@ -494,6 +494,16 @@ def schur_complement_precond(
     operations must be linear and differentiable; closing over state or a
     pseudo-time shift makes the result suitable for shifted nonlinear
     preconditioners without storing a dense Schur complement.
+
+    Args:
+        a_inv: Approximate ``A^{-1}``, mapping an ``x``-space pytree to one.
+        b: Action of ``B``, from ``y``-space to ``x``-space.
+        c: Action of ``C``, from ``x``-space to ``y``-space.
+        schur_inv: Approximate ``S^{-1}`` on ``y``-space.
+
+    Returns:
+        A callable taking a tuple ``(r_x, r_y)`` and returning ``(x, y)``; any other
+        input raises ``ValueError``.
     """
 
     def precond(residual):

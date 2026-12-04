@@ -20,7 +20,19 @@ import jax.numpy as jnp
 
 
 class ERKPair(NamedTuple):
-    """Explicit Runge-Kutta tableau with an embedded error estimator."""
+    """Explicit Runge-Kutta tableau with an embedded error estimator.
+
+    Attributes:
+        a: Strictly lower-triangular Butcher coefficients, rows for stages 2..s; row ``i``
+            holds the weights of stages ``1..i``.
+        b: Weights of the propagated solution, one per stage.
+        e: Error weights ``b - b_hat``; ``h * sum_i e_i k_i`` is the local-error estimate.
+        c: Stage nodes (fractions of the step), one per stage, ``c[0] = 0``.
+        order: Order of the propagated solution.
+        embedded_order: Order of the embedded solution; sets the controller exponent.
+        fsal: True when the last stage is ``f(t + h, y_new)`` and is reused as the next
+            step's first stage.
+    """
 
     a: tuple[tuple[float, ...], ...]  # strictly lower triangular rows 1..s-1
     b: tuple[float, ...]
@@ -31,8 +43,8 @@ class ERKPair(NamedTuple):
     fsal: bool  # last stage equals f(y_new): it is the next step's first stage
 
 
-# Classical RK4; the embedded solution is the explicit midpoint rule (stage 2),
-# so the estimate costs no extra right-hand-side evaluation.
+#: Classical RK4; the embedded solution is the explicit midpoint rule (stage 2),
+#: so the estimate costs no extra right-hand-side evaluation.
 RK4_2 = ERKPair(
     a=((1 / 2,), (0.0, 1 / 2), (0.0, 0.0, 1.0)),
     b=(1 / 6, 1 / 3, 1 / 3, 1 / 6),
@@ -43,7 +55,7 @@ RK4_2 = ERKPair(
     fsal=False,
 )
 
-# Bogacki-Shampine 3(2), FSAL: three evaluations per accepted step.
+#: Bogacki-Shampine 3(2), FSAL: three evaluations per accepted step.
 BS3_2 = ERKPair(
     a=((1 / 2,), (0.0, 3 / 4), (2 / 9, 1 / 3, 4 / 9)),
     b=(2 / 9, 1 / 3, 4 / 9, 0.0),
@@ -54,7 +66,7 @@ BS3_2 = ERKPair(
     fsal=True,
 )
 
-# Dormand-Prince 5(4), FSAL: six evaluations per accepted step.
+#: Dormand-Prince 5(4), FSAL: six evaluations per accepted step.
 DOPRI5_4 = ERKPair(
     a=(
         (1 / 5,),
@@ -80,20 +92,93 @@ DOPRI5_4 = ERKPair(
     fsal=True,
 )
 
-PAIRS: dict[str, ERKPair] = {"rk4_2": RK4_2, "bs3_2": BS3_2, "dopri5_4": DOPRI5_4}
+_DOPRI8_B = (
+    14005451 / 335480064, 0.0, 0.0, 0.0, 0.0, -59238493 / 1068277825, 181606767 / 758867731,
+    561292985 / 797845732, -1041891430 / 1371343529, 760417239 / 1151165299,
+    118820643 / 751138087, -528747749 / 2220607170, 1 / 4,
+)
+_DOPRI8_B_HAT = (
+    13451932 / 455176623, 0.0, 0.0, 0.0, 0.0, -808719846 / 976000145, 1757004468 / 5645159321,
+    656045339 / 265891186, -3867574721 / 1518517206, 465885868 / 322736535,
+    53011238 / 667516719, 2 / 45, 0.0,
+)
+
+#: Prince-Dormand RK8(7)13M: thirteen evaluations per accepted step. The rational
+#: coefficients of Prince and Dormand, *J. Comput. Appl. Math.* 7 (1981) 67, as in GSL's
+#: ``rk8pd`` and diffrax's ``Dopri8``. A fourteenth stage with zero weight evaluates the new
+#: state for reuse (FSAL). Not Hairer's DOP853, which is a different 8(5,3) method.
+DOPRI8_7 = ERKPair(
+    a=(
+        (1 / 18,),
+        (1 / 48, 1 / 16),
+        (1 / 32, 0.0, 3 / 32),
+        (5 / 16, 0.0, -75 / 64, 75 / 64),
+        (3 / 80, 0.0, 0.0, 3 / 16, 3 / 20),
+        (29443841 / 614563906, 0.0, 0.0, 77736538 / 692538347, -28693883 / 1125000000,
+         23124283 / 1800000000),
+        (16016141 / 946692911, 0.0, 0.0, 61564180 / 158732637, 22789713 / 633445777,
+         545815736 / 2771057229, -180193667 / 1043307555),
+        (39632708 / 573591083, 0.0, 0.0, -433636366 / 683701615, -421739975 / 2616292301,
+         100302831 / 723423059, 790204164 / 839813087, 800635310 / 3783071287),
+        (246121993 / 1340847787, 0.0, 0.0, -37695042795 / 15268766246, -309121744 / 1061227803,
+         -12992083 / 490766935, 6005943493 / 2108947869, 393006217 / 1396673457,
+         123872331 / 1001029789),
+        (-1028468189 / 846180014, 0.0, 0.0, 8478235783 / 508512852, 1311729495 / 1432422823,
+         -10304129995 / 1701304382, -48777925059 / 3047939560, 15336726248 / 1032824649,
+         -45442868181 / 3398467696, 3065993473 / 597172653),
+        (185892177 / 718116043, 0.0, 0.0, -3185094517 / 667107341, -477755414 / 1098053517,
+         -703635378 / 230739211, 5731566787 / 1027545527, 5232866602 / 850066563,
+         -4093664535 / 808688257, 3962137247 / 1805957418, 65686358 / 487910083),
+        (403863854 / 491063109, 0.0, 0.0, -5068492393 / 434740067, -411421997 / 543043805,
+         652783627 / 914296604, 11173962825 / 925320556, -13158990841 / 6184727034,
+         3936647629 / 1978049680, -160528059 / 685178525, 248638103 / 1413531060, 0.0),
+        _DOPRI8_B,
+    ),
+    b=_DOPRI8_B + (0.0,),
+    e=tuple(b - bh for b, bh in zip(_DOPRI8_B, _DOPRI8_B_HAT, strict=True)) + (0.0,),
+    c=(0.0, 1 / 18, 1 / 12, 1 / 8, 5 / 16, 3 / 8, 59 / 400, 93 / 200, 5490023248 / 9719169821,
+       13 / 20, 1201146811 / 1299019798, 1.0, 1.0, 1.0),
+    order=8,
+    embedded_order=7,
+    fsal=True,
+)
+
+#: Shipped tableaux by name: ``"rk4_2"``, ``"bs3_2"``, ``"dopri5_4"`` and ``"dopri8_7"``.
+PAIRS: dict[str, ERKPair] = {
+    "rk4_2": RK4_2, "bs3_2": BS3_2, "dopri5_4": DOPRI5_4, "dopri8_7": DOPRI8_7,
+}
 
 
 def _combine(y: Any, h: Any, weights: tuple[float, ...], ks: list[Any]) -> Any:
-    """``y + h * sum_i weights_i k_i`` skipping zero weights."""
+    """``y + h * sum_i weights_i k_i`` skipping zero weights.
+
+    The increment is summed before it is added, so ``y`` is rounded once rather than once
+    per stage (Hairer, Lubich and Wanner, *Geometric Numerical Integration*, VIII.5).
+    """
 
     def leaf(y_leaf: Any, *k_leaves: Any) -> Any:
-        total = y_leaf
-        for w, k in zip(weights, k_leaves, strict=False):
-            if w != 0.0:
-                total = total + (h * w) * k
-        return total
+        terms = [w * k for w, k in zip(weights, k_leaves, strict=False) if w != 0.0]
+        return y_leaf + h * sum(terms[1:], terms[0]) if terms else y_leaf
 
     return jax.tree.map(leaf, y, *ks)
+
+
+def _store_on_cpu(k: Any) -> Any:
+    """``k`` behind an optimization barrier when compiled for CPU.
+
+    XLA:CPU fuses a stage value into every later stage state and the update that
+    read it and computes it again in each, so DOPRI8 on a 2^18-point stencil took
+    12-20x the time of the stored stages. GPU fusion does not repeat the work, so
+    there the barrier is left out. Older JAX cannot differentiate the barrier, and
+    eager arrays are not fused.
+    """
+    if jax.__version_info__ < (0, 6) or not any(
+        isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(k)
+    ):
+        return k
+    return jax.lax.platform_dependent(
+        k, cpu=jax.lax.optimization_barrier, default=lambda v: v
+    )
 
 
 def erk_step(
@@ -111,13 +196,27 @@ def erk_step(
     estimate with the structure of ``y``. ``k_last`` is ``f(t + h, y_new)`` for
     an FSAL pair (pass it back as ``k1``) and the last stage otherwise.
     ``project`` is applied to every stage state, never to ``y_new``.
+
+    Args:
+        f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
+        t: Time at the start of the step (scalar).
+        y: State at ``t``, an array or pytree of arrays.
+        h: Step size (scalar).
+        pair: Butcher tableau with embedded estimator.
+        k1: Precomputed first stage ``f(t, y)``; when None it is evaluated.
+        project: Optional map applied to each intermediate stage state before ``f`` is
+            evaluated there; None means identity.
+
+    Returns:
+        Tuple ``(y_new, err, k_last)``: the state at ``t + h``, the local-error estimate,
+        both with the structure of ``y``, and the last stage value.
     """
 
     proj = project if project is not None else (lambda x: x)
     rows = pair.a[:-1] if pair.fsal else pair.a
-    ks = [f(t, y) if k1 is None else k1]
+    ks = [_store_on_cpu(f(t, y) if k1 is None else k1)]
     for row, ci in zip(rows, pair.c[1:], strict=False):
-        ks.append(f(t + ci * h, proj(_combine(y, h, row, ks))))
+        ks.append(_store_on_cpu(f(t + ci * h, proj(_combine(y, h, row, ks)))))
     y_new = _combine(y, h, pair.b, ks)
     if pair.fsal:  # the last stage is the new state itself
         ks.append(f(t + h, y_new))
@@ -129,7 +228,18 @@ def erk_step(
 
 
 def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Array:
-    """Weighted RMS norm of ``err`` with weights ``atol + rtol max(|y|, |y_new|)``."""
+    """Weighted RMS norm of ``err`` with weights ``atol + rtol max(|y|, |y_new|)``.
+
+    Args:
+        err: Local-error estimate, pytree with the structure of ``y``.
+        y: State at the start of the step.
+        y_new: State at the end of the step.
+        rtol: Relative tolerance.
+        atol: Absolute tolerance.
+
+    Returns:
+        Scalar RMS over every element of every leaf; a value ``<= 1`` accepts the step.
+    """
 
     def leaf(e: Any, a: Any, b: Any) -> tuple[jax.Array, int]:
         scale = atol + rtol * jnp.maximum(jnp.abs(a), jnp.abs(b))
@@ -149,6 +259,13 @@ class PIController(NamedTuple):
     ``factor = safety * err**(-k_i/p) * err_prev**(k_p/p)`` with ``p`` the
     order of the embedded solution plus one, clipped to ``[fac_min, fac_max]``.
     The defaults ``k_i = 0.6``, ``k_p = 0.2`` are the Gustafsson-Lundh-Soderlind PI gains.
+
+    Attributes:
+        k_i: Integral gain, exponent on the current error norm.
+        k_p: Proportional gain, exponent on the previous error norm.
+        safety: Safety factor multiplying the raw step factor.
+        fac_min: Lower clip of the step factor.
+        fac_max: Upper clip of the step factor.
     """
 
     k_i: float = 0.6
@@ -159,7 +276,17 @@ class PIController(NamedTuple):
 
 
 def step_factor(ctrl: PIController, err: Any, err_prev: Any, embedded_order: int) -> jax.Array:
-    """Next-step multiplier from the current and previous error norms (normalized to 1)."""
+    """Next-step multiplier from the current and previous error norms (normalized to 1).
+
+    Args:
+        ctrl: Controller gains, safety factor and clip bounds.
+        err: Current error norm; floored at 1e-10.
+        err_prev: Previous accepted error norm; floored at 1e-10.
+        embedded_order: Order of the embedded solution; the exponent base is this plus one.
+
+    Returns:
+        Scalar factor in ``[ctrl.fac_min, ctrl.fac_max]`` that multiplies the step size.
+    """
 
     p = embedded_order + 1.0
     tiny = jnp.asarray(1e-10, jnp.result_type(err, jnp.float32))
@@ -170,6 +297,18 @@ def step_factor(ctrl: PIController, err: Any, err_prev: Any, embedded_order: int
 
 
 class ERKSolution(NamedTuple):
+    """Result of :func:`erk_integrate`.
+
+    Attributes:
+        y: State at the final time, with the structure of ``y0``.
+        t: Final time reached; equals ``t1`` unless ``max_steps`` was exhausted.
+        steps: Number of accepted steps (int32).
+        rejected: Number of rejected steps (int32).
+        evals: Right-hand-side evaluations, counted from the tableau: stages per step
+            (``s - 1`` for first-same-as-last pairs) times attempted steps, plus one
+            for the initial stage.
+    """
+
     y: Any
     t: jax.Array
     steps: jax.Array
@@ -190,7 +329,23 @@ def erk_integrate(
     max_steps: int = 100_000,
     controller: PIController | None = None,
 ) -> ERKSolution:
-    """Integrate ``dy/dt = f(t, y)`` from ``t0`` to ``t1`` with PI step control."""
+    """Integrate ``dy/dt = f(t, y)`` from ``t0`` to ``t1`` with PI step control.
+
+    Args:
+        f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
+        y0: Initial state, an array or pytree of arrays.
+        t0: Start time.
+        t1: End time; integration runs forward, so ``t1 > t0`` is expected.
+        pair: Butcher tableau with embedded estimator.
+        rtol: Relative tolerance of the error norm.
+        atol: Absolute tolerance of the error norm.
+        h0: Initial step size; None uses ``1e-2 * (t1 - t0)``.
+        max_steps: Cap on accepted plus rejected steps; the loop stops early when reached.
+        controller: Step-size controller; None uses ``PIController()``.
+
+    Returns:
+        :class:`ERKSolution` with the final state, time reached and step counters.
+    """
 
     controller = PIController() if controller is None else controller
 
@@ -235,6 +390,7 @@ def erk_integrate(
 __all__ = [
     "BS3_2",
     "DOPRI5_4",
+    "DOPRI8_7",
     "ERKPair",
     "ERKSolution",
     "PAIRS",

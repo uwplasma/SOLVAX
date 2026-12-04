@@ -41,8 +41,9 @@ python -m benchmarks.reproduce            # full records into benchmarks/results
 python -m benchmarks.reproduce --quick    # reduced sizes, CI smoke, scratch dir
 ```
 
-The manifest (`results/manifest.json`) pins the platform, processor, device
-list, and JAX/jaxlib/solvax versions each table was measured with; the timer
+`reproduce.py` writes a manifest (`manifest.json`) with the platform, processor,
+device list and JAX/jaxlib/solvax versions next to the results it generates; the
+committed records do not all carry one. The manifest's timer
 validation guards the one failure mode that silently corrupts every wall-time
 number. Tagged releases are archived on Zenodo with these records included.
 

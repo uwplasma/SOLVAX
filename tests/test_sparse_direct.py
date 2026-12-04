@@ -96,12 +96,16 @@ def test_csr_data_from_products_recovers_values_and_is_differentiable():
     for g, cols in enumerate(groups):
         seeds[g, cols] = 1.0
 
-    def assemble(scale):
-        products = jax.vmap(lambda s: scale * sd.csr_matvec(pattern, values, s))(jnp.asarray(seeds))
+    # The seeds are a jit argument, not a captured constant: JAX 0.5.0-0.8.1 folds
+    # a non-leading-axis gather of captured constants to wrong values (README, Install).
+    def assemble(scale, seeds):
+        products = jax.vmap(lambda s: scale * sd.csr_matvec(pattern, values, s))(seeds)
         return sd.csr_data_from_products(pattern, groups, products)
 
-    np.testing.assert_allclose(jax.jit(assemble)(2.0), 2.0 * values, atol=1e-13)
-    np.testing.assert_allclose(jax.grad(lambda s: assemble(s).sum())(1.0), values.sum(), rtol=1e-12)
+    np.testing.assert_allclose(jax.jit(assemble)(2.0, seeds), 2.0 * values, atol=1e-13)
+    np.testing.assert_allclose(
+        jax.grad(lambda s: assemble(s, seeds).sum())(1.0), values.sum(), rtol=1e-12
+    )
     with pytest.raises(ValueError, match="products must have shape"):
         sd.csr_data_from_products(pattern, groups, jnp.zeros((1, n)))
     with pytest.raises(ValueError, match="more than one group"):
@@ -115,6 +119,7 @@ def test_csr_data_from_products_recovers_values_and_is_differentiable():
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("complex_", [False, True])
 def test_sparse_solve_forward_and_multiple_rhs(complex_):
     a, pattern, values = random_system(seed=3, complex_=complex_)
@@ -135,6 +140,7 @@ def test_sparse_solve_integer_values_promote():
     np.testing.assert_allclose(x, [1.0, 1.0])
 
 
+@pytest.mark.gpu
 def test_sparse_solve_gradients_match_dense_and_factor_once():
     a, pattern, values = random_system(seed=5, complex_=True)
     rng = np.random.default_rng(6)
@@ -378,6 +384,40 @@ def test_sparse_eigenvalue_validation():
     bare, _ = sd.CsrPattern.from_scipy(scipy_sparse.csr_matrix(np.eye(12)[::-1]))
     with pytest.raises(ValueError, match="diagonal"):
         sd.sparse_eigenvalue(operator, p, bare, jnp.ones(12), 0.0)
+
+
+@pytest.mark.parametrize("platforms", ["cuda", "cuda,rocm"])
+def test_host_callbacks_refuse_a_platform_list_without_cpu(platforms):
+    # jax.pure_callback runs on a local CPU device and raises "failed to find a local CPU
+    # device" deep inside the computation when JAX_PLATFORMS hides the CPU (jax/_src/callback.py,
+    # pure_callback_impl). The check runs at trace time and names the remedy.
+    _, pattern, values = random_system(n=12, seed=21)
+    fam_pattern, values_at, operator = parametric_family(n=12, seed=14)
+    p = jnp.zeros(2)
+    fam_values = values_at(p)
+    calls = {
+        "sparse_solve": lambda: sd.sparse_solve(pattern, values, jnp.ones(12)),
+        "sparse_eigenvalue": lambda: sd.sparse_eigenvalue(
+            operator, p, fam_pattern, fam_values, 0.0
+        ),
+    }
+    previous = jax.config.jax_platforms
+    jax.config.update("jax_platforms", platforms)
+    try:
+        for name, call in calls.items():
+            with pytest.raises(RuntimeError) as info:
+                call()
+            text = str(info.value)
+            assert name in text and "CPU platform must be visible" in text
+            assert "JAX_PLATFORMS=cuda,cpu" in text and repr(platforms) in text
+    finally:
+        jax.config.update("jax_platforms", previous)
+    for platforms in (None, "", "cpu", "cuda,cpu", "CUDA, CPU"):
+        jax.config.update("jax_platforms", platforms)
+        try:
+            sd._require_cpu_platform("sparse_solve")
+        finally:
+            jax.config.update("jax_platforms", previous)
 
 
 def test_separately_built_identical_patterns_share_one_factorization():

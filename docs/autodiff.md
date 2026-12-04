@@ -73,8 +73,12 @@ short optimization workflow.
 These are modest workload-specific improvements. Peak GPU allocator usage did
 not decrease. The XLA buffer estimate at 256 steps increased from 60.80 to
 63.35 MiB, despite the unchanged allocator peak. Allocator peaks exclude device
-context/driver memory and differ from compiler estimates. Raw samples, source
-hashes and manifests are in `benchmarks/results/checkpointed_loop_spectrax/`.
+context/driver memory and differ from compiler estimates.
+The interleaved samples and compile times behind the 3.40%, 16.38 versus 18.39
+seconds and about 210 evaluations are recorded in
+`benchmarks/results/checkpointed_loop_spectrax/interleaved.json`. The isolated-process
+table, the 60.80 to 63.35 MiB buffer estimates and the 29.41 versus 20.81 second
+compile times were measured in the same study and are not recorded in this repository.
 
 The implementation passes all 44 autodiff tests on CPU and GPU, including complex
 real-linear states, exact segments, partial tails, clamping and nonzero bounds.
@@ -83,20 +87,7 @@ window objectives against taped and fixed-budget references. SPECTRAX's
 [PR #42](https://github.com/uwplasma/SPECTRAX/pull/42) contains the plasma model,
 independent derivative checks and broader memory/optimization study.
 
-To reproduce the controlled timing, use an environment with released SOLVAX
-0.20.0 and an editable SPECTRAX checkout at `7ac745c` (or explicitly record another
-revision), then run from this SOLVAX checkout:
-
-```bash
-CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda \
-  python benchmarks/benchmark_checkpointed_loop_spectrax.py \
-  --spectrax-root /path/to/spectrax --steps 64 --repeats 10 --output replay.json
-```
-
-The script loads the candidate recurrence directly from this checkout while
-keeping the installed release as baseline. Both executables coexist, so its
-allocator footprint must not be attributed to either method; use the isolated
-SPECTRAX benchmark for memory. The full/tail loop does not add an implicit solver,
+The full/tail loop does not add an implicit solver,
 continuous adjoint, or backward reconstruction of a dissipative trajectory.
 
 ## Chunked Jacobians
@@ -237,7 +228,7 @@ sx.chunk_map(f, xs, chunk_size=8, backend="adv",
              reduction=jnp.add, chunk_reduction=lambda y: jnp.sum(y, 0))
 ```
 
-On the benchmark in `benchmarks/benchmark_chunk_backends.py` that is a
+On a 256-term outer-product sum that is a
 **16.4x** reduction in compiled temporary memory on that problem and machine,
 with the two results agreeing to floating-point tolerance (1.5e-05 in float32;
 they are not bit-identical, since the reduction is associated differently). See `examples/26_chunked_jacobian_backends.py` for

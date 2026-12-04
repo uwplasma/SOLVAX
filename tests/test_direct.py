@@ -47,6 +47,7 @@ def make_system(n_blocks, m, n_rhs=None, seed=0, dominance=4.0):
     return map(jnp.asarray, (lower, diag, upper, rhs)), dense
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("n_rhs", [None, 3])
 @pytest.mark.parametrize("n_blocks,m", [(4, 3), (12, 5), (40, 2)])
 def test_block_thomas_matches_dense(n_blocks, m, n_rhs):
@@ -722,6 +723,7 @@ def test_gradient_through_solve():
     assert np.isclose(float(g[2, 1, 1]), float(fd), rtol=1e-5)
 
 
+@pytest.mark.gpu
 def test_block_thomas_derivatives_are_implicit_and_match_the_dense_solve():
     # Forward, reverse and second-order derivatives in every band and the right-hand side.
     (lower, diag, upper, rhs), _ = make_system(6, 3, 2, seed=4)
@@ -830,6 +832,7 @@ def test_truncated_fn_matches_materialized(n_blocks, keep):
     assert np.allclose(np.asarray(x_fn), np.asarray(x_ref[:keep]), atol=1e-12)
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(
     jax.default_backend() != "gpu" or jax.__version_info__ < (0, 6),
     reason="GPU Schur GEMM fusion regression",
@@ -1068,6 +1071,7 @@ def test_truncated_fn_multiple_rhs_jit_vmap_and_grad():
     assert np.all(np.isfinite(np.asarray(gradient)))
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype,atol", [(jnp.float32, 2.0e-5), (jnp.float64, 1.0e-12)])
 def test_truncated_fn_low_order_recovery_by_precision(dtype, atol):
     """Three blocks represent the N_xi=2 boundary used by kinetic callers."""
@@ -1164,6 +1168,8 @@ def test_generated_bounded_adjoint_requires_window_with_params():
 
 def test_factor_writes_the_band_without_a_second_copy():
     """Both factor routes emit Schur factors straight from the scan, no concatenate."""
+    if jax.default_backend() != "cpu":
+        pytest.skip("XLA:CPU buffer-plan contract")
     n, m = 24, 16
     band = jax.ShapeDtypeStruct((n, m, m), jnp.float64)
     routes = {
@@ -1406,6 +1412,7 @@ def test_cyclic_reduction_level_is_the_dense_schur_complement():
     np.testing.assert_allclose(rebuilt, schur, atol=1e-11)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype,tol", [(np.complex128, 1e-10), (np.complex64, 2e-4)])
 def test_cyclic_reduction_complex_and_float32_schur_lu(dtype, tol):
     rng = np.random.default_rng(9)
@@ -1503,3 +1510,33 @@ def test_cyclic_reduction_derivatives_and_transforms():
     )
     with pytest.raises(ValueError, match="cutoff"):
         block_cyclic_reduction_factor(lower, diag, upper, cutoff=0)
+
+
+def test_complex_shift_on_real_bands_keeps_its_imaginary_part():
+    """S6: ``shift`` promotes the factor dtype; a complex shift on real bands factors
+    ``A - shift I`` itself, not ``A - Re(shift) I``."""
+    rng = np.random.default_rng(6)
+    n, m = 5, 3
+    lower, diag, upper = (jnp.asarray(rng.normal(size=(n, m, m))) for _ in range(3))
+    diag = diag + 4 * jnp.eye(m)
+    rhs = jnp.asarray(rng.normal(size=(n, m)))
+    dense = np.zeros((n * m, n * m))
+    for k in range(n):
+        dense[k * m:(k + 1) * m, k * m:(k + 1) * m] = diag[k]
+        if k:
+            dense[k * m:(k + 1) * m, (k - 1) * m:k * m] = lower[k]
+        if k < n - 1:
+            dense[k * m:(k + 1) * m, (k + 1) * m:(k + 2) * m] = upper[k]
+    shift = 0.5 + 1.0j
+    exact = np.linalg.solve(dense - shift * np.eye(n * m), np.asarray(rhs).ravel())
+    x = block_thomas_solve(block_thomas_factor(lower, diag, upper, shift=shift), rhs)
+    assert jnp.iscomplexobj(x)
+    np.testing.assert_allclose(np.asarray(x).ravel(), exact, rtol=1e-12, atol=1e-12)
+
+
+def test_shift_keeps_the_band_precision():
+    """A float64 shift does not promote float32 bands; a complex one only adds the complex part."""
+    lower = diag = upper = jnp.ones((3, 2, 2), jnp.float32) * jnp.eye(2, dtype=jnp.float32)
+    for shift, dtype in ((np.float64(0.5), jnp.float32), (0.5 + 1j, jnp.complex64)):
+        factors = block_thomas_factor(lower, 4 * diag, upper, shift=jnp.asarray(shift))
+        assert factors.delta_lu.dtype == dtype

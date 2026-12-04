@@ -87,9 +87,15 @@ from solvax.fixed_point import (
     fixed_point_iteration,
 )
 from solvax.implicit import (
+    ROOT_CONVERGED,
+    ROOT_MAX_ITER,
+    ROOT_STAGNATED,
     NewtonKrylovSolution,
+    RootResult,
+    certified_root,
     linear_solve,
     newton_krylov,
+    newton_krylov_root,
     recycled_linear_solve,
     root_solve,
 )
@@ -124,6 +130,7 @@ from solvax.nonlinear import (
 from solvax.ode import (
     BS3_2,
     DOPRI5_4,
+    DOPRI8_7,
     PAIRS,
     RK4_2,
     ERKPair,
@@ -220,6 +227,27 @@ from solvax.sparse_direct import (
     sparse_eigenvalue,
     sparse_solve,
 )
+from solvax.special import (
+    bessel_j0,
+    bessel_j1,
+    carlson_rd,
+    carlson_rf,
+    ellipe,
+    ellipk,
+    faddeeva,
+    plasma_dispersion,
+)
+from solvax.splines import (
+    CubicSpline,
+    cubic_spline,
+    cubic_spline_antiderivative,
+    cubic_spline_coefficients,
+    cubic_spline_evaluate,
+    cubic_spline_integrate,
+    piecewise_bicubic_evaluate,
+    piecewise_cubic_evaluate,
+    tensor_spline_coefficients,
+)
 from solvax.transfer import (
     CoarseningPlan,
     coarse_axis_size,
@@ -242,7 +270,16 @@ from solvax.tridiagonal import (
     tridiagonal_solve_factored_checked,
 )
 
-__version__ = "0.36.2"
+__version__ = "0.38.0"
+
+if (0, 5) <= __import__("jax").__version_info__[:3] < (0, 8, 2):
+    __import__("warnings").warn(
+        "JAX 0.5.0 to 0.8.1 constant-fold a gather along a non-leading axis of an array "
+        "captured by jax.jit to wrong values on CPU (jax-ml/jax#33479, fixed in 0.8.2); "
+        "pass such arrays as jit arguments (README, Install)",
+        RuntimeWarning,
+        stacklevel=2,
+    )
 
 __all__ = [
     "RECYCLE_DRIFT_ADVISORY",
@@ -322,6 +359,15 @@ __all__ = [
     "TridiagonalSolveDiagnostics",
     "TridiagonalSolveResult",
     "cyclic_tridiagonal_solve",
+    "CubicSpline",
+    "cubic_spline",
+    "cubic_spline_evaluate",
+    "cubic_spline_integrate",
+    "cubic_spline_antiderivative",
+    "cubic_spline_coefficients",
+    "piecewise_cubic_evaluate",
+    "tensor_spline_coefficients",
+    "piecewise_bicubic_evaluate",
     "FixedPointSolution",
     "affine_fixed_point_gmres",
     "aitken_fixed_point",
@@ -341,7 +387,13 @@ __all__ = [
     "recycled_linear_solve",
     "NewtonKrylovSolution",
     "newton_krylov",
+    "newton_krylov_root",
     "root_solve",
+    "certified_root",
+    "RootResult",
+    "ROOT_CONVERGED",
+    "ROOT_MAX_ITER",
+    "ROOT_STAGNATED",
     "LeastSquaresConfig",
     "LeastSquaresHistory",
     "LeastSquaresSolution",
@@ -432,6 +484,14 @@ __all__ = [
     "sparse_backward_error",
     "sparse_eigenvalue",
     "sparse_solve",
+    "bessel_j0",
+    "bessel_j1",
+    "carlson_rd",
+    "carlson_rf",
+    "ellipe",
+    "ellipk",
+    "faddeeva",
+    "plasma_dispersion",
     "sparse_operator_matrix",
     "block_tridiagonal_from_products",
     "column_groups",
@@ -441,6 +501,7 @@ __all__ = [
     "equilibrate",
     "BS3_2",
     "DOPRI5_4",
+    "DOPRI8_7",
     "PAIRS",
     "RK4_2",
     "ERKPair",

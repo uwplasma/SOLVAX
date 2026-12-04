@@ -76,6 +76,10 @@ from solvax.refine import _same_kind, iterative_refinement
 
 # Older supported JAX versions lack AD through optimization_barrier.
 _schur_barrier = jax.lax.optimization_barrier if jax.__version_info__ >= (0, 6) else lambda x: x
+# XLA may evaluate an unpinned matrix product on Ampere and later GPUs in TF32
+# (10 mantissa bits), so every block product here is pinned to full precision.
+_matmul = partial(jnp.matmul, precision=jax.lax.Precision.HIGHEST)
+_einsum = partial(jnp.einsum, precision=jax.lax.Precision.HIGHEST)
 
 
 class BlockTridiagFactors(NamedTuple):
@@ -203,8 +207,9 @@ def block_thomas_factor(
             precision, so bfloat16/float16 fail at tracing or execution. For
             complex bands a real ``factor_dtype`` selects the complex dtype of
             that width (``float32`` gives ``complex64``).
-        shift: if given, factor ``A - shift I`` (subtracted from ``diag``, in
-            its dtype), the operator of a shift-invert eigensolve. The solves
+        shift: if given, factor ``A - shift I`` (subtracted from ``diag`` in
+            its precision; a complex shift on real bands factors in the complex
+            dtype of that width), the operator of a shift-invert eigensolve. The solves
             then apply ``(A - shift I)^{-1}`` and, with ``transpose=True``,
             its transpose.
         normalized: return :class:`NormalizedBlockTridiagFactors`, which keep
@@ -218,8 +223,11 @@ def block_thomas_factor(
         Factors for :func:`block_thomas_solve`.
     """
     if shift is not None:
+        if jnp.iscomplexobj(shift):  # a complex shift adds the complex part, not precision
+            diag = diag.astype(jnp.result_type(diag, jnp.complex64))
         diag = diag - jnp.asarray(shift, diag.dtype) * jnp.eye(diag.shape[-1], dtype=diag.dtype)
     work = jnp.result_type(diag)
+    lower, upper = lower.astype(work), upper.astype(work)
     fdt = work if factor_dtype is None else _same_kind(factor_dtype, work)
     first_row = jnp.arange(diag.shape[0]) == 0
     last_row = jnp.arange(diag.shape[0]) == diag.shape[0] - 1
@@ -230,7 +238,7 @@ def block_thomas_factor(
         # is exactly zero whatever the caller stored there.
         def normalized_step(coupling_next, inputs):
             d_k, u_k, l_k, first, last = inputs
-            delta_k = lu_factor((d_k - jnp.where(last, 0, u_k) @ coupling_next).astype(fdt))
+            delta_k = lu_factor((d_k - _matmul(jnp.where(last, 0, u_k), coupling_next)).astype(fdt))
             coupling_k = lu_solve(delta_k, jnp.where(first, 0, l_k).astype(fdt)).astype(work)
             return coupling_k, (delta_k, coupling_k)
 
@@ -251,7 +259,7 @@ def block_thomas_factor(
         delta_next, l_next = carry
         d_k, u_k, l_k, last_row = inputs
         x = lu_solve(delta_next, l_next.astype(fdt)).astype(work)
-        delta_k = lu_factor((d_k - jnp.where(last_row, 0, u_k @ x)).astype(fdt))
+        delta_k = lu_factor((d_k - jnp.where(last_row, 0, _matmul(u_k, x))).astype(fdt))
         return (delta_k, l_k), delta_k
 
     _, (delta_lu, delta_piv) = jax.lax.scan(
@@ -324,7 +332,7 @@ def block_thomas_factor_fn(
         delta_next, l_next = carry
         lower, diagonal, upper = block_fn(index)
         solved_lower = lu_solve(delta_next, l_next.astype(fdt)).astype(work)
-        coupling = jnp.where(index == n_blocks - 1, 0, upper @ solved_lower)
+        coupling = jnp.where(index == n_blocks - 1, 0, _matmul(upper, solved_lower))
         delta = lu_factor((diagonal - coupling).astype(fdt))
         emitted = (delta[0], delta[1])
         if store_offdiagonals:
@@ -370,10 +378,10 @@ def _block_thomas_checkpointed_impl(
         delta_next, lower_next, sigma_next = carry
         lower, diagonal, upper = block_fn(index)
         solved_lower = lu_solve(delta_next, lower_next)
-        delta = lu_factor(diagonal - upper @ solved_lower)
+        delta = lu_factor(diagonal - _matmul(upper, solved_lower))
         down = jnp.swapaxes(lower_next, -1, -2) if transpose else upper
         solved_sigma = lu_solve(delta_next, sigma_next, trans=1 if transpose else 0)
-        sigma = rhs[index] - down @ solved_sigma
+        sigma = rhs[index] - _matmul(down, solved_sigma)
         return (delta, lower, sigma), upper
 
     checkpoint_lu = jnp.zeros((n_segments,) + last[0].shape, last[0].dtype)
@@ -485,7 +493,7 @@ def _block_thomas_checkpointed_impl(
                 correction = jax.lax.cond(
                     index == 0,
                     lambda _: jnp.zeros_like(sigma),
-                    lambda _: up @ x_prev,
+                    lambda _: _matmul(up, x_prev),
                     operand=None,
                 )
                 x = lu_solve(delta, sigma - correction, trans=1 if transpose else 0)
@@ -554,17 +562,17 @@ def block_thomas_checkpointed_fn(
         for index in range(n_blocks):
             lower, diagonal, upper = block_fn(jnp.int32(index))
             if transposed:
-                values[index] += jnp.swapaxes(diagonal, -1, -2) @ x[index]
+                values[index] += _matmul(jnp.swapaxes(diagonal, -1, -2), x[index])
                 if index > 0:
-                    values[index - 1] += jnp.swapaxes(lower, -1, -2) @ x[index]
+                    values[index - 1] += _matmul(jnp.swapaxes(lower, -1, -2), x[index])
                 if index < n_blocks - 1:
-                    values[index + 1] += jnp.swapaxes(upper, -1, -2) @ x[index]
+                    values[index + 1] += _matmul(jnp.swapaxes(upper, -1, -2), x[index])
             else:
-                values[index] = diagonal @ x[index]
+                values[index] = _matmul(diagonal, x[index])
                 if index > 0:
-                    values[index] += lower @ x[index - 1]
+                    values[index] += _matmul(lower, x[index - 1])
                 if index < n_blocks - 1:
-                    values[index] += upper @ x[index + 1]
+                    values[index] += _matmul(upper, x[index + 1])
         return jnp.stack(values)
 
     def operator(x):
@@ -664,7 +672,7 @@ def _block_thomas_solve_regenerated(
         # ``select`` rather than relying on a zero carry: ``upper[-1]`` is
         # documented as unused, so a generator may return anything there.
         b_k = read(values, index)
-        sigma_k = jnp.where(index == n_blocks - 1, b_k, b_k - coupling @ z_next)
+        sigma_k = jnp.where(index == n_blocks - 1, b_k, b_k - _matmul(coupling, z_next))
         return (tsolve(lu, piv, sigma_k), write(values, sigma_k, index)), None
 
     indices = jnp.arange(n_blocks, dtype=jnp.int32)
@@ -686,7 +694,7 @@ def _block_thomas_solve_regenerated(
             lower_k, _, _ = block_fn(index)
             coupling = lower_k
         sigma_k = read(values, index)
-        value = jnp.where(index == 0, sigma_k, sigma_k - coupling @ x_previous)
+        value = jnp.where(index == 0, sigma_k, sigma_k - _matmul(coupling, x_previous))
         x_k = tsolve(lu, piv, value)
         return (x_k, write(values, x_k, index)), None
 
@@ -733,11 +741,11 @@ def _block_thomas_solve_normalized(
         if transpose:
             y_k = jnp.where(
                 index == n - 1, b_k,
-                b_k - swap(read(coupling, jnp.minimum(index + 1, n - 1))) @ y_next,
+                b_k - _matmul(swap(read(coupling, jnp.minimum(index + 1, n - 1))), y_next),
             )
         else:
             y_k = tsolve(lu, piv, jnp.where(
-                index == n - 1, b_k, b_k - read(upper, index) @ y_next))
+                index == n - 1, b_k, b_k - _matmul(read(upper, index), y_next)))
         return (y_k, write(values, y_k, index)), None
 
     def down_step(carry, inputs):
@@ -747,9 +755,9 @@ def _block_thomas_solve_normalized(
         if transpose:
             x_k = tsolve(lu, piv, jnp.where(
                 index == 0, y_k,
-                y_k - swap(read(upper, jnp.maximum(index - 1, 0))) @ x_previous))
+                y_k - _matmul(swap(read(upper, jnp.maximum(index - 1, 0))), x_previous)))
         else:
-            x_k = jnp.where(index == 0, y_k, y_k - read(coupling, index) @ x_previous)
+            x_k = jnp.where(index == 0, y_k, y_k - _matmul(read(coupling, index), x_previous))
         return (x_k, write(values, x_k, index)), None
 
     indices = jnp.arange(n, dtype=jnp.int32)
@@ -785,6 +793,12 @@ class CyclicReductionFactors(NamedTuple):
 
     Returned by :func:`block_cyclic_reduction_factor` and accepted by
     :func:`block_thomas_solve`, primal, transposed and adjoint.
+
+    Attributes:
+        levels: one :class:`CyclicReductionLevel` per reduction level, finest
+            first (empty when ``cutoff >= n_blocks``).
+        leaf: :class:`NormalizedBlockTridiagFactors` of the final reduced
+            system of at most ``cutoff`` block rows.
     """
 
     levels: tuple[CyclicReductionLevel, ...]
@@ -793,7 +807,7 @@ class CyclicReductionFactors(NamedTuple):
 
 def _blocks_times(blocks, x, transpose=False):
     """``blocks[k] @ x[k]`` (or ``blocks[k].T @ x[k]``) for vector or matrix ``x[k]``."""
-    return jnp.einsum("kji,kj...->ki..." if transpose else "kij,kj...->ki...", blocks, x)
+    return _einsum("kji,kj...->ki..." if transpose else "kij,kj...->ki...", blocks, x)
 
 
 def block_cyclic_reduction_factor(
@@ -823,6 +837,20 @@ def block_cyclic_reduction_factor(
     invertible matrix. Arguments and the ignored ``lower[0]``/``upper[-1]``
     follow :func:`block_thomas_factor`; ``cutoff >= n_blocks`` is plain
     Thomas.
+
+    Args:
+        lower: sub-diagonal blocks, shape ``(n_blocks, m, m)``; ``lower[0]``
+            is ignored.
+        diag: diagonal blocks, shape ``(n_blocks, m, m)``.
+        upper: super-diagonal blocks, shape ``(n_blocks, m, m)``;
+            ``upper[-1]`` is ignored.
+        cutoff: positive static row count at which reduction stops and the
+            remaining system is factored by Thomas.
+        factor_dtype: optional lower precision for the odd-row LU factors and
+            the leaf, as in :func:`block_thomas_factor`.
+
+    Returns:
+        :class:`CyclicReductionFactors` for :func:`block_thomas_solve`.
     """
     if cutoff < 1:
         raise ValueError("cutoff must be positive")
@@ -843,10 +871,10 @@ def block_cyclic_reduction_factor(
         p_odd, q_odd = transfers[..., : diag.shape[-1]], transfers[..., diag.shape[-1] :]
         even_lower, even_diag, even_upper = lower[0::2], diag[0::2], upper[0::2]
         zero = jnp.zeros_like(even_diag[:1])
-        new_diag = even_diag.at[1:].add(-(even_lower[1:] @ q_odd[: n_even - 1]))
-        new_diag = new_diag.at[:n_odd].add(-(even_upper[:n_odd] @ p_odd))
-        new_lower = jnp.concatenate((zero, -(even_lower[1:] @ p_odd[: n_even - 1])))
-        new_upper = -(even_upper[:n_odd] @ q_odd)
+        new_diag = even_diag.at[1:].add(-_matmul(even_lower[1:], q_odd[: n_even - 1]))
+        new_diag = new_diag.at[:n_odd].add(-_matmul(even_upper[:n_odd], p_odd))
+        new_lower = jnp.concatenate((zero, -_matmul(even_lower[1:], p_odd[: n_even - 1])))
+        new_upper = -_matmul(even_upper[:n_odd], q_odd)
         if n_odd < n_even:
             new_upper = jnp.concatenate((new_upper, zero))
         levels.append(
@@ -1191,7 +1219,7 @@ def block_thomas_solve_ops(
         def inverse(k, v):
             block = read(blocks, k)
             block = jnp.swapaxes(block, -1, -2) if transpose else block
-            return (block @ v.astype(fdt)).astype(work)
+            return _matmul(block, v.astype(fdt)).astype(work)
 
     # Without this, reverse mode saves every per-step block read as a stacked
     # scan residual (a copy of the band per scan). Rematerializing leaves the
@@ -1237,9 +1265,11 @@ def block_thomas(
 ) -> jax.Array:
     """Solve a block-tridiagonal system by Schur-complement elimination.
 
-    Convenience wrapper: :func:`block_thomas_factor` then
-    :func:`block_thomas_solve`. For repeated solves with the same matrix,
-    call the two stages directly and reuse the factors.
+    Convenience wrapper: :func:`block_thomas_factor` (``normalized=True``)
+    then :func:`block_thomas_solve`. For repeated solves with the same matrix,
+    call the two stages directly and reuse the factors. The normalized factors
+    apply each Schur LU once per sweep, which matters most here: a gradient
+    runs one primal and one transposed solve on the same factors.
 
     Args:
         lower: ``L_k`` blocks, ``(n_blocks, m, m)``; ``lower[0]`` ignored.
@@ -1250,7 +1280,7 @@ def block_thomas(
     Returns:
         ``x`` with the same shape as ``rhs``.
     """
-    factors = block_thomas_factor(lower, diag, upper)
+    factors = block_thomas_factor(lower, diag, upper, normalized=True)
     return jax.lax.custom_linear_solve(
         lambda x: block_tridiag_matvec(lower, diag, upper, x),
         rhs.astype(jnp.result_type(lower, diag, upper, rhs)),
@@ -1268,11 +1298,22 @@ def block_tridiag_matvec(
     block at once. ``x`` and the result share the layout of the right-hand
     side, ``(n_blocks, m)`` or ``(n_blocks, m, n_rhs)``. This independent
     operator action is also used by residual diagnostics.
+
+    Args:
+        lower: sub-diagonal blocks, shape ``(n_blocks, m, m)``; ``lower[0]``
+            is not used.
+        diag: diagonal blocks, shape ``(n_blocks, m, m)``.
+        upper: super-diagonal blocks, shape ``(n_blocks, m, m)``;
+            ``upper[-1]`` is not used.
+        x: input, shape ``(n_blocks, m)`` or ``(n_blocks, m, n_rhs)``.
+
+    Returns:
+        ``A x`` with the same leading layout as ``x``.
     """
     sub = "kij,kj...->ki..."
-    y = jnp.einsum(sub, diag, x)
-    y = y.at[1:].add(jnp.einsum(sub, lower[1:], x[:-1]))
-    y = y.at[:-1].add(jnp.einsum(sub, upper[:-1], x[1:]))
+    y = _einsum(sub, diag, x)
+    y = y.at[1:].add(_einsum(sub, lower[1:], x[:-1]))
+    y = y.at[:-1].add(_einsum(sub, upper[:-1], x[1:]))
     return y
 
 
@@ -1288,6 +1329,18 @@ def block_tridiag_relative_residual(
     A vector right-hand side returns a scalar. Multiple right-hand sides return
     one value per final column. Every block row is included, so this diagnostic
     cannot silently omit a truncated high-mode tail.
+
+    Args:
+        lower: sub-diagonal blocks, shape ``(n_blocks, m, m)``.
+        diag: diagonal blocks, shape ``(n_blocks, m, m)``.
+        upper: super-diagonal blocks, shape ``(n_blocks, m, m)``.
+        solution: candidate ``x``, shape ``(n_blocks, m)`` or
+            ``(n_blocks, m, n_rhs)``.
+        rhs: right-hand side ``b`` with the same shape as ``solution``.
+
+    Returns:
+        Real relative residual: a scalar for a vector right-hand side, shape
+        ``(n_rhs,)`` for multiple right-hand sides.
     """
     residual = rhs - block_tridiag_matvec(lower, diag, upper, solution)
     axes = tuple(range(residual.ndim - 1)) if residual.ndim > 2 else None
@@ -1383,7 +1436,7 @@ def _band_gradients(lam: jax.Array, x: jax.Array):
     """
     lam2 = lam.reshape(lam.shape[0], lam.shape[1], -1)
     x2 = x.reshape(x.shape[0], x.shape[1], -1)
-    outer = lambda a, b: -jnp.einsum("jmr,jnr->jmn", a, b)  # noqa: E731
+    outer = lambda a, b: -_einsum("jmr,jnr->jmn", a, b)  # noqa: E731
     x_below = jnp.concatenate([jnp.zeros_like(x2[:1]), x2[:-1]], axis=0)
     x_above = jnp.concatenate([x2[1:], jnp.zeros_like(x2[:1])], axis=0)
     diag_bar = outer(lam2, x2)
@@ -1428,7 +1481,7 @@ def _block_thomas_truncated_impl(
     def tail_step(carry, inputs):
         delta_next = carry
         d_j, u_j, l_next = inputs
-        delta_j = lu_factor(d_j - u_j @ lu_solve(delta_next, l_next))
+        delta_j = lu_factor(d_j - _matmul(u_j, lu_solve(delta_next, l_next)))
         return delta_j, None
 
     last = lu_factor(diag[-1])
@@ -1443,9 +1496,9 @@ def _block_thomas_truncated_impl(
         x, solved_sigma = _solve_matrix_and_rhs(
             (delta_next_lu, delta_next_piv), l_next, sigma_next
         )
-        sigma_j = b_j - u_j @ solved_sigma
+        sigma_j = b_j - _matmul(u_j, solved_sigma)
         # Prevent merging the Schur and source GEMMs.
-        lu_j, piv_j = lu_factor(d_j - _schur_barrier(u_j) @ x)
+        lu_j, piv_j = lu_factor(d_j - _matmul(_schur_barrier(u_j), x))
         return (lu_j, piv_j, sigma_j), (lu_j, piv_j, sigma_j)
 
     upper_head = upper[:k]
@@ -1465,7 +1518,7 @@ def _block_thomas_truncated_impl(
 
     def up_step(x_prev, inputs):
         lu_j, piv_j, l_j, sigma_j = inputs
-        x_j = lu_solve((lu_j, piv_j), sigma_j - l_j @ x_prev)
+        x_j = lu_solve((lu_j, piv_j), sigma_j - _matmul(l_j, x_prev))
         return x_j, x_j
 
     x0 = lu_solve((lus[0], pivs[0]), sigmas[0])
@@ -1551,7 +1604,7 @@ def _bounded_bwd(keep_lowest, adjoint_window, residual, cotangent):
     lam_win, _ = _windowed_leading_solve(
         lower_t, diag_t, upper_t, cotangent, keep_lowest, adjoint_window
     )
-    outer = jax.vmap(lambda a, b: jnp.einsum("i...,j...->ij", a, b))
+    outer = jax.vmap(lambda a, b: _einsum("i...,j...->ij", a, b))
     x_below = jnp.concatenate([jnp.zeros_like(x_win[:1]), x_win[:-1]], axis=0)
     x_above = jnp.concatenate([x_win[1:], jnp.zeros_like(x_win[:1])], axis=0)
     diag_bar = -outer(lam_win, x_win)
@@ -1744,7 +1797,7 @@ def _block_thomas_selected_fn_state(
             delta_next, l_next = carry
             l_j, d_j, u_j = block_fn(j)
             x = lu_solve(delta_next, l_next)
-            delta_j = lu_factor(d_j - u_j @ x)
+            delta_j = lu_factor(d_j - _matmul(u_j, x))
             return (delta_j, l_j), None
 
         (delta_head, l_head), _ = jax.lax.scan(
@@ -1765,8 +1818,8 @@ def _block_thomas_selected_fn_state(
         j, b_j = inputs
         l_j, d_j, u_j = block_fn(j)
         x, solved_sigma = _solve_matrix_and_rhs(delta_next, l_next, sigma_next)
-        sigma_j = b_j - u_j @ solved_sigma
-        delta_j = lu_factor(d_j - _schur_barrier(u_j) @ x)
+        sigma_j = b_j - _matmul(u_j, solved_sigma)
+        delta_j = lu_factor(d_j - _matmul(_schur_barrier(u_j), x))
         return (delta_j, l_j, sigma_j), (delta_j[0], delta_j[1], sigma_j, l_j)
 
     _, (lus, pivs, sigmas, ls) = jax.lax.scan(
@@ -1781,7 +1834,7 @@ def _block_thomas_selected_fn_state(
 
     def up_step(x_prev, inputs):
         lu_j, piv_j, l_j, sigma_j = inputs
-        x_j = lu_solve((lu_j, piv_j), sigma_j - l_j @ x_prev)
+        x_j = lu_solve((lu_j, piv_j), sigma_j - _matmul(l_j, x_prev))
         return x_j, x_j
 
     x0 = lu_solve((lus[0], pivs[0]), sigmas[0])
@@ -1883,7 +1936,7 @@ def _retained_row_cotangents(lam_win: jax.Array, x_win: jax.Array):
     def outer(a, b):
         # Plain (not conjugated) outer product: see _adjoint_t for why JAX's
         # cotangent convention must not re-conjugate here.
-        return -jnp.einsum("jmr,jnr->jmn", a, b)
+        return -_einsum("jmr,jnr->jmn", a, b)
 
     return outer(lam2, x_below), outer(lam2, x_at), outer(lam2, above)
 
@@ -2342,9 +2395,9 @@ def block_thomas_selected_tail_fn(
         index = jnp.int32(n_blocks - 2) - step
         lower, diagonal, upper = block_fn(index)
         solved_lower = lu_solve(delta_next, lower_next)
-        delta = lu_factor(diagonal - upper @ solved_lower)
+        delta = lu_factor(diagonal - _matmul(upper, solved_lower))
         transfer = -lu_solve(delta, lower)
-        selected_maps = jnp.einsum("kij,jl->kil", selected_maps, transfer)
+        selected_maps = _einsum("kij,jl->kil", selected_maps, transfer)
         slot = index - tail_start
         selected_maps = jax.lax.cond(
             index >= tail_start,
@@ -2359,7 +2412,7 @@ def block_thomas_selected_tail_fn(
         _, _, maps = jax.lax.fori_loop(
             0, steps, eliminate, (last, lower_last, maps)
         )
-    mapped_tail = jnp.einsum("kij,j...->ki...", maps, low_solution[-1])
+    mapped_tail = _einsum("kij,j...->ki...", maps, low_solution[-1])
     if overlap:
         return jnp.concatenate(
             [low_solution[tail_start:source_blocks], mapped_tail[overlap:]], axis=0
@@ -2379,7 +2432,7 @@ def _residual_from_state(solution, lus, pivs, sigmas, lowers, rhs_low,
     """
     effective_rhs = sigmas
     effective_rhs = effective_rhs.at[1:].add(
-        -jnp.einsum("kij,kj...->ki...", lowers[1:], solution[:-1])
+        -_einsum("kij,kj...->ki...", lowers[1:], solution[:-1])
     )
 
     if residual_rhs_index is not None:
@@ -2398,7 +2451,7 @@ def _residual_from_state(solution, lus, pivs, sigmas, lowers, rhs_low,
         lower = jnp.tril(lu, -1) + jnp.eye(size, dtype=lu.dtype)
         upper = jnp.triu(lu)
         permutation = jax.lax.linalg.lu_pivots_to_permutation(piv, size)
-        return lower @ (upper @ value) - rhs[permutation]
+        return _matmul(lower, _matmul(upper, value)) - rhs[permutation]
 
     residual = jax.vmap(factor_residual)(lus, pivs, residual_solution, residual_rhs)
     return jnp.linalg.norm(residual) / jnp.sqrt(residual.size)
@@ -2520,7 +2573,7 @@ def localization_profile_fn(
         solved = jnp.linalg.solve(delta, lower)
         rho_next = jnp.linalg.norm(solved, ord=2)
         _, diag_k, upper_k = block_fn(k)
-        return diag_k - upper_k @ solved, rho_next
+        return diag_k - _matmul(upper_k, solved), rho_next
 
     _, rhos = jax.lax.scan(
         scan_step, d_last, jnp.arange(n_blocks - 2, -1, -1, dtype=jnp.int32)
@@ -2643,6 +2696,17 @@ def suggest_adjoint_window(
     The old name suggested a recommendation backed by an accuracy guarantee,
     which this rule does not provide. Returns a plain ``int`` for backward
     compatibility. Scheduled for removal one release after 0.9.x.
+
+    Args:
+        block_fn: row generator, as in :func:`localization_crossover_window`.
+        n_blocks: static number of block rows.
+        keep_lowest: source/output support ``K``.
+        threshold: criterion on the primal envelope ``rho_k``.
+        margin: extra rows kept beyond the crossing.
+
+    Returns:
+        ``int(localization_crossover_window(...))``, after emitting a
+        ``DeprecationWarning``.
     """
     warnings.warn(
         "suggest_adjoint_window is deprecated; use "

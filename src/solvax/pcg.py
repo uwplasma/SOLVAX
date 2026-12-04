@@ -29,7 +29,19 @@ STATUS_NAMES = {
 
 
 class PCGSolution(NamedTuple):
-    """Result of :func:`pcg` with fixed-shape, JIT-safe diagnostics."""
+    """Result of :func:`pcg` with fixed-shape, JIT-safe diagnostics.
+
+    Attributes:
+        x: solution pytree with the structure and common dtype of ``b``.
+        residual_norm: final recursively updated residual 2-norm (real scalar).
+        relative_residual_norm: ``residual_norm / max(||b||, tiny)``.
+        iterations: number of PCG steps taken (``int32``).
+        converged: ``status == CONVERGED``.
+        status: ``int32`` termination code; see :data:`STATUS_NAMES` and
+            :func:`status_name`.
+        residual_history: residual norms of shape ``(max_steps + 1,)``, entry 0 the
+            initial residual; entries after termination repeat the final norm.
+    """
 
     x: PyTree
     residual_norm: jax.Array
@@ -41,7 +53,16 @@ class PCGSolution(NamedTuple):
 
 
 class PCGDiagnostics(NamedTuple):
-    """Fixed-shape PCG diagnostics carried through an implicit solve."""
+    """Fixed-shape PCG diagnostics carried through an implicit solve.
+
+    Attributes:
+        residual_norm: final residual 2-norm, as in :class:`PCGSolution`.
+        relative_residual_norm: ``residual_norm / max(||b||, tiny)``.
+        iterations: number of PCG steps taken (``int32``).
+        converged: ``status == CONVERGED``.
+        status: ``int32`` termination code; see :func:`status_name`.
+        residual_history: residual norms of shape ``(max_steps + 1,)``.
+    """
 
     residual_norm: jax.Array
     relative_residual_norm: jax.Array
@@ -52,7 +73,18 @@ class PCGDiagnostics(NamedTuple):
 
 
 def status_name(status: int | jax.Array) -> str:
-    """Return the host-readable name for a materialized PCG status code."""
+    """Return the host-readable name for a materialized PCG status code.
+
+    Args:
+        status: integer status code, or a concrete array convertible by ``int``
+            (not a tracer).
+
+    Returns:
+        The name from :data:`STATUS_NAMES`, e.g. ``"converged"``.
+
+    Raises:
+        ValueError: for an unknown code.
+    """
 
     code = int(status)
     if code not in STATUS_NAMES:
@@ -247,6 +279,30 @@ def pcg(
     after termination repeat the final norm, which keeps the result compatible
     with ``jit`` and ``vmap`` without dynamic allocation. A missing ``x0`` skips
     the initial matvec (the residual is ``b``); an explicit zero ``x0`` does not.
+    A zero ``b`` returns ``x = 0``, converged after 0 iterations, whatever ``x0`` is.
+
+    Args:
+        matvec: symmetric (Hermitian) positive-definite operator on pytrees shaped
+            like ``b``.
+        b: right-hand-side pytree with at least one array leaf; leaves are cast to
+            their common dtype (at least ``float32``).
+        x0: optional initial guess with the structure of ``b``; ``None`` starts
+            from zero without an initial matvec.
+        precond: optional SPD preconditioner ``r -> M^{-1} r``; identity if
+            ``None``.
+        rtol: relative tolerance; stop when ``||r|| <= max(atol, rtol * ||b||)``.
+        atol: absolute residual tolerance.
+        max_steps: maximum number of iterations; also fixes the history length.
+        single_reduction: use the one-reduction-per-step recurrence.
+
+    Returns:
+        :class:`PCGSolution`. ``status`` is ``MAX_ITERATIONS`` if still running
+        after ``max_steps``, or ``NON_POSITIVE_CURVATURE``, ``NONFINITE`` or
+        ``PRECONDITIONER_BREAKDOWN`` on breakdown.
+
+    Raises:
+        ValueError: for negative ``max_steps`` or tolerances, a ``b`` without
+            leaves, or an ``x0`` whose structure differs from ``b``.
     """
 
     if max_steps < 0:
@@ -269,6 +325,8 @@ def pcg(
     precond = _identity if precond is None else precond
 
     b_norm = _tree_norm(b)
+    if not zero_start:  # b = 0 has the solution 0, which rtol * ||b|| = 0 never reaches from x0
+        x0 = jax.tree.map(lambda leaf: jnp.where(b_norm == 0, jnp.zeros_like(leaf), leaf), x0)
     tolerance = jnp.maximum(
         jnp.asarray(atol, scalar_dtype),
         jnp.asarray(rtol, scalar_dtype) * b_norm,
@@ -415,6 +473,27 @@ def pcg_linear_solve(
     to the primal preconditioner, while transpose tolerances may be controlled
     independently. A nonfinite right-hand side of the transpose solve (a NaN cotangent) returns NaN
     rather than the zero start, so it reaches the parameters instead of vanishing.
+
+    Args:
+        matvec: Hermitian positive-definite operator on pytrees shaped like ``b``.
+        b: right-hand-side pytree.
+        x0: optional initial guess of the primal solve (the transpose solve
+            always starts from zero).
+        precond: optional primal preconditioner.
+        rtol: primal relative tolerance, as in :func:`pcg`.
+        atol: primal absolute tolerance.
+        max_steps: primal iteration limit.
+        single_reduction: use the one-reduction recurrence in both solves.
+        transpose_precond: preconditioner of the transpose solve; defaults to
+            ``precond``.
+        transpose_rtol: transpose-solve ``rtol``; defaults to ``rtol``.
+        transpose_atol: transpose-solve ``atol``; defaults to ``atol``.
+        transpose_max_steps: transpose-solve ``max_steps``; defaults to
+            ``max_steps``.
+
+    Returns:
+        :class:`PCGSolution` of the primal solve; derivatives of ``x`` with respect
+        to ``b`` and to values closed over by ``matvec`` are implicit.
     """
 
     adjoint_precond = precond if transpose_precond is None else transpose_precond

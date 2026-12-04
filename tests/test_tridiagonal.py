@@ -102,6 +102,7 @@ def numpy_thomas(lower, diag, upper, rhs):
     return x
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("method", ["thomas", "lax", "auto"])
 @pytest.mark.parametrize(
     "n,columns,n_fields",
@@ -303,6 +304,86 @@ def test_auto_is_thomas_on_cpu_bit_identical():
     assert np.array_equal(np.asarray(x_auto), np.asarray(x_thomas))
 
 
+dispatched_solves = pytest.mark.parametrize(
+    "solve",
+    [
+        lambda *a: tridiagonal_solve(*a),
+        lambda *a: tridiagonal_solve(*a, method="thomas"),
+        lambda *a: tridiagonal_solve_checked(*a, method="thomas").solution,
+        lambda *a: cyclic_tridiagonal_solve(*a),
+    ],
+    ids=["auto", "thomas", "checked thomas", "cyclic"],
+)
+
+
+@dispatched_solves
+def test_eager_dispatch_picks_the_branch_on_the_host(monkeypatch, solve):
+    """Concrete inputs select the backend branch without ``platform_dependent``.
+
+    Called outside a trace, ``jax.lax.platform_dependent`` evaluates the
+    platform index on the device and copies it back, one blocking transfer per
+    solve. Eager solves therefore choose from the arrays' device; traced ones
+    still defer the choice to lowering, and both give the same solution
+    (to rounding: ``jit`` may fuse the arithmetic around the solve).
+    """
+    import solvax.tridiagonal as module
+
+    calls = []
+
+    def counting(*args, **branches):
+        calls.append(1)
+        return jax.lax.platform_dependent(*args, **branches)
+
+    monkeypatch.setattr(module, "_platform_dependent", counting)
+    bands = make_tridiag(12, (5,), seed=7)
+    eager = solve(*bands)
+    assert not calls
+    traced = jax.jit(solve)(*bands)
+    assert calls
+    np.testing.assert_allclose(np.asarray(eager), np.asarray(traced), rtol=1e-12)
+
+
+@dispatched_solves
+def test_closed_over_arrays_keep_every_platform_branch(solve):
+    """Concrete arrays captured by a traced function still choose at lowering.
+
+    A host decision there would keep only the tracing host's branch, so a
+    lowering for another platform (``jax.export(..., platforms=...)``) would
+    run the wrong backend.
+    """
+    bands = make_tridiag(12, (5,), seed=7)
+    captured = str(jax.make_jaxpr(lambda: solve(*bands))())
+    passed = str(jax.make_jaxpr(solve)(*bands))
+    assert captured.count("platform_index") == passed.count("platform_index") > 0
+
+
+class _OnPlatform:
+    """An array stand-in that only names its device."""
+
+    def __init__(self, platform, version="cuda 12.8"):
+        self.device = type("Device", (), {})()
+        self.device.platform = platform
+        self.device.client = type("Client", (), {"platform_version": version})()
+
+    def devices(self):
+        return {self.device}
+
+
+def test_host_dispatch_needs_one_platform():
+    """Inputs on two platforms leave the choice, or the error, to JAX."""
+    from solvax.tridiagonal import _concrete_platform
+
+    on_cpu = jnp.ones(3)
+    assert _concrete_platform([on_cpu, on_cpu]) == "cpu"
+    assert _concrete_platform([_OnPlatform("gpu"), _OnPlatform("gpu")]) == "cuda"
+    assert _concrete_platform([_OnPlatform("gpu", "rocm 6.3")]) == "rocm"
+    assert _concrete_platform([on_cpu, _OnPlatform("gpu")]) is None
+    assert _concrete_platform([on_cpu, np.ones(3)]) is None
+    inside_a_trace = []
+    jax.make_jaxpr(lambda: inside_a_trace.append(_concrete_platform([on_cpu])))()
+    assert inside_a_trace == [None]
+
+
 def test_lax_matches_thomas():
     lower, diag, upper, rhs = make_tridiag(30, (5,), 4, seed=5)
     x_lax = tridiagonal_solve(lower, diag, upper, rhs, method="lax")
@@ -340,6 +421,7 @@ def test_complex_bands_use_portable_dense_equivalent(method):
     )
 
 
+@pytest.mark.gpu
 def test_complex64_rhs_supports_forward_and_reverse_transforms():
     lower, diag, upper, rhs = make_tridiag(9, (2,), seed=15)
     lower, diag, upper, rhs = (value.astype(jnp.float32) for value in (lower, diag, upper, rhs))
@@ -377,6 +459,7 @@ def test_unknown_method_raises():
         tridiagonal_solve(lower, diag, upper, rhs, method="bogus")
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("n,fields", [(1, (2,)), (2, (2, 3)), (12, (2,))])
 def test_checked_solve_matches_direct_and_reports_stable_columns(n, fields):
     lower, diag, upper, _ = make_tridiag(n, (3,), seed=17)
@@ -648,6 +731,7 @@ def test_pallas_thomas_matches_scan_in_interpret_mode(n, shape, fields):
         np.testing.assert_allclose(g, w, rtol=1e-13, atol=1e-14)
 
 
+@pytest.mark.gpu
 def test_cuda_thomas_branch_dispatch_and_jvp_match_scan():
     rng = np.random.default_rng(0)
     args = tuple(jnp.asarray(rng.normal(size=(7, 3))) for _ in range(4))
@@ -663,3 +747,18 @@ def test_cuda_thomas_branch_dispatch_and_jvp_match_scan():
     # Very wide batches keep the scan (the Pallas path would fail to lower on CPU).
     wide = tuple(jnp.ones((3, 4100)) * v for v in (0.1, 4.0, 0.1, 1.0))
     assert jnp.array_equal(_THOMAS_WITH_PIVOTS(*wide)[0], _scan_with_pivots(*wide)[0])
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["thomas", "lax"])
+@pytest.mark.parametrize("n", [1, 2, 3, 17, 400])
+def test_discrete_laplacian_divides_each_eigenvector_by_its_eigenvalue(method, n):
+    # tridiag(-1, 2, -1) has eigenvalues 2 - 2 cos(k pi / (n + 1)) and eigenvectors
+    # sin(j k pi / (n + 1)), j, k = 1..n (LeVeque, Finite Difference Methods, 2007, section 2.10).
+    theta = np.arange(1, n + 1) * np.pi / (n + 1)
+    eig, vectors = 2 - 2 * np.cos(theta), np.sin(np.outer(np.arange(1, n + 1), theta))
+    bands = (-np.ones(n), 2 * np.ones(n), -np.ones(n))
+    x = tridiagonal_solve(*map(jnp.asarray, (*bands, vectors)), method=method)
+    # Forward error of a backward-stable solve: kappa eps per column, with a margin of 100.
+    err = np.abs(np.asarray(x) - vectors / eig).max(0) / np.abs(vectors / eig).max(0)
+    assert err.max() < 100 * (eig.max() / eig.min()) * np.finfo(float).eps

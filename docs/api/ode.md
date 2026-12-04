@@ -1,11 +1,12 @@
 # Embedded explicit Runge-Kutta API
 
 `erk_step` advances one explicit Runge-Kutta step of any `ERKPair` and returns
-the embedded local-error estimate with the new state. Three tableaux ship:
+the embedded local-error estimate with the new state. Four tableaux ship:
 `RK4_2` (classical RK4 with the explicit-midpoint rule as the embedded
 solution, so the estimate costs no extra right-hand-side evaluation),
-`BS3_2` (Bogacki-Shampine 3(2), first-same-as-last) and `DOPRI5_4`
-(Dormand-Prince 5(4), first-same-as-last).
+`BS3_2` (Bogacki-Shampine 3(2), first-same-as-last), `DOPRI5_4`
+(Dormand-Prince 5(4), first-same-as-last) and `DOPRI8_7` (Prince-Dormand
+8(7), first-same-as-last).
 
 `error_norm` is a weighted RMS norm for pytrees. `step_factor` maps the
 current and previous error norms to a step multiplier with a `PIController`
@@ -18,4 +19,15 @@ diagnostics can use `erk_step` and `step_factor` directly.
 .. automodule:: solvax.ode
    :members:
    :member-order: bysource
+   :exclude-members: RK4_2, BS3_2, DOPRI5_4, DOPRI8_7, PAIRS
+```
+
+## Tableaux
+
+```{eval-rst}
+.. autodata:: solvax.ode.RK4_2
+.. autodata:: solvax.ode.BS3_2
+.. autodata:: solvax.ode.DOPRI5_4
+.. autodata:: solvax.ode.DOPRI8_7
+.. autodata:: solvax.ode.PAIRS
 ```

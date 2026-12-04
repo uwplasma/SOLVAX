@@ -46,10 +46,49 @@ the Newton/Krylov iteration history.
 The default `forcing="constant"` passes `linear_rtol` to every inner GMRES
 solve. Opt-in `forcing="eisenstat_walker"` treats `linear_rtol` as the initial
 forcing term and uses the safeguarded Eisenstat--Walker choice 2 residual ratio
-for later Newton steps {cite}`eisenstat1996`. This avoids solving early Newton
+for later Newton steps {cite}`eisenstat1996`. The term never drops below `0.5*tol/||F_k||`, with `tol` the outer residual
+tolerance, so the last step is not oversolved. This avoids solving early Newton
 systems to terminal accuracy while tightening the inner tolerance as the
 nonlinear residual contracts. `forcing_gamma`, `forcing_alpha`, and
 `forcing_max` control the choice-2 formula; the maximum must remain below one.
+
+`line_search=True` backtracks each step on the residual norm: the step `s`
+of forcing `eta` is halved, and `eta <- 1 - (1 - eta)/2`, until
+`norm(F(x + s)) <= [1 - t (1 - eta)] norm(F(x))` with `t = armijo = 1e-4`
+(Algorithm INB of Eisenstat and Walker, SIAM J. Optim. 4, 393 (1994); the
+condition is eq. (2.5) of Pawlowski, Shadid, Simonis and Walker, SIAM Rev. 48,
+700 (2006)). A full step that passes is taken unchanged, so a problem whose
+full steps all pass gives the same iterates bit for bit. After
+`max_backtracks` halvings without a pass the iteration stops unconverged with
+`newton_iterations < max_steps`. On `arctan(x - b) = 0` with 50 unknowns
+started 2 to the right of the root, plain Newton diverges (final residual norm
+11.1) and the line search converges in 5 steps. It is not available with
+`fixed_work=True`.
+
+`newton_krylov_root` returns a `RootResult` whose root is differentiable by the
+implicit rule of `root_solve` (the Newton iterations are not differentiated;
+`jax.grad` through `newton_krylov` itself raises in its `while_loop`):
+
+```python
+res = sx.newton_krylov_root(residual, x0, precond=m, precond_transpose=m_t,
+                            atol=1e-8, rtol=0.0, line_search=True)
+```
+
+A forward `precond` also preconditions the GMRES tangent, so reverse mode
+needs `precond_transpose` (`v -> M^{-T} v`), or `jax.linear_transpose(precond)`
+when `precond` is linear. `tangent_precond` overrides it. Status, residual
+`max |F|` and the NaN derivative of an unconverged root follow
+`certified_root`. On the 1-D Bratu problem `-u'' = lam exp(u) + c` with 1000
+unknowns and `M` the inverse Laplacian, the gradient in `(lam, c)` agrees with
+central differences to 6.4e-9 and with the dense implicit derivative to 4.6e-13.
+Arrays only, no pytrees.
+A forward solve that converges with a tangent GMRES that does not
+(`dense_limit=0, tangent_restart=1, tangent_max_restarts=0`) gives a NaN
+gradient where the default tangent gives a finite one. A loop that takes the
+full step when no halving passes cannot adopt `line_search=True` as is: this
+search stops with `ROOT_STAGNATED`, so such a loop keeps its own fallback.
+Damping on Deuflhard's natural monotonicity test is a different criterion and
+is not provided.
 
 For large PDE or kinetic systems, `precond=` should approximate the inverse
 Jacobian action using inexpensive problem structure. Jacobian-free products
@@ -195,14 +234,71 @@ root = sx.root_solve(
 
 `solver(f, x0)` computes the primal root. `tangent_solve(g, y)` solves the
 linearized system $g(v)=y$, where `g` is a Jacobian-vector product at the root.
-The default uses scalar division for scalar roots and materializes a dense
-Jacobian for vectors, so large roots should always supply a matrix-free tangent
-solver.
+The default uses scalar division for scalar roots, a dense Jacobian for vectors
+of at most `dense_limit` unknowns (1024, `solvax.implicit.DENSE_TANGENT_LIMIT`),
+built eight rows at a time so that its scratch memory is that of eight
+linearizations whatever `n` is, and above that unpreconditioned restarted
+GMRES (cycle of 50, 40 restarts, relative residual `max(1e-10, 100 eps)`), so
+no `n x n` buffer is formed. The limit is not a cost crossover; it keeps the dense solve, which never gives NaN
+on a nonsingular Jacobian, where it is affordable: on a well-conditioned
+Jacobian GMRES is already cheaper at 512 unknowns, but unpreconditioned GMRES
+fails on hard Jacobians (a random non-normal one of condition 1e2 is enough),
+and then the tangent is NaN. The remedy is `dense_limit=n` or a preconditioned
+tangent solver. Complex vector roots are solved as the real system of size
+`2n`, so `f` may contain `conj`; complex scalar roots need a holomorphic `f`.
+Reverse mode transposes a custom tangent solver, so wrap a Krylov solve in
+`jax.lax.custom_linear_solve`:
 
 ```python
 def tangent_solve(jvp, rhs):
-    return sx.gmres(jvp, rhs, rtol=1e-10).x
+    def solve(matvec, b):
+        return sx.gmres(matvec, b, precond=precond, rtol=1e-10).x
+
+    return jax.lax.custom_linear_solve(jvp, rhs, solve, transpose_solve=solve)
 ```
+
+To keep the dense tangent above the limit, pass `dense_limit=n`.
+
+The batches of eight cost time when each linearization is a few matrix
+products with little scratch memory: with 512 or 1024 unknowns such a residual
+took 1.4-2.9 times as long as one `jax.jacobian` on an A100 and 2.2-8.5 times
+on an EPYC 7763 CPU. A residual whose linearization holds large arrays (a field
+fit with 63 unknowns) used a quarter of the memory or less and was as fast or
+faster. To build the Jacobian in one batch, pass
+`tangent_solve=lambda g, y: jnp.linalg.solve(jax.jacobian(g)(jnp.zeros_like(y)), y)`.
+
+The default GMRES tangent also takes a right preconditioner and its options,
+which avoids writing the wrapper above:
+
+```python
+root = sx.root_solve(f, x0, newton_solver, tangent_precond=(M, M_T))
+root = sx.root_solve(f, x0, newton_solver,
+                     tangent_precond=lambda x_root: build_pair(x_root),
+                     tangent_rtol=1e-10, tangent_restart=50,
+                     tangent_max_restarts=40)
+```
+
+`tangent_precond` is a pair of callables `v -> M^{-1} v` and
+`v -> M^{-T} v`, or a factory called once with the root, so a preconditioner
+built from the Jacobian at the root needs no second primal solve. Given, it
+selects the GMRES tangent at every size. `M_T` is used for the transposed
+system of reverse mode; `M_T=None` uses `jax.linear_transpose(M)`, so `M` must
+then be linear. For a complex root `M` acts on the complex vector, and `M_T` is
+its adjoint (conjugate transpose), because the tangent is the real `2n` system.
+On a nonsymmetric advection-diffusion root of 1200 unknowns with
+`cond(df/dx) = 7e4`, the unpreconditioned tangent is NaN, and
+`tangent_precond` with the LU of the linear part matches the dense tangent to
+2e-13 and central differences to 3e-10.
+
+With `has_aux=True` the solver returns `(root, aux)` and so does `root_solve`;
+`aux` (iterations, residual, status) has a zero derivative. Before JAX 0.7
+give it a floating dtype, as `certified_root` does.
+
+`certified_root` takes the same tangent keywords (`tangent_solve`,
+`dense_limit`, `tangent_precond`, `tangent_rtol`, `tangent_restart`,
+`tangent_max_restarts`) and passes them to `root_solve`. They apply to vector
+roots: a scalar root's tangent is a division, so `tangent_precond` with a
+scalar start raises. The status and residual do not depend on them.
 
 ## PCG-specific wrapper
 
@@ -245,6 +341,7 @@ branch. It should not be used to claim differentiability across a branch jump.
 ## API summary
 
 - {func}`solvax.implicit.newton_krylov`
+- {func}`solvax.implicit.newton_krylov_root`
 - {func}`solvax.implicit.linear_solve`
 - {func}`solvax.implicit.recycled_linear_solve`
 - {func}`solvax.implicit.root_solve`

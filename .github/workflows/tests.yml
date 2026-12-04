@@ -26,11 +26,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false
           activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
       - run: uv pip install ruff==0.15.10
       - run: ruff check src tests examples
 
@@ -47,19 +48,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false
           activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
       - run: uv pip install mypy==1.20.0 jax numpy
       - run: mypy
-      - name: Remove the virtual environment
-        if: always()
-        run: rm -rf .venv
-      - name: Remove the virtual environment
-        if: always()
-        run: rm -rf .venv
 
   mumps:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -117,11 +113,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python }}
           enable-cache: false
           activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
       # One resolver call, so equinox is chosen to match the pinned JAX.
       - name: Install SOLVAX on the pinned JAX
         if: matrix.jax != 'latest'
@@ -131,9 +128,6 @@ jobs:
         run: uv pip install -e '.[dev]'
       - run: python -c "import jax; print(jax.__version__)"
       - run: pytest -n 3 tests/test_generalized_eigenpairs.py
-      - name: Clean workspace
-        if: always()
-        run: rm -rf .venv
 
   test:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -158,6 +152,9 @@ jobs:
               tests/test_precond_alfven.py tests/test_native_eigen.py
               tests/test_refine.py tests/test_pcg_benchmark.py tests/test_packaging.py
               tests/test_least_squares.py tests/test_compression.py tests/test_equilibration.py
+              tests/test_gpu.py tests/test_hygiene.py tests/test_krylov_compile_reuse.py
+              tests/test_ci_inventory.py tests/test_derivative_contracts.py
+              tests/test_docs_coverage.py
           - os: ubuntu-latest
             python: "3.12"
             stack: current
@@ -168,14 +165,17 @@ jobs:
               tests/test_certified_window.py tests/test_direct.py tests/test_direct_ops.py
               tests/test_exact_window_properties.py tests/test_window_semantics.py
               tests/test_multigrid.py tests/test_tridiagonal.py tests/test_implicit.py
+              tests/test_certified_root.py
               tests/test_banded.py tests/test_verification_practices.py
               tests/test_scope_and_scaling.py tests/test_autodiff.py tests/test_fixed_point.py
               tests/test_sharded_operands.py tests/test_external_api_contract.py
               tests/test_pcg.py tests/test_propagator.py tests/test_ode.py tests/test_sharding.py
               tests/test_generated_block_benchmark.py
               tests/test_checkpointed_block_benchmark.py tests/test_native.py
-              tests/test_sparse_direct.py tests/test_separable.py
+              tests/test_special.py
+              tests/test_sparse_direct.py tests/test_separable.py tests/test_splines.py
               tests/test_operator_couplings_benchmark.py
+              tests/test_newton_krylov_root.py
           - os: ubuntu-latest
             python: "3.10"
             stack: minimum
@@ -186,6 +186,13 @@ jobs:
             python: "3.12"
             stack: current
             label: macos-3.12-current
+            suite: compatibility
+            coverage: false
+          # Default resolution on Python 3.10 is JAX 0.6.2, the newest there.
+          - os: macos-latest
+            python: "3.10"
+            stack: current
+            label: macos-3.10-current
             suite: compatibility
             coverage: false
           - os: ubuntu-latest
@@ -208,20 +215,23 @@ jobs:
         tests/test_packaging.py tests/test_external_api_contract.py
         tests/test_tridiagonal.py tests/test_direct.py tests/test_krylov.py
         tests/test_pcg.py tests/test_nonlinear.py tests/test_implicit.py
+        tests/test_certified_root.py
         tests/test_autodiff.py tests/test_fixed_point.py tests/test_precond.py
         tests/test_multigrid.py tests/test_eigen.py tests/test_generalized_eigenpairs.py
         tests/test_sharding.py
         tests/test_least_squares.py tests/test_sparse_direct.py tests/test_ode.py
-        tests/test_propagator.py
+        tests/test_propagator.py tests/test_splines.py tests/test_special.py
+        tests/test_newton_krylov_root.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python }}
           enable-cache: false
           activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
       - run: uv pip install -e '.[dev]'
       # adv-jax-math 1.2 imports VJPHiPrimitive from jax.experimental.hijax, which
       # JAX 0.11.2 no longer provides, so the backend installs and then fails to
@@ -267,7 +277,7 @@ jobs:
           key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.suite }}
       - name: Clean workspace
         if: always()
-        run: rm -rf .venv artifacts
+        run: rm -rf artifacts
 
   coverage:
     name: Combined branch coverage
@@ -278,11 +288,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false
           activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
       - run: uv pip install coverage
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -299,10 +310,26 @@ jobs:
           path: artifacts/coverage/.coverage.adv
           key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-adv
           fail-on-cache-miss: true
+      # Statements and branches are gated separately: the combined figure hid a
+      # branch coverage below 95%. Each gate is the measured value rounded down;
+      # raise it as tests land, up to 95.
       - run: |
           coverage combine artifacts/coverage
-          coverage report --fail-under=95
+          coverage report --fail-under=0
           coverage xml
+          coverage json -q -o coverage.json
+          python - <<'PY'
+          import json
+          t = json.load(open("coverage.json"))["totals"]
+          fail_under = {"statements": 98, "branches": 94}
+          got = {
+              "statements": 100 * t["covered_lines"] / t["num_statements"],
+              "branches": 100 * t["covered_branches"] / t["num_branches"],
+          }
+          for kind, value in got.items():
+              print(f"{kind}: {value:.2f}% (gate {fail_under[kind]}%)")
+          assert all(got[k] >= fail_under[k] for k in got), "coverage below its gate"
+          PY
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
