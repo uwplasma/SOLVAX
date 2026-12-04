@@ -282,9 +282,14 @@ def chunk_map(
         checkpoint: if ``True``, wrap ``fun`` with :func:`jax.checkpoint`
             (``prevent_cse=False``) so reverse-mode differentiation recomputes
             each chunk's intermediates instead of retaining activations for
-            every chunk simultaneously. Needs the native backend. It lowers
-            memory only together with ``chunk_size``: without it the batch is
-            one ``vmap`` and only the recomputation is added.
+            every chunk simultaneously. It has no effect without
+            ``chunk_size`` (XLA removes the recomputation from a plain
+            ``vmap``). A tail shorter than ``chunk_size`` runs outside the scan
+            and keeps its intermediates, at most one chunk's. It runs on the
+            native backend: ``backend="adv"`` raises, as with ``mesh``, while
+            ``"auto"`` or ``SOLVAX_CHUNK_BACKEND=adv`` take the native path,
+            since they state a preference and the native path is the one that
+            can checkpoint.
 
     Returns:
         The stacked results, leading axis equal to ``len(xs)``.
@@ -307,9 +312,10 @@ def chunk_map(
                 mesh,
             )
         backend = "native"
+    resolved = _resolve_backend(backend)
     if checkpoint and backend == "adv":
         raise ValueError("chunk_map(checkpoint=True) needs the native backend")
-    if not checkpoint and _resolve_backend(backend) == "adv":
+    if not checkpoint and resolved == "adv":
         return _adv().batch_vmap(fun, batch_size=chunk_size, **kwargs)(xs)
     _reject_adv_only(kwargs, "chunk_map")
     body = partial(jax.checkpoint, prevent_cse=False)(fun) if checkpoint else fun

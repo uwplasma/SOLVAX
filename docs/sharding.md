@@ -66,17 +66,18 @@ srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none python run.py
 Each task takes the GPU with index `SLURM_LOCALID`, so every task must see all
 GPUs of its node (`--gpu-bind=none`). Call it only inside a launched step of
 several tasks: in the batch shell of an allocation, without `srun`, it fails
-(`ValueError: coordinator_address should be defined` on Perlmutter with JAX
-0.12.1, `KeyError: 'SLURM_STEP_NODELIST'` with JAX 0.4.38). CPU tasks also need
+(`ValueError: coordinator_address should be defined` on an HPC system with 4
+A100 GPUs per node, JAX 0.12.1, `KeyError: 'SLURM_STEP_NODELIST'` with JAX
+0.4.38). CPU tasks also need
 `jax.config.update("jax_cpu_collectives_implementation", "gloo")` before the
-call. Checked on Perlmutter with 4 to 16 GPU tasks on 1 to 4 nodes and with 4
-CPU tasks on 2 nodes.
+call. Checked there with 4 to 16 GPU tasks on 1 to 4 nodes and with 4 CPU tasks
+on 2 nodes.
 
 `checkpoint=True` lowers reverse-mode memory only together with `chunk_size`.
 Without `checkpoint`, `chunk_size` makes reverse mode worse than one `vmap`: the
 scan keeps every chunk's intermediates, about twice the compiled temporaries
 (830 against 407 MB in the float32 case below), and it ran 1.8 times slower on
-the A4000 and 1.9 times slower on an M3 Max CPU.
+the A4000 and 1.9 times slower on an Apple-silicon laptop.
 It stores each item's inputs for the backward pass and recomputes the
 intermediates, which costs a second forward evaluation. A test compares the
 compiled temporary memory of the gradient with and without it.
@@ -90,9 +91,10 @@ items of 12 matrix-vector layers of width 512, chunks of 512, `value_and_grad`:
 | float64 | False | 0.71 s | 1659 MB |
 | float64 | True | 1.07 s | 57 MB |
 
-The time cost is 1.2 times in float32 and 1.5 times in float64. On a 36-core CPU
-the same case with 4096 items of width 256 in float64 took 0.58 s without and
-0.52 s with `checkpoint`, so the factor depends on the device. On one A100, a
+The time cost is 1.2 times in float32 and 1.5 times in float64. On CPUs the
+same case with 4096 items of width 256 in float64 took 0.25 to 0.58 s, faster or
+slower with `checkpoint` by up to 15 % depending on the machine, while the
+compiled temporaries fell from 209 to 8.4 MB. On one A100, a
 Biot-Savart sum over 12288 coil segments at 16384 points in float64 took 39 ms
 and 14.5 GB of compiled temporaries as one `vmap`, 103 ms and 24 GB with
 `chunk_size` alone, and 50 ms and 0.9 GB (16 chunks) or 0.23 GB (64 chunks)
