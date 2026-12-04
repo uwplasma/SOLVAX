@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import solvax.ode as ode
 from solvax import (
     BS3_2,
     DOPRI5_4,
@@ -136,3 +137,18 @@ def test_scan_compatible():
         return jax.lax.scan(body, y, None, length=5)[0]
 
     assert np.isfinite(np.asarray(jax.jit(run)(Y0))).all()
+
+
+@pytest.mark.skipif(jax.__version_info__ < (0, 6), reason="no barrier before JAX 0.6")
+def test_stage_values_are_stored_on_cpu_only(monkeypatch):
+    # One barrier per stage when lowered for CPU, none for GPU, and the same values.
+    def run(y):
+        return erk_step(lambda t, u: jnp.roll(u, 1) - u * t, 0.0, y, 0.1, DOPRI5_4)[0]
+
+    y = jnp.linspace(0.0, 1.0, 64)
+    for platform, barriers in (("cpu", 6), ("cuda", 0)):
+        text = jax.jit(run).trace(y).lower(lowering_platforms=(platform,)).as_text()
+        assert text.count("optimization_barrier") == barriers
+    stored = jax.jit(run)(y)
+    monkeypatch.setattr(ode, "_store_on_cpu", lambda k: k)
+    np.testing.assert_array_equal(stored, jax.jit(run)(y))
