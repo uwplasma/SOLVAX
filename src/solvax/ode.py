@@ -163,6 +163,24 @@ def _combine(y: Any, h: Any, weights: tuple[float, ...], ks: list[Any]) -> Any:
     return jax.tree.map(leaf, y, *ks)
 
 
+def _store_on_cpu(k: Any) -> Any:
+    """``k`` behind an optimization barrier when compiled for CPU.
+
+    XLA:CPU fuses a stage value into every later stage state and the update that
+    read it and computes it again in each, so DOPRI8 on a 2^18-point stencil took
+    12-20x the time of the stored stages. GPU fusion does not repeat the work, so
+    there the barrier is left out. Older JAX cannot differentiate the barrier, and
+    eager arrays are not fused.
+    """
+    if jax.__version_info__ < (0, 6) or not any(
+        isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(k)
+    ):
+        return k
+    return jax.lax.platform_dependent(
+        k, cpu=jax.lax.optimization_barrier, default=lambda v: v
+    )
+
+
 def erk_step(
     f: Callable[[Any, Any], Any],
     t: Any,
@@ -196,9 +214,9 @@ def erk_step(
 
     proj = project if project is not None else (lambda x: x)
     rows = pair.a[:-1] if pair.fsal else pair.a
-    ks = [f(t, y) if k1 is None else k1]
+    ks = [_store_on_cpu(f(t, y) if k1 is None else k1)]
     for row, ci in zip(rows, pair.c[1:], strict=False):
-        ks.append(f(t + ci * h, proj(_combine(y, h, row, ks))))
+        ks.append(_store_on_cpu(f(t + ci * h, proj(_combine(y, h, row, ks)))))
     y_new = _combine(y, h, pair.b, ks)
     if pair.fsal:  # the last stage is the new state itself
         ks.append(f(t + h, y_new))
