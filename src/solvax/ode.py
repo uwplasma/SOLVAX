@@ -150,14 +150,15 @@ PAIRS: dict[str, ERKPair] = {
 
 
 def _combine(y: Any, h: Any, weights: tuple[float, ...], ks: list[Any]) -> Any:
-    """``y + h * sum_i weights_i k_i`` skipping zero weights."""
+    """``y + h * sum_i weights_i k_i`` skipping zero weights.
+
+    The increment is summed before it is added, so ``y`` is rounded once rather than once
+    per stage (Hairer, Lubich and Wanner, *Geometric Numerical Integration*, VIII.5).
+    """
 
     def leaf(y_leaf: Any, *k_leaves: Any) -> Any:
-        total = y_leaf
-        for w, k in zip(weights, k_leaves, strict=False):
-            if w != 0.0:
-                total = total + (h * w) * k
-        return total
+        terms = [w * k for w, k in zip(weights, k_leaves, strict=False) if w != 0.0]
+        return y_leaf + h * sum(terms[1:], terms[0]) if terms else y_leaf
 
     return jax.tree.map(leaf, y, *ks)
 
