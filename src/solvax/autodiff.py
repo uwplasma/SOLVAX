@@ -267,7 +267,8 @@ def chunk_map(
     Args:
         fun: callable applied to a single leading-axis slice of ``xs``.
         xs: array (or pytree of arrays) with a common leading axis.
-        chunk_size: chunk width, or ``None`` for a single vmap.
+        chunk_size: positive integer chunk width, or ``None`` for a single
+            vmap.
         backend: chunking backend, ``"native"``, ``"adv"`` (optional
             adv-jax-math dependency) or ``"auto"`` (first importable);
             ``None`` uses :func:`default_backend`.
@@ -282,11 +283,12 @@ def chunk_map(
         checkpoint: if ``True``, wrap ``fun`` with :func:`jax.checkpoint`
             (``prevent_cse=False``) so reverse-mode differentiation recomputes
             each chunk's intermediates instead of retaining activations for
-            every chunk simultaneously. It has no effect without
-            ``chunk_size`` (XLA removes the recomputation from a plain
-            ``vmap``). A tail shorter than ``chunk_size`` runs outside the scan
-            and keeps its intermediates, at most one chunk's. It runs on the
-            native backend: ``backend="adv"`` raises, as with ``mesh``, while
+            every chunk simultaneously. It needs ``chunk_size`` and raises
+            ``ValueError`` without it (XLA removes the recomputation from a
+            plain ``vmap``, so it would have no effect). A tail shorter than
+            ``chunk_size`` runs outside the scan and keeps its intermediates,
+            at most one chunk's. It runs on the native backend:
+            ``backend="adv"`` raises, as with ``mesh``, while
             ``"auto"`` or ``SOLVAX_CHUNK_BACKEND=adv`` take the native path,
             since they state a preference and the native path is the one that
             can checkpoint.
@@ -294,6 +296,8 @@ def chunk_map(
     Returns:
         The stacked results, leading axis equal to ``len(xs)``.
     """
+    if chunk_size is not None and operator.index(chunk_size) < 1:
+        raise ValueError(f"chunk_size must be a positive integer, got {chunk_size!r}")
     if mesh is not None:
         if backend == "adv":
             raise ValueError("chunk_map(mesh=...) needs the native backend")
@@ -315,13 +319,15 @@ def chunk_map(
     resolved = _resolve_backend(backend)
     if checkpoint and backend == "adv":
         raise ValueError("chunk_map(checkpoint=True) needs the native backend")
+    if checkpoint and chunk_size is None:
+        raise ValueError("chunk_map(checkpoint=True) needs a chunk_size")
     if not checkpoint and resolved == "adv":
         return _adv().batch_vmap(fun, batch_size=chunk_size, **kwargs)(xs)
     _reject_adv_only(kwargs, "chunk_map")
     body = partial(jax.checkpoint, prevent_cse=False)(fun) if checkpoint else fun
     if chunk_size is None:
         return jax.vmap(body)(xs)
-    return jax.lax.map(body, xs, batch_size=int(chunk_size))
+    return jax.lax.map(body, xs, batch_size=operator.index(chunk_size))
 
 
 def auto_chunk_size(
