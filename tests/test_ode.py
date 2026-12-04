@@ -1,8 +1,11 @@
+from fractions import Fraction
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import solvax.ode as ode
 from solvax import (
     BS3_2,
     DOPRI5_4,
@@ -75,6 +78,21 @@ def test_stability_polynomial_on_the_linear_test_equation(pair):
         np.testing.assert_allclose(rk[6:], [1 / 600, *[0.0] * 9], rtol=0, atol=1e-14)
 
 
+@pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
+def test_update_rounds_y_once(pair):
+    # y + h sum_i b_i k_i with the increment summed first is within about half an ulp of y
+    # of the exact value; adding the terms to y one at a time reached 2.9 ulp.
+    rng = np.random.default_rng(0)
+    y, k = rng.uniform(1.0, 2.0, 256), rng.uniform(-1.0, 1.0, 256)
+    h = 2.0**-6  # t = c_i h is exact, so the stage values k (1 + t) are reproduced bitwise
+    y_new = np.asarray(erk_step(lambda t, _: k * (1.0 + t), 0.0, jnp.asarray(y), h, pair)[0])
+    stages = [k * (1.0 + c * h) for c in pair.c]
+    for j in range(y.size):
+        increment = sum(Fraction(b) * Fraction(s[j]) for b, s in zip(pair.b, stages, strict=True))
+        exact = Fraction(y[j]) + Fraction(h) * increment
+        assert abs(Fraction(y_new[j]) - exact) <= 0.55 * Fraction(np.spacing(y_new[j]))
+
+
 @pytest.mark.parametrize("pair", [BS3_2, DOPRI5_4])
 def test_fsal_stage_is_the_next_first_stage(pair):
     y_new, _, k_last = erk_step(oscillator, 0.0, Y0, 0.1, pair)
@@ -136,3 +154,18 @@ def test_scan_compatible():
         return jax.lax.scan(body, y, None, length=5)[0]
 
     assert np.isfinite(np.asarray(jax.jit(run)(Y0))).all()
+
+
+@pytest.mark.skipif(jax.__version_info__ < (0, 6), reason="no barrier before JAX 0.6")
+def test_stage_values_are_stored_on_cpu_only(monkeypatch):
+    # One barrier per stage when lowered for CPU, none for GPU, and the same values.
+    def run(y):
+        return erk_step(lambda t, u: jnp.roll(u, 1) - u * t, 0.0, y, 0.1, DOPRI5_4)[0]
+
+    y = jnp.linspace(0.0, 1.0, 64)
+    for platform, barriers in (("cpu", 6), ("cuda", 0)):
+        text = jax.jit(run).trace(y).lower(lowering_platforms=(platform,)).as_text()
+        assert text.count("optimization_barrier") == barriers
+    stored = jax.jit(run)(y)
+    monkeypatch.setattr(ode, "_store_on_cpu", lambda k: k)
+    np.testing.assert_array_equal(stored, jax.jit(run)(y))

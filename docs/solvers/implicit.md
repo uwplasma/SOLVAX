@@ -236,9 +236,10 @@ root = sx.root_solve(
 linearized system $g(v)=y$, where `g` is a Jacobian-vector product at the root.
 The default uses scalar division for scalar roots, a dense Jacobian for vectors
 of at most `dense_limit` unknowns (1024, `solvax.implicit.DENSE_TANGENT_LIMIT`),
-and above that unpreconditioned restarted GMRES (cycle of 50, 40 restarts,
-relative residual `max(1e-10, 100 eps)`), so no `n x n` buffer is formed. The
-limit is not a cost crossover; it keeps the dense solve, which never gives NaN
+built eight rows at a time so that its scratch memory is that of eight
+linearizations whatever `n` is, and above that unpreconditioned restarted
+GMRES (cycle of 50, 40 restarts, relative residual `max(1e-10, 100 eps)`), so
+no `n x n` buffer is formed. The limit is not a cost crossover; it keeps the dense solve, which never gives NaN
 on a nonsingular Jacobian, where it is affordable: on a well-conditioned
 Jacobian GMRES is already cheaper at 512 unknowns, but unpreconditioned GMRES
 fails on hard Jacobians (a random non-normal one of condition 1e2 is enough),
@@ -257,6 +258,14 @@ def tangent_solve(jvp, rhs):
 ```
 
 To keep the dense tangent above the limit, pass `dense_limit=n`.
+
+The batches of eight cost time when each linearization is a few matrix
+products with little scratch memory: with 512 or 1024 unknowns such a residual
+took 1.4-2.9 times as long as one `jax.jacobian` on an A100 and 2.2-8.5 times
+on an EPYC 7763 CPU. A residual whose linearization holds large arrays (a field
+fit with 63 unknowns) used a quarter of the memory or less and was as fast or
+faster. To build the Jacobian in one batch, pass
+`tangent_solve=lambda g, y: jnp.linalg.solve(jax.jacobian(g)(jnp.zeros_like(y)), y)`.
 
 The default GMRES tangent also takes a right preconditioner and its options,
 which avoids writing the wrapper above:

@@ -150,16 +150,35 @@ PAIRS: dict[str, ERKPair] = {
 
 
 def _combine(y: Any, h: Any, weights: tuple[float, ...], ks: list[Any]) -> Any:
-    """``y + h * sum_i weights_i k_i`` skipping zero weights."""
+    """``y + h * sum_i weights_i k_i`` skipping zero weights.
+
+    The increment is summed before it is added, so ``y`` is rounded once rather than once
+    per stage (Hairer, Lubich and Wanner, *Geometric Numerical Integration*, VIII.5).
+    """
 
     def leaf(y_leaf: Any, *k_leaves: Any) -> Any:
-        total = y_leaf
-        for w, k in zip(weights, k_leaves, strict=False):
-            if w != 0.0:
-                total = total + (h * w) * k
-        return total
+        terms = [w * k for w, k in zip(weights, k_leaves, strict=False) if w != 0.0]
+        return y_leaf + h * sum(terms[1:], terms[0]) if terms else y_leaf
 
     return jax.tree.map(leaf, y, *ks)
+
+
+def _store_on_cpu(k: Any) -> Any:
+    """``k`` behind an optimization barrier when compiled for CPU.
+
+    XLA:CPU fuses a stage value into every later stage state and the update that
+    read it and computes it again in each, so DOPRI8 on a 2^18-point stencil took
+    12-20x the time of the stored stages. GPU fusion does not repeat the work, so
+    there the barrier is left out. Older JAX cannot differentiate the barrier, and
+    eager arrays are not fused.
+    """
+    if jax.__version_info__ < (0, 6) or not any(
+        isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(k)
+    ):
+        return k
+    return jax.lax.platform_dependent(
+        k, cpu=jax.lax.optimization_barrier, default=lambda v: v
+    )
 
 
 def erk_step(
@@ -195,9 +214,9 @@ def erk_step(
 
     proj = project if project is not None else (lambda x: x)
     rows = pair.a[:-1] if pair.fsal else pair.a
-    ks = [f(t, y) if k1 is None else k1]
+    ks = [_store_on_cpu(f(t, y) if k1 is None else k1)]
     for row, ci in zip(rows, pair.c[1:], strict=False):
-        ks.append(f(t + ci * h, proj(_combine(y, h, row, ks))))
+        ks.append(_store_on_cpu(f(t + ci * h, proj(_combine(y, h, row, ks)))))
     y_new = _combine(y, h, pair.b, ks)
     if pair.fsal:  # the last stage is the new state itself
         ks.append(f(t + h, y_new))

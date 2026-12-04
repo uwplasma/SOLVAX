@@ -516,8 +516,9 @@ def _default_tangent_solve(
 
     ``g`` is the (linear) Jacobian-vector product of ``f`` at the root. For
     scalars a single division suffices. Up to ``dense_limit`` unknowns, and
-    without ``precond``, the dense Jacobian is materialised and solved with
-    :func:`jnp.linalg.solve`; otherwise restarted GMRES on ``g`` runs
+    without ``precond``, the dense Jacobian is materialised eight rows (VJPs of
+    ``g``) at a time, so the scratch memory of building it does not grow with
+    the size, and solved with :func:`jnp.linalg.solve`; otherwise restarted GMRES on ``g`` runs
     matrix-free (memory ``O(n m)`` for a cycle of ``m``) to a relative
     residual of ``rtol`` (default ``max(1e-10, 100 eps)``), right
     preconditioned by ``M`` and its transposed system by ``M_T`` from
@@ -550,7 +551,11 @@ def _default_tangent_solve(
         )
         return (v[:n] + 1j * v[n:]).reshape(y.shape)
     if precond is None and y.size <= dense_limit:
-        jac = jax.jacobian(g)(jnp.zeros_like(y))
+        # jax.jacobian(g), 8 rows at a time: one vmap over all n rows keeps n
+        # copies of every intermediate of the linearization.
+        _, vjp = jax.vjp(g, jnp.zeros_like(y))
+        rows = jnp.eye(y.size, dtype=y.dtype)
+        jac = jax.lax.map(lambda e: vjp(e)[0], rows, batch_size=min(8, y.size))
         return jnp.linalg.solve(jac, y)
     if rtol is None:
         rtol = max(1e-10, 100 * float(jnp.finfo(y.dtype).eps))
