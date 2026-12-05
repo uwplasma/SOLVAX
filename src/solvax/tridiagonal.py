@@ -908,6 +908,7 @@ def _thomas_kernel(l_ref, d_ref, u_ref, r_ref, eps_ref, x_ref, uu_ref, p_ref, *,
 def _pallas_thomas(lower, diag, upper, rhs, *, interpret=False):
     """Solve and return pivots with one fused Pallas launch (CUDA branch)."""
     from jax.experimental import pallas as pl
+    from jax.experimental.pallas import triton as pltriton
     pivot_shape = diag.shape
     if rhs.ndim > diag.ndim:
         expand = (1,) * (rhs.ndim - diag.ndim)
@@ -932,15 +933,35 @@ def _pallas_thomas(lower, diag, upper, rhs, *, interpret=False):
         in_specs=[spec] * 4 + [pl.BlockSpec((_BLOCK,), lambda i: (i,))],
         out_specs=[spec] * 3,
         interpret=interpret,
+        # A Triton kernel: jax 0.9.2-0.11.1 otherwise route it to Mosaic GPU,
+        # which needs Hopper and absl-py and fails to lower on other GPUs.
+        compiler_params=None if interpret else pltriton.CompilerParams(),
     )(prep(lower), prep(diag, 1.0), prep(upper), prep(rhs), eps)
     piv = piv[:n0, :width].reshape(full)
     piv = piv[(slice(None),) * len(pivot_shape) + (0,) * (rhs.ndim - len(pivot_shape))]
     return x[:n0, :width].reshape(full), piv
 
 
+def _triton_targets_device():
+    """False where this jax's Triton backend refuses the default GPU.
+
+    jax 0.11.0-0.11.1 compile Triton kernels only for GPUs in their own table
+    (A100, H100, ...): an RTX A4000 raises "No supported GPU devices found".
+    """
+    try:
+        from jax._src.pallas.triton.gpu_info import get_gpu_info
+    except ImportError:  # jax <= 0.10 and >= 0.12 have no such table
+        return True
+    try:
+        get_gpu_info()
+    except ValueError:
+        return False
+    return True
+
+
 @jax.custom_jvp
 def _pallas_with_pivots(lower, diag, upper, rhs):
-    if int(np.prod(rhs.shape[1:], dtype=np.int64)) > _MAX_WIDTH:
+    if int(np.prod(rhs.shape[1:], dtype=np.int64)) > _MAX_WIDTH or not _triton_targets_device():
         return _scan_with_pivots(lower, diag, upper, rhs)
     return _pallas_thomas(lower, diag, upper, rhs)
 
