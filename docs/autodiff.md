@@ -155,6 +155,17 @@ balancing chunk width and chunk count. The automatic default is intentionally
 device-independent: reported accelerator capacity cannot account for the
 larger intermediates of an arbitrary traced program. Pass a byte budget
 explicitly to opt into the wider policy.
+`sx.available_memory(device)` measures one: the free bytes of an
+accelerator's allocator, or the host's available memory for `None` or a CPU,
+and `None` when nothing is measurable (then the square-root rule applies):
+
+```python
+import jax
+import solvax as sx
+
+budget = sx.available_memory(jax.devices()[0])
+chunk = sx.auto_chunk_size(4096, 8 * 4096, max_memory_bytes=budget, element_bytes=1)
+```
 
 ## General chunked mapping
 
@@ -166,6 +177,27 @@ ys = sx.chunk_map(expensive_function, xs, chunk_size=16)
 single `vmap`; an integer uses batched `lax.map`, including internal handling
 of a short final chunk. This helper is useful for parameter scans and batched
 local physics even when no Jacobian is formed.
+
+In reverse mode a chunked map stores every chunk's residuals in stacked
+buffers and copies them through the loop, so `chunk_size` alone can use more
+memory than one `vmap`. `checkpoint=True` stores
+only each item's inputs and recomputes the rest chunk by chunk:
+
+```python
+import jax
+import jax.numpy as jnp
+import solvax as sx
+
+xs = jnp.linspace(0.0, 1.0, 4096)
+loss = lambda s: jnp.sum(sx.chunk_map(lambda x: jnp.sin(s * x) ** 2, xs, chunk_size=256, checkpoint=True))
+jax.grad(loss)(1.3)
+```
+
+On one A100 (measured with a separate script) a Biot-Savart sum over 12288 coil segments at 16384 points took
+14.5 GB of compiled temporaries as one `vmap` (39 ms per gradient) and 0.23 to
+0.91 GB with `checkpoint=True` at 64 to 16 chunks (50 to 51 ms). It is a memory
+option: it is never faster than a `vmap` that fits. See {doc}`sharding` for
+its cost on other devices and with `mesh=`.
 
 ## Backends
 

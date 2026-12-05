@@ -277,3 +277,129 @@ def test_auto_string_resolves_in_builder():
     x = jnp.asarray(np.random.default_rng(8).standard_normal(9))
     got = chunked_jacfwd(vector_fun, chunk_size="auto")(x)
     assert np.allclose(np.asarray(got), np.asarray(jax.jacfwd(vector_fun)(x)), atol=1e-12)
+
+
+def test_chunk_map_checkpoint_matches_vmap_and_shards_across_mesh():
+    import solvax
+
+    xs = jnp.linspace(0.1, 1.5, 11)
+    scale = jnp.array(2.3)
+
+    def elem(s, x):
+        y = jnp.sin(s * x) + jnp.cos(x**2)
+        return y**2 + 0.5 * y
+
+    def loss_vmap(a, s):
+        return jnp.sum(jax.vmap(lambda x: elem(s, x))(a))
+
+    def loss_ckpt(a, s):
+        return jnp.sum(
+            solvax.chunk_map(lambda x: elem(s, x), a, chunk_size=3, checkpoint=True)
+        )
+
+    v_ref, (gx_ref, gs_ref) = jax.value_and_grad(loss_vmap, argnums=(0, 1))(xs, scale)
+    v_ck, (gx_ck, gs_ck) = jax.value_and_grad(loss_ckpt, argnums=(0, 1))(xs, scale)
+    np.testing.assert_allclose(v_ck, v_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gx_ck, gx_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gs_ck, gs_ref, rtol=1e-12, atol=1e-12)
+
+    mesh = jax.sharding.Mesh(np.asarray(jax.devices(), dtype=object), ("d",))
+
+    def loss_sharded(a, s):
+        return jnp.sum(
+            solvax.chunk_map(
+                lambda x: elem(s, x), a, chunk_size=3, mesh=mesh, checkpoint=True
+            )
+        )
+
+    v_sh, (gx_sh, gs_sh) = jax.jit(jax.value_and_grad(loss_sharded, argnums=(0, 1)))(xs, scale)
+    np.testing.assert_allclose(v_sh, v_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gx_sh, gx_ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(gs_sh, gs_ref, rtol=1e-12, atol=1e-12)
+    with pytest.raises(ValueError, match="native backend"):
+        solvax.chunk_map(jnp.sin, xs, backend="adv", checkpoint=True)
+    with pytest.raises(ValueError, match="unknown chunking backend"):
+        solvax.chunk_map(jnp.sin, xs, chunk_size=3, backend="bogus", checkpoint=True)
+
+
+def test_chunk_map_checkpoint_lowers_reverse_mode_temporary_memory():
+    import solvax
+
+    xs = jnp.full((64, 64), 0.1)
+    weight = jnp.ones((64, 64)) / 64.0
+
+    def elem(s, x):
+        for _ in range(8):
+            x = jnp.sin(s * x) @ weight + x
+        return jnp.sum(x**2)
+
+    def temporary_bytes(checkpoint):
+        def loss(a, s):
+            mapped = solvax.chunk_map(
+                lambda x: elem(s, x), a, chunk_size=8, checkpoint=checkpoint
+            )
+            return jnp.sum(mapped)
+
+        compiled = jax.jit(jax.grad(loss, argnums=(0, 1))).lower(xs, jnp.array(1.1)).compile()
+        return compiled.memory_analysis().temp_size_in_bytes
+
+    # Eight chunks: the plain scan stacks all eight chunks' residuals, the
+    # checkpointed one keeps the inputs and one chunk's (13x less measured on
+    # CPU with JAX 0.12.1); 4x leaves room for other XLA versions.
+    assert temporary_bytes(True) < 0.25 * temporary_bytes(False)
+
+
+def test_chunk_map_checkpoint_pytrees_jvp_edges_and_float32(monkeypatch):
+    import solvax
+
+    rng = np.random.default_rng(3)
+    tree = {"a": jnp.asarray(rng.standard_normal((7, 3))), "b": jnp.asarray(rng.standard_normal(7))}
+
+    def elem(s, t):
+        y = jnp.sin(s * t["a"]) * t["b"]
+        return {"y": y, "n": jnp.sum(y**2)}
+
+    def loss(mapper, t, s):
+        out = mapper(lambda x: elem(s, x), t)
+        return jnp.sum(out["y"]) + jnp.sum(out["n"])
+
+    def ckpt(chunk):
+        return lambda f, t: solvax.chunk_map(f, t, chunk_size=chunk, checkpoint=True)
+
+    def sin_sum(v):
+        return jnp.sum(solvax.chunk_map(jnp.sin, v, chunk_size=4, checkpoint=True))
+
+    def vmapped(f, t):
+        return jax.vmap(f)(t)
+
+    s = jnp.array(0.7)
+    ref = jax.value_and_grad(lambda t, s: loss(vmapped, t, s), argnums=(0, 1))(tree, s)
+    ref_t = jax.jvp(lambda s: loss(vmapped, tree, s), (s,), (1.0,))
+    for chunk in (3, 7, 50):  # uneven tail, one exact chunk, chunk larger than the batch
+        mapper = ckpt(chunk)
+        got = jax.value_and_grad(lambda t, s, m=mapper: loss(m, t, s), argnums=(0, 1))(tree, s)
+        for g, r in zip(jax.tree.leaves(got), jax.tree.leaves(ref), strict=True):
+            np.testing.assert_allclose(g, r, rtol=1e-13, atol=1e-13)
+        got_t = jax.jvp(lambda s, m=mapper: loss(m, tree, s), (s,), (1.0,))
+        np.testing.assert_allclose(got_t, ref_t, rtol=1e-13, atol=1e-13)
+
+    empty = solvax.chunk_map(jnp.sin, jnp.zeros((0, 2)), chunk_size=4, checkpoint=True)
+    assert empty.shape == (0, 2)
+
+    x32 = jnp.linspace(0.1, 1.5, 11, dtype=jnp.float32)
+    g32 = jax.grad(sin_sum)(x32)
+    assert g32.dtype == jnp.float32
+    np.testing.assert_allclose(g32, jnp.cos(x32), rtol=1e-6)
+
+    # SOLVAX_CHUNK_BACKEND=adv states a preference; checkpoint=True runs natively.
+    monkeypatch.setenv("SOLVAX_CHUNK_BACKEND", "adv")
+    x64 = x32.astype(jnp.float64)
+    np.testing.assert_allclose(jax.grad(sin_sum)(x64), jnp.cos(x64), rtol=1e-14)
+    monkeypatch.delenv("SOLVAX_CHUNK_BACKEND")
+
+    with pytest.raises(ValueError, match="needs a chunk_size"):
+        solvax.chunk_map(jnp.sin, x32, checkpoint=True)
+    with pytest.raises(ValueError, match="positive integer"):
+        solvax.chunk_map(jnp.sin, x32, chunk_size=0)
+    with pytest.raises(TypeError):
+        solvax.chunk_map(jnp.sin, x32, chunk_size=2.5)
