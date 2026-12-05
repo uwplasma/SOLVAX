@@ -80,6 +80,9 @@ the separable inverse at the volume-mean $k$ and $s$ fixed when the operator is 
   compatibility defect $\sum r/\sum V$ is reported in `info.defect`; a right-hand side
   whose defect exceeds `defect_rtol` of its absolute sum is a net source the gauge would
   absorb, so the solve returns NaN rather than a gauge-fixed answer.
+  `defect_rtol` of 1 or more tests nothing, whatever order the two sums are reduced in
+  (a GPU may reduce $\sum r$ and $\sum |r|$ differently, so a one-signed right-hand side
+  would otherwise fail $|\sum r| \le \sum |r|$ by one rounding).
 
 ## Smallest eigenpair from a solve
 
