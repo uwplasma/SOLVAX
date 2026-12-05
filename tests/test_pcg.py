@@ -260,3 +260,156 @@ def test_zero_rhs_with_nonzero_start_returns_zero_converged(single_reduction, sc
             single_reduction=single_reduction)  # fmt: skip
     assert bool(r.converged) and int(r.iterations) == 0
     assert float(jnp.abs(r.x).max()) == 0.0
+
+
+def _tolerance(dtype):
+    return float(1.0e3 * jnp.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("single_reduction", [False, True])
+def test_explicit_euclidean_inner_product_reproduces_the_default_bitwise(single_reduction):
+    diagonal = jnp.logspace(0.0, 3.0, 48)
+    rhs = jnp.linspace(-1.0, 2.0, diagonal.size)
+    kwargs = {"precond": lambda r: r / jnp.sqrt(diagonal), "rtol": 1.0e-6, "max_steps": 80,
+              "single_reduction": single_reduction}  # fmt: skip
+    default = pcg(lambda x: diagonal * x, rhs, **kwargs)
+    explicit = pcg(lambda x: diagonal * x, rhs, inner_product=jnp.vdot, **kwargs)
+    for left, right in zip(default, explicit, strict=True):
+        assert jnp.array_equal(left, right)
+
+
+def _weighted_cg(matrix, rhs, weights, inverse_diagonal, norm, rtol, max_steps):
+    """Textbook PCG in the inner product sum(w u v), one statement per line of the algorithm."""
+    dot = lambda u, v: jnp.sum(weights * u * v)  # noqa: E731
+    x, residual = jnp.zeros_like(rhs), rhs
+    z = inverse_diagonal * residual
+    direction, rho, history = z, dot(residual, z), [norm(residual)]
+    while history[-1] > rtol * norm(rhs) and len(history) <= max_steps:
+        applied = matrix @ direction
+        alpha = rho / dot(direction, applied)
+        x, residual = x + alpha * direction, residual - alpha * applied
+        z = inverse_diagonal * residual
+        rho, previous = dot(residual, z), rho
+        direction = z + rho / previous * direction
+        history.append(norm(residual))
+    return x, len(history) - 1, jnp.stack(history)
+
+
+@pytest.mark.parametrize("single_reduction", [False, True])
+@pytest.mark.parametrize("stopping", ["weighted", "inverse_weighted"])
+def test_weighted_inner_product_matches_hand_written_weighted_cg(single_reduction, stopping):
+    # A = W^-1 K is self-adjoint in <u, v>_W = u^T W v but not in the Euclidean product.
+    n = 40
+    key_k, key_w = jax.random.split(jax.random.PRNGKey(3))
+    k = 1.0 + jax.random.uniform(key_k, (n + 1,))
+    stiffness = jnp.diag(k[:-1] + k[1:]) - jnp.diag(k[1:-1], 1) - jnp.diag(k[1:-1], -1)
+    weights = 1.0 + 3.0 * jax.random.uniform(key_w, (n,))
+    matrix = stiffness / weights[:, None]
+    inverse_diagonal = 1.0 / jnp.diag(matrix)
+    rhs = jnp.sin(jnp.arange(n, dtype=matrix.dtype))
+    inner = lambda u, v: jnp.sum(weights * u * v)  # noqa: E731
+    norm = None if stopping == "weighted" else (lambda r: jnp.sqrt(jnp.sum(r * r / weights)))
+    rtol = max(1.0e-10, _tolerance(matrix.dtype))
+    x, iterations, history = _weighted_cg(matrix, rhs, weights, inverse_diagonal,
+                                          norm or (lambda r: jnp.sqrt(inner(r, r))), rtol, 200)
+    solution = pcg(lambda v: matrix @ v, rhs, precond=lambda r: inverse_diagonal * r, rtol=rtol,
+                   max_steps=200, inner_product=inner, norm=norm, single_reduction=single_reduction)
+    assert solution.converged
+    assert int(solution.iterations) == iterations
+    scale = _tolerance(matrix.dtype) * float(history[0])
+    assert jnp.allclose(solution.residual_history[: iterations + 1], history, rtol=1e-3, atol=scale)
+    assert jnp.allclose(solution.x, x, rtol=float(jnp.sqrt(jnp.finfo(matrix.dtype).eps)))
+    euclidean = pcg(lambda v: matrix @ v, rhs, precond=lambda r: inverse_diagonal * r, rtol=rtol,
+                    max_steps=200)
+    assert int(euclidean.iterations) != iterations
+
+
+def test_flexible_pcg_converges_with_a_varying_preconditioner():
+    # The preconditioner is an inner CG solve to rtol 0.5: a different polynomial in A for
+    # every residual. With the standard coefficient the outer directions lose A-conjugacy
+    # and 300 steps do not converge; Polak-Ribiere converges in 14 (float32) to 32 (float64).
+    m = 32
+    rhs = jnp.sin(0.7 * jnp.arange(m * m)) + 0.1
+
+    def laplacian(v):  # five-point Dirichlet Laplacian on an m x m grid
+        u = jnp.pad(v.reshape(m, m), 1)
+        return (4 * u[1:-1, 1:-1] - u[:-2, 1:-1] - u[2:, 1:-1] - u[1:-1, :-2] - u[1:-1, 2:]).ravel()
+
+    kwargs = {"precond": lambda r: pcg(laplacian, r, rtol=0.5, max_steps=200).x,
+              "rtol": max(1.0e-10, _tolerance(rhs.dtype)), "max_steps": 100}  # fmt: skip
+    standard = pcg(laplacian, rhs, **kwargs)
+    flexible = pcg(laplacian, rhs, flexible=True, **kwargs)
+    assert flexible.converged and int(standard.status) == MAX_ITERATIONS
+    assert jnp.linalg.norm(laplacian(flexible.x) - rhs) <= 2 * kwargs["rtol"] * jnp.linalg.norm(rhs)
+    with pytest.raises(ValueError, match="flexible"):
+        pcg(laplacian, rhs, flexible=True, single_reduction=True)
+
+
+@pytest.mark.parametrize("symmetric", [False, True])
+def test_pcg_linear_solve_differentiates_with_inner_product_norm_and_flexible(symmetric):
+    # Padded entries, as in a field stored with a ragged owner slab: the operator, the
+    # preconditioner and the masked inner product all ignore them.
+    n, pad = 12, 4
+    mask = jnp.arange(n + pad) < n
+    k = 1.0 + jnp.linspace(0.0, 1.0, n + 1)
+    stiffness = jnp.diag(k[:-1] + k[1:]) - jnp.diag(k[1:-1], 1) - jnp.diag(k[1:-1], -1)
+    rhs = jnp.cos(jnp.arange(n, dtype=k.dtype))
+    rtol = max(1.0e-12, _tolerance(k.dtype))
+
+    def padded(scale, b):
+        matrix = jnp.zeros((n + pad, n + pad), k.dtype)
+        matrix = matrix.at[:n, :n].set(stiffness + scale * jnp.eye(n))
+        diagonal = jnp.where(mask, jnp.diag(matrix), 1.0)
+        solution = pcg_linear_solve(
+            lambda v: matrix @ v, jnp.zeros(n + pad, k.dtype).at[:n].set(b),
+            precond=lambda r: jnp.where(mask, r / diagonal, 0.0), rtol=rtol, max_steps=60,
+            inner_product=lambda u, v: jnp.sum(jnp.where(mask, u * v, 0.0)),
+            norm=lambda r: jnp.sqrt(jnp.sum(jnp.where(mask, r * r / diagonal, 0.0))),
+            flexible=True, symmetric=symmetric)
+        return solution.x[:n]
+
+    def dense(scale, b):
+        return jnp.linalg.solve(stiffness + scale * jnp.eye(n), b)
+
+    loss = lambda solve: lambda s, b: jnp.sum(jnp.sin(solve(s, b)))  # noqa: E731
+    tol = 1e3 * rtol
+    for got, want in zip(jax.grad(loss(padded), argnums=(0, 1))(0.5, rhs),
+                         jax.grad(loss(dense), argnums=(0, 1))(0.5, rhs), strict=True):
+        assert jnp.allclose(got, want, rtol=tol, atol=tol)
+    tangent = jax.jvp(lambda s: padded(s, rhs), (0.5,), (1.0,))[1]
+    assert jnp.allclose(tangent, jax.jvp(lambda s: dense(s, rhs), (0.5,), (1.0,))[1], rtol=tol,
+                        atol=tol)
+
+
+def test_pcg_inside_shard_map_needs_axis_inner_product():
+    import numpy as np
+    from jax.sharding import Mesh
+    from jax.sharding import PartitionSpec as P
+
+    from solvax import axis_inner_product
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map
+
+    mesh = Mesh(np.array(jax.devices()[:2]), ("m",))
+    n = 32
+    diagonal = 2.5 + jnp.linspace(0.0, 4.0, n) ** 2  # different spectra on the two shards
+    rhs = jnp.sin(1.0 + jnp.arange(n, dtype=diagonal.dtype))
+    periodic = diagonal * jnp.eye(n) - jnp.roll(jnp.eye(n), 1, 1) - jnp.roll(jnp.eye(n), -1, 1)
+    exact = jnp.linalg.solve(periodic, rhs)
+
+    def solve(inner_product):
+        def local(d, b):
+            def matvec(x):  # periodic three-point stencil; both halo values are the other shard's
+                other = jax.lax.ppermute(jnp.stack([x[0], x[-1]]), "m", [(0, 1), (1, 0)])
+                left = jnp.concatenate([other[1:], x[:-1]])
+                return d * x - left - jnp.concatenate([x[1:], other[:1]])
+
+            # rtol = 0: both shards run every step, so local products cannot desynchronise them.
+            return pcg(matvec, b, rtol=0.0, max_steps=n, inner_product=inner_product).x
+
+        mapped = _shard_map(local, mesh=mesh, in_specs=(P("m"), P("m")), out_specs=P("m"),
+                            **{_CHECK_KEYWORD: False})
+        return jax.jit(mapped)(diagonal, rhs)
+
+    error = lambda x: float(jnp.linalg.norm(x - exact) / jnp.linalg.norm(exact))  # noqa: E731
+    assert error(solve(axis_inner_product("m"))) < 1e2 * _tolerance(diagonal.dtype)
+    assert error(solve(None)) > 1e-2
