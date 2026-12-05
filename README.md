@@ -364,6 +364,7 @@ page, which gives the arguments, return values and result fields.
 | Name | Description |
 |---|---|
 | `available_cpus` | Number of CPUs this process may use. |
+| `available_memory` | Free bytes on a device or the host, the budget for `auto_chunk_size`. |
 | `map_independent` | Host: run independent Python tasks in parallel, keeping order. |
 | `shard_batch` | Run independent batch shards across devices. |
 | `axis_inner_product` | Inner product for Krylov solves inside `shard_map`. |
