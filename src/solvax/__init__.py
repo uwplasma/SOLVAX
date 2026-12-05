@@ -77,6 +77,7 @@ from solvax.elliptic import (
     solve_periodic_poisson_spectral,
 )
 from solvax.equilibration import Equilibration, equilibrate
+from solvax.fields import volume_biot_savart
 from solvax.fixed_point import (
     FixedPointSolution,
     affine_fixed_point_gmres,
@@ -495,6 +496,7 @@ __all__ = [
     "ellipk",
     "faddeeva",
     "plasma_dispersion",
+    "volume_biot_savart",
     "sparse_operator_matrix",
     "block_tridiagonal_from_products",
     "column_groups",

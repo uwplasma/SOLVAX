@@ -348,6 +348,12 @@ page, which gives the arguments, return values and result fields.
 | `faddeeva` | Faddeeva function w(z). |
 | `plasma_dispersion` | Plasma dispersion function Z(zeta). |
 
+### [Fields](https://solvax.readthedocs.io/en/latest/api/fields.html)
+
+| Name | Description |
+|---|---|
+| `volume_biot_savart` | Batched Biot-Savart field of a cell-centred volume current density. |
+
 ### [Autodiff](https://solvax.readthedocs.io/en/latest/api/autodiff.html)
 
 | Name | Description |
