@@ -1,7 +1,7 @@
 """Magnetic field of a volume current density, by a batched Biot-Savart sum.
 
 Each cell carries a uniform current density ``J`` over its volume ``dV`` and is
-treated as a current element at its centre, so the field at ``x`` is
+treated as a current element at its centre, so the field at ``x`` is::
 
     B(x) = mu_0 / (4 pi) sum_c J_c dV_c x (x - y_c) / (|x - y_c|^2 + a^2)^(3/2)
 
