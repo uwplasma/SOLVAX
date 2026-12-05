@@ -361,6 +361,9 @@ page, which gives the arguments, return values and result fields.
 
 ### [Parallel](https://solvax.readthedocs.io/en/latest/api/parallel.html)
 
+Several GPUs or nodes: the [multi-GPU guide](https://solvax.readthedocs.io/en/latest/sharding.html)
+shards `chunk_map` over a mesh and gives the `srun` line for multi-node runs.
+
 | Name | Description |
 |---|---|
 | `available_cpus` | Number of CPUs this process may use. |
