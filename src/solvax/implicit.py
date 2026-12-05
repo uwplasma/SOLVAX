@@ -243,7 +243,7 @@ def newton_krylov(
                     adaptive_forcing,
                 )
             else:
-                current_forcing = jnp.asarray(linear_rtol, residual_norm.dtype)
+                current_forcing = jnp.full_like(residual_norm, linear_rtol, residual_norm.dtype)
 
             linear_solution = gmres(
                 jvp,
@@ -260,7 +260,8 @@ def newton_krylov(
                 next_x = jax.tree.map(
                     lambda value, step: value + step, x, linear_solution.x
                 )
-                taken, stop = jnp.int32(1), jnp.array(False)
+                taken = jnp.ones_like(residual_norm, jnp.int32)
+                stop = jnp.zeros_like(residual_norm, bool)
             else:
 
                 def trial(theta):
@@ -278,10 +279,11 @@ def newton_krylov(
                     theta, eta = 0.5 * theta, 1 - 0.5 * (1 - eta)
                     return theta, eta, k + 1, norm(residual_fn(trial(theta)))
 
-                one = jnp.ones((), residual_norm.dtype)
+                one = jnp.ones_like(residual_norm, residual_norm.dtype)
                 theta, eta, _, trial_norm = jax.lax.while_loop(
                     failing, halve,
-                    (one, current_forcing, jnp.int32(0), norm(residual_fn(trial(one)))),
+                    (one, current_forcing, jnp.zeros_like(one, jnp.int32),
+                     norm(residual_fn(trial(one)))),
                 )
                 ok = trial_norm <= (1 - armijo * (1 - eta)) * residual_norm
                 next_x = jax.tree.map(
@@ -306,7 +308,7 @@ def newton_krylov(
                 newton_iterations,
                 linear_iterations,
                 linear_converged,
-                jnp.array(True),
+                jnp.ones_like(residual_norm, bool),
             )
 
         return jax.lax.cond(update, update_fn, finish_fn, operand=None)
@@ -318,10 +320,10 @@ def newton_krylov(
     initial = (
         x0,
         residual_norm0,
-        jnp.asarray(linear_rtol, residual_norm0.dtype),
-        jnp.int32(0),
-        jnp.int32(0),
-        jnp.array(True),
+        jnp.full_like(residual_norm0, linear_rtol, residual_norm0.dtype),
+        jnp.zeros_like(residual_norm0, jnp.int32),
+        jnp.zeros_like(residual_norm0, jnp.int32),
+        jnp.ones_like(residual_norm0, bool),
         finished0,
     )
     if fixed_work:
