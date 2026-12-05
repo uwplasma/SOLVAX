@@ -742,19 +742,12 @@ def test_cuda_thomas_kernel_lowers_as_triton_when_jax_prefers_mosaic_gpu():
         pytest.skip("this jax has no Triton target for the default device; the scan runs")
     args = tuple(jnp.ones((6, 4)) * v for v in (0.1, 2.0, 0.2, 1.0))
     solve = jax.jit(lambda *a: solvax.tridiagonal_solve_checked(*a, method="thomas").solution)
-    previous = getattr(jax.config, "jax_pallas_use_mosaic_gpu", None)
     try:
-        if previous is not None:
-            jax.config.update("jax_pallas_use_mosaic_gpu", True)
-        try:
-            text = solve.trace(*args).lower(lowering_platforms=("cuda",)).as_text()
-        except RuntimeError as error:  # jax >= 0.12 needs a GPU to lower a Triton kernel
-            if "No supported GPU devices" not in str(error):
-                raise
-            pytest.skip("this jax lowers Triton kernels only on a GPU")
-    finally:
-        if previous is not None:
-            jax.config.update("jax_pallas_use_mosaic_gpu", previous)
+        text = solve.trace(*args).lower(lowering_platforms=("cuda",)).as_text()
+    except RuntimeError as error:  # jax >= 0.12 needs a GPU to lower a Triton kernel
+        if "No supported GPU devices" not in str(error):
+            raise
+        pytest.skip("this jax lowers Triton kernels only on a GPU")
     assert "triton" in text
 
 
