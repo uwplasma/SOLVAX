@@ -14,8 +14,10 @@ import pytest
 from solvax import (
     alternating_smoother,
     block_jacobi_smoother,
+    chebyshev_smoother,
     high_frequency_mask,
     jacobi_smoother,
+    lambda_max_estimate,
     plane_smoother,
     relaxation,
     smoothing_factor,
@@ -443,3 +445,112 @@ def test_smoother_validation():
         high_frequency_mask((4, 4), (False, False))
     with pytest.raises(ValueError, match="steps must be"):
         smoothing_factor(lambda m, x, b: x, lambda u: u, (4,), key=KEY, steps=0)
+
+
+def laplacian_2d(n):
+    """Periodic five-point Laplacian (grid spacing 1) with ``D^{-1} A`` in [0, 2]."""
+    return lambda u: 4.0 * u - sum(jnp.roll(u, k, a) for a in (0, 1) for k in (1, -1))
+
+
+@pytest.mark.parametrize("degree", [1, 4])
+def test_chebyshev_error_is_the_scaled_chebyshev_polynomial(degree):
+    # Saad, Iterative Methods for Sparse Linear Systems, sec. 12.3: on [a, b] the
+    # error factor is T_k((a + b - 2 l)/(b - a)) / T_k((a + b)/(b - a)), at most 1/T_k.
+    a, b = 0.2, 2.0
+    lam = np.linspace(0.0, 2.3, 300)
+    smooth = chebyshev_smoother(None, b, ratio=b / a, degree=degree)
+    error = np.asarray(smooth(lambda v: lam * v, jnp.ones(300), jnp.zeros(300)))
+    t = (a + b - 2 * lam) / (b - a)
+    chebyshev = np.polynomial.chebyshev.Chebyshev.basis(degree)
+    np.testing.assert_allclose(error, chebyshev(t) / chebyshev((a + b) / (b - a)), atol=1e-13)
+    inside = (lam >= a) & (lam <= b)
+    assert np.abs(error[inside]).max() <= 1 / chebyshev((a + b) / (b - a)) + 1e-14
+    if degree == 4:  # an underestimated bound amplifies the modes above it
+        assert np.abs(error[lam > 1.1 * b]).max() > 1.0
+
+
+def test_chebyshev_degree_one_is_damped_jacobi_with_theta_weight():
+    matvec = laplacian_2d(8)
+    diagonal = jnp.full((8, 8), 4.0)
+    x = jax.random.normal(KEY, (8, 8))
+    b = jax.random.normal(jax.random.PRNGKey(1), (8, 8))
+    cheb = chebyshev_smoother(diagonal, 2.0, ratio=10.0, degree=1)(matvec, x, b)
+    jac = jacobi_smoother(diagonal, omega=1.0 / 1.1)(matvec, x, b)
+    np.testing.assert_allclose(cheb, jac, rtol=1e-14, atol=1e-14)
+
+
+def test_chebyshev_damps_high_frequencies_better_than_three_jacobi_sweeps():
+    n = 32
+    matvec = laplacian_2d(n)
+    diagonal = jnp.full((n, n), 4.0)
+    cheb = chebyshev_smoother(diagonal, 2.2, degree=3)
+    jac = jacobi_smoother(diagonal, omega=2.0 / 3.0, sweeps=3)
+    mu_cheb = smoothing_factor(cheb, matvec, (n, n), key=KEY, steps=STEPS)
+    mu_jac = smoothing_factor(jac, matvec, (n, n), key=KEY, steps=STEPS)
+    assert float(mu_cheb) < float(mu_jac)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_chebyshev_on_pytrees_under_jit_vmap_and_both_derivative_modes(dtype):
+    matvec = laplacian_2d(8)
+
+    def tree_matvec(u):
+        return {"a": matvec(u["a"]), "b": 2.0 * u["b"]}
+
+    diagonal = {"a": jnp.full((8, 8), 4.0, dtype), "b": jnp.full(3, 2.0, dtype)}
+    smooth = chebyshev_smoother(diagonal, 2.2, degree=3)
+    by_call = chebyshev_smoother(lambda r: jax.tree.map(jnp.divide, r, diagonal), 2.2, degree=3)
+    keys = jax.random.split(KEY, 4)
+    x, b, v, w = (
+        {"a": jax.random.normal(k, (8, 8), dtype), "b": jax.random.normal(k, (3,), dtype)}
+        for k in keys
+    )
+    out = jax.jit(smooth, static_argnums=0)(tree_matvec, x, b)
+    tol = 1e-5 if dtype == jnp.float32 else 1e-13
+    assert out["a"].dtype == dtype
+    reference = jax.tree.leaves(by_call(tree_matvec, x, b))
+    for leaf, ref in zip(jax.tree.leaves(out), reference, strict=True):
+        np.testing.assert_allclose(leaf, ref, rtol=tol, atol=tol)
+    batched = jax.vmap(lambda bb: smooth(tree_matvec, x, bb))(jax.tree.map(lambda u: u[None], b))
+    np.testing.assert_allclose(batched["a"][0], out["a"], rtol=tol, atol=tol)
+
+    def apply(rhs):
+        return smooth(tree_matvec, x, rhs)
+
+    def dot(p, q):
+        pairs = zip(jax.tree.leaves(p), jax.tree.leaves(q), strict=True)
+        return sum(jnp.vdot(s, t) for s, t in pairs)
+
+    forward = jax.jvp(apply, (b,), (v,))[1]
+    reverse = jax.vjp(apply, b)[1](w)[0]
+    np.testing.assert_allclose(dot(forward, w), dot(v, reverse), rtol=10 * tol)
+    if dtype == jnp.float64:
+        eps = 1e-6
+        plus, minus = (apply(_tree_axpy(s * eps, v, b)) for s in (1, -1))
+        fd = dot(_tree_axpy(-1.0, minus, plus), w) / (2 * eps)
+        np.testing.assert_allclose(dot(forward, w), fd, rtol=1e-7)
+
+
+def _tree_axpy(alpha, x, y):
+    return jax.tree.map(lambda u, v: alpha * u + v, x, y)
+
+
+def test_lambda_max_estimate_bounds_the_spectrum_from_below():
+    n = 16
+    matvec = laplacian_2d(n)
+    x0 = jax.random.normal(KEY, (n, n))
+    plain = lambda_max_estimate(matvec, x0, iterations=60)
+    scaled = lambda_max_estimate(matvec, x0, inverse=jnp.full((n, n), 4.0), iterations=60)
+    assert 7.5 < float(plain) <= 8.0 + 1e-12
+    assert 1.9 < float(scaled) <= 2.0 + 1e-12
+    called = lambda_max_estimate(matvec, x0, inverse=lambda r: r / 4.0, iterations=60)
+    np.testing.assert_allclose(called, scaled, rtol=1e-14)
+
+
+def test_chebyshev_and_estimate_reject_bad_parameters():
+    with pytest.raises(ValueError, match="degree"):
+        chebyshev_smoother(jnp.ones(3), 2.0, degree=0)
+    with pytest.raises(ValueError, match="ratio"):
+        chebyshev_smoother(jnp.ones(3), 2.0, ratio=1.0)
+    with pytest.raises(ValueError, match="iterations"):
+        lambda_max_estimate(lambda v: v, jnp.ones(3), iterations=0)

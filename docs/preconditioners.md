@@ -240,11 +240,34 @@ approximate inverse into one:
 | builder | inverts | use when |
 |---|---|---|
 | `jacobi_smoother` | $\operatorname{diag}(A)$ | isotropic coupling |
+| `chebyshev_smoother` | $\operatorname{diag}(A)$ or any $M^{-1}$, polynomial in $M^{-1}A$ | isotropic coupling, more damping per matvec than damped Jacobi |
 | `block_jacobi_smoother` | dense blocks along one axis | stiff within-cell physics |
 | `tridiagonal_smoother` | lines along one axis | one strongly coupled direction |
 | `plane_smoother` | whole 2-D planes | two strongly coupled directions |
 | `upwind_smoother` | the upstream-triangular part | streaming/advection |
 | `alternating_smoother` | composition of the above | mixed or unknown anisotropy |
+
+`chebyshev_smoother` needs an upper bound of the spectrum of $M^{-1}A$; a mode
+above it is amplified, so pad the power-iteration estimate as PETSc does:
+
+```python
+import jax, jax.numpy as jnp
+import solvax as sx
+
+lap = lambda u: 4.0 * u - sum(jnp.roll(u, k, a) for a in (0, 1) for k in (1, -1))
+diag = jnp.full((64, 64), 4.0)
+lam = 1.1 * sx.lambda_max_estimate(lap, jax.random.normal(jax.random.PRNGKey(0), (64, 64)), inverse=diag)
+smooth = sx.chebyshev_smoother(diag, lam, degree=3)  # 3 matvecs per application
+x = smooth(lap, jnp.zeros((64, 64)), jnp.ones((64, 64)))
+```
+
+On a periodic 2-D Poisson problem preconditioned by a V(1,1) cycle, CG reached
+1e-10 in 7 iterations with degree 3 against 8 with three damped-Jacobi sweeps
+(the same matvecs). At degree 2 the default ratio 10 needed 9 to 10 against 9,
+and ratios 3.3 to 4 needed 8; ratio 30 needed up to twice as many. The error
+polynomial matches the
+scaled Chebyshev polynomial to round-off, as does pyamg's `polynomial`
+smoother on the same interval.
 
 For a streaming operator the sweep *order* is what matters: relaxation must
 visit points downstream, otherwise the error is simply transported back in
