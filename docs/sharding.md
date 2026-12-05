@@ -64,7 +64,10 @@ srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none python run.py
 ```
 
 Each task takes the GPU with index `SLURM_LOCALID`, so every task must see all
-GPUs of its node (`--gpu-bind=none`). Call it only inside a launched step of
+GPUs of its node (`--gpu-bind=none`). With one GPU bound per task
+(`--gpus-per-task=1`), every task after the first on a node fails with
+`CUDA_ERROR_INVALID_DEVICE`, the first reports a two-minute key-value
+timeout (`GetKeyValue() timed out`), and the step hangs instead of exiting. Call it only inside a launched step of
 several tasks: in the batch shell of an allocation, without `srun`, it fails
 (`ValueError: coordinator_address should be defined` on an HPC system with 4
 A100 GPUs per node, JAX 0.12.1, `KeyError: 'SLURM_STEP_NODELIST'` with JAX
