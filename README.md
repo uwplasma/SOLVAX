@@ -353,7 +353,7 @@ page, which gives the arguments, return values and result fields.
 | Name | Description |
 |---|---|
 | `checkpointed_fori_loop` | Static recurrence with a memory-bounded exact reverse pass. |
-| `chunk_map` | Map a function over the leading axis in fixed-size chunks. |
+| `chunk_map` | Map a function over the leading axis in fixed-size chunks; `checkpoint=True` bounds reverse-mode memory. |
 | `auto_chunk_size` | Chunk width for a Jacobian. |
 | `chunked_jacfwd` | Forward-mode Jacobian assembled in column chunks. |
 | `chunked_jacrev` | Reverse-mode Jacobian assembled in row chunks. |
