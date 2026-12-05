@@ -68,9 +68,10 @@ $A$ is symmetric positive definite and is solved by `pcg_linear_solve`, precondi
 the separable inverse at the volume-mean $k$ and $s$ fixed when the operator is built
 (one material: one iteration; large contrasts cost more iterations as the mesh refines).
 
-- **Derivatives** are implicit in `rhs`, `conductivity`, `shift` and `coefficient`; the
-  tangent and adjoint solves start from zero. $A$ is symmetric, so the transpose solve is
-  the solve itself.
+- **Derivatives** are implicit in `rhs`, `conductivity`, `shift` and `coefficient`, in
+  both modes and to second order (`jax.jacfwd` and `jax.hessian` included); the tangent
+  and adjoint solves start from zero. $A$ is symmetric, so the transpose solve is the
+  solve itself.
 - **Status**: `info` is a `SpdSolveInfo` (`converged`, `iterations`, `residual`,
   `status`, `defect`), all traced. An unconverged solve, a nonpositive coefficient or a
   nonfinite value returns NaN, and NaN derivatives in every input.
