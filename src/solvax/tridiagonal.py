@@ -950,10 +950,10 @@ def _triton_targets_device():
     """
     try:
         from jax._src.pallas.triton.gpu_info import get_gpu_info
+
+        get_gpu_info()
     except ImportError:  # jax <= 0.10 and >= 0.12 have no such table
         return True
-    try:
-        get_gpu_info()
     except ValueError:
         return False
     return True
