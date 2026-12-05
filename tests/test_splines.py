@@ -1286,3 +1286,24 @@ def test_extrapolate_false_is_nan_outside_with_finite_gradients_inside():
     np.testing.assert_array_equal(gq[~keep], 0.0)
     _, tangent = jax.jvp(lambda v: loss(v, q), (y,), (np.ones_like(y),))
     assert np.isfinite(tangent)
+
+
+@pytest.mark.parametrize("n", [2, 3, 5, 11])
+def test_bessel_end_slopes_match_scipy_clamped_at_the_end_parabolas(n):
+    # Bessel end condition (de Boor, A Practical Guide to Splines, ch. IV): each end
+    # is clamped to the slope of the parabola through its three end knots, as in
+    # VMEC's spline_cubic; two knots give the secant.
+    x, y = X[:n], RNG.normal(size=(n, 2))
+    k = min(n - 1, 2)
+    slopes = [np.polyval(np.polyder(np.polyfit(x[i], y[i, j], k)), x[e])
+              for i, e in ((slice(0, 3), 0), (slice(-3, None), -1)) for j in range(2)]
+    ref = interpolate.CubicSpline(x, y, bc_type=((1, slopes[:2]), (1, slopes[2:])), axis=0)
+    spline = cubic_spline(x, y, bc="clamped", end_slopes="bessel")
+    p = np.linspace(x[0], x[-1], 41)
+    for k, v in enumerate(_eval_all(spline, p)):
+        np.testing.assert_allclose(v, ref(p, k), rtol=0, atol=1e-12 / np.diff(x).min() ** k)
+    mixed = cubic_spline(x, y, bc="clamped", end_slopes=("bessel", 0.7))
+    np.testing.assert_allclose(mixed.slopes[0], spline.slopes[0], rtol=1e-12)
+    np.testing.assert_allclose(mixed.slopes[-1], 0.7, rtol=1e-12)
+    with pytest.raises(ValueError, match="end_slopes"):
+        cubic_spline(x, y, bc="clamped", end_slopes=("parabola", 0.0))

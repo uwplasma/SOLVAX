@@ -24,7 +24,11 @@ closed by the end condition:
 - ``"not-a-knot"``: the third derivative is continuous at the second and the
   next-to-last knot; a cubic is reproduced exactly.
 - ``"natural"``: zero second derivative at both ends.
-- ``"clamped"``: the first derivative at the ends is ``end_slopes``.
+- ``"clamped"``: the first derivative at the ends is ``end_slopes``, or with
+  ``end_slopes="bessel"`` the slope of the parabola through the three end
+  knots, de Boor's Bessel end condition (VMEC's ``spline_cubic`` uses it); it
+  equals SciPy clamped at those slopes to round-off and reproduces any
+  quadratic.
 - ``"parabolic-runout"``: the cubic term of the end interval is zero, so that
   interval is a parabola, and so is the continuation beyond that end; the
   slope row is :math:`s_0 + s_1 = 2\delta_0`.
@@ -36,6 +40,12 @@ A pair ``bc=(left, right)`` takes one of the first four per end, as
 ``bc_type=(left, right)`` of :class:`scipy.interpolate.CubicSpline`; a single
 string is the same condition at both ends. These are SciPy's conventions, and
 the systems are its rows (SciPy has no run-out end).
+
+.. code-block:: python
+
+    x = jnp.array([0.0, 0.1, 0.35, 0.6, 1.0])
+    spline = cubic_spline(x, x**2 - 3 * x + 1, bc="clamped", end_slopes="bessel")
+    cubic_spline_evaluate(spline, 0.8)  # -0.76 up to rounding: the quadratic itself
 
 The run-out end reproduces any quadratic: it is the end condition
 :math:`f'''(x_0^+) = 0` that de Boor attributes to Kershaw among the end
@@ -212,7 +222,7 @@ def cubic_spline(
     y: jax.Array,
     *,
     bc: str | tuple[str, str] = "not-a-knot",
-    end_slopes: tuple = (0.0, 0.0),
+    end_slopes: tuple | str = (0.0, 0.0),
     monotone: bool = False,
     slopes: jax.Array | str | None = None,
 ) -> CubicSpline:
@@ -231,7 +241,9 @@ def cubic_spline(
             and ignores ``y[-1]``.
         end_slopes: first derivative at ``x[0]`` and ``x[-1]``, used at the
             ends that are ``"clamped"`` and ignored at the others; scalars or
-            arrays of the batch shape.
+            arrays of the batch shape; ``"bessel"``, for one end or both,
+            takes the slope of the parabola through the three end knots (the
+            Bessel end condition).
         monotone: Fritsch-Carlson (PCHIP) slopes instead of a C2 spline;
             ``bc`` must then be left at its default and is not used.
         slopes: ``"akima"`` or ``"makima"`` for Akima slopes (real data),
@@ -275,6 +287,14 @@ def cubic_spline(
         y = y.at[-1].set(y[0])
     h = jnp.diff(x)
     d = jnp.diff(y, axis=0) / _column(h, y.ndim)
+    if isinstance(end_slopes, str):
+        end_slopes = (end_slopes, end_slopes)
+    if any(isinstance(e, str) for e in end_slopes):
+        if any(isinstance(e, str) and e != "bessel" for e in end_slopes):
+            raise ValueError(f"end_slopes {end_slopes!r}: each end is 'bessel' or a number")
+        b = _bessel_slopes(h, d) if n > 2 else jnp.concatenate([d, d])
+        pairs = zip(end_slopes, (0, -1), strict=True)
+        end_slopes = tuple(b[i] if isinstance(e, str) else e for e, i in pairs)
     smooth = not monotone and slopes is None
     zero, c2 = jnp.zeros((), x.dtype), jnp.asarray(smooth)
     if slopes is not None and not isinstance(slopes, str):

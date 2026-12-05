@@ -53,9 +53,79 @@ closes over, such as an operator coefficient shared by every case. With the
 check off the results are the same and no collective is inserted. On JAX 0.7 and
 later the iterative solvers pass the check when every case maps its own
 right-hand side, so `check_vma=True` can type-check a local program of your own.
-`sx.chunk_map(fun, xs, chunk_size=k, mesh=mesh)` does the same for per-item
-functions with any batch length: it pads an uneven tail by repeating the last
-item, evaluates those padded items, and trims their results.
+`sx.chunk_map(fun, xs, chunk_size=k, mesh=mesh, checkpoint=True)` does the same
+for per-item functions with any batch length: it pads an uneven tail by
+repeating the last item, evaluates those padded items, and trims their
+results. `checkpoint=True` wraps each item in `jax.checkpoint`, so reverse mode
+stores the items' inputs and recomputes their intermediates instead of keeping
+every item's.
+
+## Multi-node runs
+
+Call `jax.distributed.initialize()` once at startup, before any JAX computation.
+Under `srun` with one task per GPU, JAX reads the Slurm environment itself (node
+list, task count, rank, coordinator port), so no arguments are needed.
+`chunk_map(..., mesh=mesh, checkpoint=True)` then shards over `jax.devices()` of
+all processes.
+
+```bash
+srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none python run.py
+```
+
+Each task takes the GPU with index `SLURM_LOCALID`, so every task must see all
+GPUs of its node (`--gpu-bind=none`). Call it only inside a launched step of
+several tasks: in the batch shell of an allocation, without `srun`, it fails
+(`ValueError: coordinator_address should be defined` on an HPC system with 4
+A100 GPUs per node, JAX 0.12.1, `KeyError: 'SLURM_STEP_NODELIST'` with JAX
+0.4.38). CPU tasks need the gloo collectives, the default in JAX 0.6.2 and
+later; on older JAX (0.4.38 defaults to none) call
+`jax.config.update("jax_cpu_collectives_implementation", "gloo")` first.
+Checked there with 4 to 16 GPU tasks on 1 to 4 nodes and with 4 CPU tasks on 2
+nodes.
+
+`checkpoint=True` needs `chunk_size` and raises without it. Without
+`checkpoint`, `chunk_size` makes reverse mode worse than one `vmap` on these
+cases: both keep every item's residuals, but the scan writes them into stacked
+buffers, one slice per chunk, and copies them in and out of the loop, which
+about doubles the compiled temporaries (830 against 407 MB in the float32 case
+below). `checkpoint=True` stores each item's inputs for the backward pass and
+recomputes the intermediates, which costs a second forward evaluation. A test
+compares the compiled temporary memory of the gradient with and without it.
+
+`benchmarks/benchmark_chunk_map_checkpoint.py` measures it. On one RTX A4000
+(JAX 0.12.1), 16384 items of 12 matrix-vector layers of width 512,
+`value_and_grad`, median of 5 warm runs:
+
+```bash
+python benchmarks/benchmark_chunk_map_checkpoint.py --items 16384 --width 512 --chunk-size 512
+python benchmarks/benchmark_chunk_map_checkpoint.py --items 16384 --width 512 --chunk-size 512 --x64
+```
+
+| dtype | `chunk_size` | `checkpoint` | warm time | compiled temporary memory |
+|---|---|---|---|---|
+| float32 | none | False | 17.5 ms | 407 MB |
+| float32 | 512 | False | 31 ms | 830 MB |
+| float32 | 512 | True | 37 ms | 30 MB |
+| float64 | none | False | 0.67 s | 810 MB |
+| float64 | 512 | False | 0.71 s | 1659 MB |
+| float64 | 512 | True | 1.07 s | 57 MB |
+
+On a CPU, `--items 4096 --width 256 --chunk-size 128 --x64` gives compiled
+temporaries of 109 MB for one `vmap`, 205 MB with `chunk_size` and 4.0 MB with
+`checkpoint` (JAX 0.12.1 on an Apple-silicon laptop and on a 36-core x86 node).
+The Biot-Savart case on the laptop (`--kernel biot-savart --items 2048
+--chunk-size 128 --x64`, 3072 segments) is an exception to the doubling: 1007 MB
+for one `vmap`, 463 MB with `chunk_size` and 63 MB with `checkpoint`. CPU times
+varied from run to run and between machines by more than the difference
+between the methods, so none are quoted. On one A100 80 GB (JAX
+0.11.2), a Biot-Savart sum over 12288 coil segments at 16384 points in float64
+took 39 ms and 14.5 GB of compiled temporaries as one `vmap`, 103 ms and 24 GB
+with `chunk_size` alone, and 50 ms and 0.9 GB (16 chunks) or 0.23 GB (64
+chunks) with `checkpoint`; those numbers come from a separate script and were
+not re-run with `--kernel biot-savart`, which computes the same kind of sum. The
+first compile of a chunked gradient took up to 8 s on the A100 with or without
+`checkpoint`, and 10 to 40 s with it on the A4000 (GEMM autotuning); the
+persistent compilation cache (`jax_compilation_cache_dir`) keeps it across runs.
 
 ## Independent Python tasks
 

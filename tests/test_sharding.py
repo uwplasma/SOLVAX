@@ -434,3 +434,54 @@ def test_adjoint_stays_in_the_primal_communication_class(solver):
     assert forward > 0  # global inner products do communicate
     assert reverse > 0  # the adjoint really is compiled, not folded away
     assert reverse <= 3 * forward  # primal + one transposed solve, same class
+
+
+def test_available_memory_reads_the_device_or_the_host(monkeypatch, tmp_path):
+    class Gpu:
+        platform = "gpu"
+
+        def memory_stats(self):
+            return {"bytes_limit": 10, "bytes_in_use": 4}
+
+    assert solvax.parallel.available_memory(Gpu()) == 6
+    Gpu.memory_stats = lambda self: {}
+    assert solvax.parallel.available_memory(Gpu()) is None
+    Gpu.memory_stats = lambda self: 1 / 0
+    assert solvax.parallel.available_memory(Gpu()) is None
+    memory = solvax.parallel.available_memory()
+    assert memory is None or memory > 0
+
+
+def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
+    import resource
+
+    mib = 2**20
+    proc, root = tmp_path / "proc", tmp_path / "cgroup"
+    (proc / "self").mkdir(parents=True)
+    (proc / "meminfo").write_text(f"MemTotal: 1 kB\nMemAvailable: {4000 * 1024} kB\n")
+    (proc / "self" / "statm").write_text(f"0 {mib // os.sysconf('SC_PAGE_SIZE')} 0\n")
+    monkeypatch.setattr(solvax.parallel, "_PROC", str(proc))
+    monkeypatch.setattr(solvax.parallel, "_CGROUP_ROOT", str(root))
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (resource.RLIM_INFINITY,) * 2)
+    for name in ("SLURM_MEM_PER_NODE", "SLURM_MEM_PER_CPU"):
+        monkeypatch.delenv(name, raising=False)
+    host = solvax.parallel.available_memory
+    assert host() == 4000 * mib  # MemAvailable alone
+    (proc / "self" / "cgroup").write_text("0::/job/step\n")
+    (root / "job" / "step").mkdir(parents=True)
+    (root / "job" / "step" / "memory.max").write_text("max\n")  # unlimited leaf
+    (root / "job" / "memory.max").write_text(f"{3000 * mib}\n")
+    (root / "job" / "memory.current").write_text(f"{500 * mib}\n")
+    assert host() == 2500 * mib  # the job's cgroup v2 room
+    (proc / "self" / "cgroup").write_text("4:cpu,memory:/job\n")
+    (root / "memory" / "job").mkdir(parents=True)
+    (root / "memory" / "job" / "memory.limit_in_bytes").write_text(f"{2000 * mib}\n")
+    (root / "memory" / "job" / "memory.usage_in_bytes").write_text(f"{100 * mib}\n")
+    assert host() == 1900 * mib  # cgroup v1
+    monkeypatch.setattr(solvax.parallel, "available_cpus", lambda: 4)
+    monkeypatch.setenv("SLURM_MEM_PER_CPU", "400")
+    assert host() == 1599 * mib  # 4 x 400 MiB less this process's 1 MiB
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", "1000")
+    assert host() == 999 * mib
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (801 * mib, resource.RLIM_INFINITY))
+    assert host() == 800 * mib
