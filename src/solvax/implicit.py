@@ -48,6 +48,7 @@ from typing import Any, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
+from jax.flatten_util import ravel_pytree
 
 from solvax.krylov import gmres
 from solvax.nonlinear import eisenstat_walker_forcing
@@ -529,10 +530,20 @@ def _default_tangent_solve(
     handled); a complex scalar uses the division and requires a holomorphic
     residual.
     """
+    options = dict(rtol=rtol, restart=restart, max_restarts=max_restarts)
+    if jax.tree.structure(y).num_nodes != 1:
+        # A pytree of unknowns: solve on the flat vector.
+        flat, unravel = ravel_pytree(y)
+
+        def ravelled(fn: Callable | None) -> Callable | None:
+            return None if fn is None else lambda u: ravel_pytree(fn(unravel(u)))[0]
+
+        pair = None if precond is None else tuple(map(ravelled, precond))
+        x = _default_tangent_solve(ravelled(g), flat, dense_limit, precond=pair, **options)
+        return unravel(x)
     y = jnp.asarray(y)
     if y.ndim == 0:
         return y / g(jnp.ones_like(y))
-    options = dict(rtol=rtol, restart=restart, max_restarts=max_restarts)
     if jnp.iscomplexobj(y):
         # Solve the real 2n system, valid for any R-linear g (holomorphic or not).
         n = y.size
@@ -555,8 +566,9 @@ def _default_tangent_solve(
         # copies of every intermediate of the linearization.
         _, vjp = jax.vjp(g, jnp.zeros_like(y))
         rows = jnp.eye(y.size, dtype=y.dtype)
-        jac = jax.lax.map(lambda e: vjp(e)[0], rows, batch_size=min(8, y.size))
-        return jnp.linalg.solve(jac, y)
+        row = lambda e: vjp(e.reshape(y.shape))[0].ravel()  # noqa: E731
+        jac = jax.lax.map(row, rows, batch_size=min(8, y.size))
+        return jnp.linalg.solve(jac, y.ravel()).reshape(y.shape)
     if rtol is None:
         rtol = max(1e-10, 100 * float(jnp.finfo(y.dtype).eps))
     m, m_t = (None, None) if precond is None else precond
@@ -610,7 +622,8 @@ def root_solve(
     Args:
         f: function whose root is sought, ``f(x) -> residual`` with the same
             shape as ``x``.
-        x0: initial guess passed to ``solver``.
+        x0: initial guess passed to ``solver``: an array of any shape or a
+            pytree of arrays (the default tangent solves on the flattened vector).
         solver: callable ``solver(f, x0) -> x_root``, e.g. a Newton loop.
             Treated as a black box (never differentiated through), but must
             be traceable by JAX. With ``has_aux=True`` it returns

@@ -854,6 +854,65 @@ def test_root_solve_complex_vector_tangent(dense_limit):
     assert np.allclose(np.asarray(dz), np.asarray(t / (2 * z)), rtol=1e-9)
 
 
+def _shaped_root(p, shape, dtype, **kw):
+    # x + 0.2 A tanh(x) = p c, a contraction, so 200 fixed-point steps reach the root.
+    n = int(np.prod(shape))
+    a = jnp.asarray(np.random.default_rng(1).standard_normal((n, n)) / np.sqrt(n), dtype)
+    c = jnp.linspace(1.0, 2.0, n, dtype=dtype).reshape(shape)
+
+    def f(x):
+        return x + 0.2 * (a @ jnp.tanh(x).ravel()).reshape(shape) - p * c
+
+    def solver(f, x0):
+        return jax.lax.fori_loop(0, 200, lambda _, x: x - f(x), x0)
+
+    return root_solve(f, jnp.zeros(shape, dtype), solver, **kw), a, c
+
+
+@pytest.mark.parametrize("shape", [(3, 4), (4, 4), (2, 2, 2)])
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_root_solve_tangent_of_multidimensional_unknowns(shape, dtype):
+    # Implicit function theorem: dx/dp = (I + 0.2 A diag(sech^2 x))^-1 c, with
+    # the dense default and the GMRES path (dense_limit=0).
+    p = jnp.asarray(0.7, dtype)
+    x, a, c = _shaped_root(p, shape, dtype)
+    jac = np.eye(x.size) + 0.2 * np.asarray(a, float) / np.cosh(np.asarray(x, float).ravel()) ** 2
+    exact = np.linalg.solve(jac, np.asarray(c, float).ravel()).reshape(shape)
+    for limit, tol in ((1024, 1e-12), (0, 1e-9)):  # GMRES stops at rtol 1e-10
+        tol = tol if dtype == jnp.float64 else 1e-4
+        root = lambda q, limit=limit: _shaped_root(q, shape, dtype, dense_limit=limit)[0]  # noqa: E731
+        dx = jax.jvp(root, (p,), (jnp.ones((), dtype),))[1]
+        assert dx.shape == shape and dx.dtype == dtype
+        np.testing.assert_allclose(dx, exact, rtol=tol, atol=tol)
+        loss = lambda q, root=root: jnp.sum(root(q) ** 2)  # noqa: E731
+        grad = jax.jit(jax.grad(loss))(p)
+        np.testing.assert_allclose(grad, 2 * np.sum(np.asarray(x) * exact), rtol=tol)
+        batched = jax.vmap(jax.grad(loss))(jnp.stack([p, 2 * p]))
+        np.testing.assert_allclose(batched[0], grad, rtol=tol)
+
+
+def test_root_solve_tangent_of_a_pytree_unknown():
+    # The (3, 4) problem split into a pytree: same tangent as the array, both paths.
+    p = jnp.asarray(0.7)
+    split = lambda x: {"a": x[0], "b": x[1:]}  # noqa: E731
+    _, a, c = _shaped_root(p, (3, 4), jnp.float64)
+
+    def root(q, limit):
+        def f(t):
+            x = jnp.concatenate([t["a"][None], t["b"]])
+            return split(x + 0.2 * (a @ jnp.tanh(x).ravel()).reshape(3, 4) - q * c)
+
+        x0 = split(jnp.zeros((3, 4)))
+        step = lambda _, t: jax.tree.map(jnp.subtract, t, f(t))  # noqa: E731
+        solver = lambda f, x0: jax.lax.fori_loop(0, 200, step, x0)  # noqa: E731
+        return root_solve(f, x0, solver, dense_limit=limit)
+
+    ref = jax.jvp(lambda q: _shaped_root(q, (3, 4), jnp.float64)[0], (p,), (1.0,))[1]
+    for limit in (1024, 0):
+        dx = jax.jvp(lambda q, limit=limit: root(q, limit), (p,), (1.0,))[1]
+        np.testing.assert_allclose(jnp.concatenate([dx["a"][None], dx["b"]]), ref, rtol=1e-9)
+
+
 def test_root_solve_krylov_tangent_under_vmap_and_jit():
     p = jnp.array([[1.0, 2.0, 3.0], [0.5, 0.7, 0.9]])
 
