@@ -243,7 +243,7 @@ def newton_krylov(
                     adaptive_forcing,
                 )
             else:
-                current_forcing = jnp.full_like(residual_norm, linear_rtol)
+                current_forcing = jnp.full_like(residual_norm, linear_rtol, residual_norm.dtype)
 
             linear_solution = gmres(
                 jvp,
@@ -279,7 +279,7 @@ def newton_krylov(
                     theta, eta = 0.5 * theta, 1 - 0.5 * (1 - eta)
                     return theta, eta, k + 1, norm(residual_fn(trial(theta)))
 
-                one = jnp.ones_like(residual_norm)
+                one = jnp.ones_like(residual_norm, residual_norm.dtype)
                 theta, eta, _, trial_norm = jax.lax.while_loop(
                     failing, halve,
                     (one, current_forcing, jnp.zeros_like(one, jnp.int32),
@@ -320,7 +320,7 @@ def newton_krylov(
     initial = (
         x0,
         residual_norm0,
-        jnp.full_like(residual_norm0, linear_rtol),
+        jnp.full_like(residual_norm0, linear_rtol, residual_norm0.dtype),
         jnp.zeros_like(residual_norm0, jnp.int32),
         jnp.zeros_like(residual_norm0, jnp.int32),
         jnp.ones_like(residual_norm0, bool),

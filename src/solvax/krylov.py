@@ -198,7 +198,7 @@ def _array_norm(value: jax.Array) -> jax.Array:
 
 
 def _tree_basis(value: PyTree, size: int) -> PyTree:
-    return jax.tree.map(lambda x: jnp.zeros_like(x, shape=(size, *x.shape)), value)
+    return jax.tree.map(lambda x: jnp.zeros_like(x, x.dtype, shape=(size, *x.shape)), value)
 
 
 def _tree_basis_dot(
@@ -272,7 +272,7 @@ def _filled_cgs(V: jax.Array, w: jax.Array, rows: jax.Array):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
         return lax.dynamic_update_slice_in_dim(h, jnp.conj(block) @ w, i * c, 0)
 
-    h = lax.fori_loop(0, chunks, project, jnp.zeros_like(w, shape=(V.shape[0],)))
+    h = lax.fori_loop(0, chunks, project, jnp.zeros_like(w, w.dtype, shape=(V.shape[0],)))
 
     def subtract(i, w):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
@@ -348,7 +348,7 @@ def _fgmres_cycle(
     # the basis is padded to whole chunks (rows past m stay zero).
     partial = not fixed_work and m + 1 > 2 * _ORTHO_CHUNK
     rows = -(-(m + 1) // _ORTHO_CHUNK) * _ORTHO_CHUNK if partial else m + 1
-    zeros = functools.partial(jnp.zeros_like, r0)  # typed like r0 inside shard_map
+    zeros = functools.partial(jnp.zeros_like, r0, dtype)  # typed like r0 inside shard_map
     V = zeros(shape=(rows, n)).at[0].set(r0 / beta_safe)
     Z = zeros(shape=(m if store_z else 0, n))
     H = zeros(shape=(m + 1, m))  # Hessenberg (Arnoldi relation)
@@ -712,7 +712,7 @@ def _pytree_fgmres_cycle(
     )
     zeros = functools.partial(jnp.zeros_like, beta, dtype)  # typed like beta in shard_map
     triangular = zeros(shape=(restart, restart))
-    cosines = jnp.zeros_like(beta, shape=(restart,))
+    cosines = jnp.zeros_like(beta, jnp.real(beta).dtype, shape=(restart,))
     sines = zeros(shape=(restart,))
     rotated_rhs = zeros(shape=(restart + 1,)).at[0].set(beta)
 
@@ -1076,7 +1076,7 @@ def _gcrot_impl(
     tol = jnp.maximum(atol, rtol * _array_norm(b))
 
     if recycle is None:
-        C = U = jnp.zeros_like(b, shape=(n, k))
+        C = U = jnp.zeros_like(b, dtype, shape=(n, k))
         fill = jnp.zeros_like(b, jnp.int32, shape=())
         drift = jnp.zeros_like(b, jnp.real(b).dtype, shape=())
     else:
