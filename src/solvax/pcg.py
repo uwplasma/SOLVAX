@@ -231,7 +231,7 @@ def _single_reduction_pcg(
         )
 
     initial = (
-        jnp.int32(0),
+        jnp.zeros_like(residual_norm0, jnp.int32),
         x0,
         residual0,
         z0,
@@ -415,7 +415,7 @@ def pcg(
         )
 
     initial = (
-        jnp.int32(0),
+        jnp.zeros_like(residual_norm0, jnp.int32),
         x0,
         residual0,
         z0,
