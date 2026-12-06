@@ -61,6 +61,8 @@ def volume_biot_savart(
     )[:, None]
     core2 = jnp.asarray(core_length, dtype) ** 2
     m = points.shape[0]
+    if m == 0:
+        return points
     size = m if batch_size is None else max(1, min(int(batch_size), m))
     count = -(-m // size)
     padded = jnp.concatenate([points, jnp.zeros((count * size - m, 3), dtype)])

@@ -94,6 +94,14 @@ def test_batched_equals_one_batch():
     np.testing.assert_allclose(lanes(points.reshape(1, -1, 3))[0], one, rtol=1e-13)
 
 
+def test_empty_points_without_batching():
+    points, centres, current, volumes = _random(m=0)
+    field = jax.jit(solvax.volume_biot_savart, static_argnames="batch_size")
+    result = field(points.astype(jnp.float32), centres, current, volumes, batch_size=None)
+    assert result.shape == (0, 3)
+    assert result.dtype == centres.dtype
+
+
 def test_gradient_matches_central_differences():
     points, centres, current, volumes = _random()
     weights = jax.random.normal(jax.random.PRNGKey(1), points.shape)
