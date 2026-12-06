@@ -12,6 +12,7 @@ from solvax import (
     PAIRS,
     RK4_2,
     PIController,
+    erk_dense,
     erk_integrate,
     erk_step,
     error_norm,
@@ -169,3 +170,22 @@ def test_stage_values_are_stored_on_cpu_only(monkeypatch):
     stored = jax.jit(run)(y)
     monkeypatch.setattr(ode, "_store_on_cpu", lambda k: k)
     np.testing.assert_array_equal(stored, jax.jit(run)(y))
+
+
+def test_dense_output_of_dopri8_converges_at_sixth_order_and_ends_on_the_step():
+    errors = []
+    for h in (0.5, 0.25):
+        y_new, _, ks = erk_step(oscillator, 0.0, Y0, h, ode.DOPRI8_7, stages=True)
+        np.testing.assert_allclose(erk_dense(ode.DOPRI8_7, Y0, h, ks, 1.0), y_new, atol=1e-14)
+        np.testing.assert_allclose(erk_dense(ode.DOPRI8_7, Y0, h, ks, 0.0), Y0, atol=0)
+        mid = erk_dense(ode.DOPRI8_7, Y0, h, ks, 0.4)
+        errors.append(float(jnp.abs(mid - exact(0.4 * h)).max()))
+    assert np.log2(errors[0] / errors[1]) == pytest.approx(6, abs=0.3)
+    assert errors[1] < 1e-9
+
+
+def test_dense_output_needs_a_tableau_that_has_it():
+    _, _, ks = erk_step(oscillator, 0.0, Y0, 0.1, RK4_2, stages=True)
+    assert ks.shape == (4, 2)
+    with pytest.raises(ValueError, match="no dense output"):
+        erk_dense(RK4_2, Y0, 0.1, ks, 0.5)
