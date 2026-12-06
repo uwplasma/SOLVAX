@@ -189,3 +189,29 @@ def test_dense_output_needs_a_tableau_that_has_it():
     assert ks.shape == (4, 2)
     with pytest.raises(ValueError, match="no dense output"):
         erk_dense(RK4_2, Y0, 0.1, ks, 0.5)
+
+
+@pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
+def test_rolled_stage_loop_matches_the_unrolled_stages(pair):
+    def f(t, y):
+        return jnp.stack([y[1], -y[0] * (1 + t)])
+
+    y = jnp.array([1.0, 0.3])
+    for got, want in zip(
+        erk_step(f, 0.1, y, 0.3, pair, stages=True, unroll=False),
+        erk_step(f, 0.1, y, 0.3, pair, stages=True),
+        strict=True,
+    ):
+        np.testing.assert_allclose(got, want, atol=1e-15)
+    k1 = f(0.1, y)
+    np.testing.assert_allclose(
+        erk_step(f, 0.1, y, 0.3, pair, k1=k1, unroll=False)[2],
+        erk_step(f, 0.1, y, 0.3, pair, k1=k1)[2],
+        atol=1e-15,
+    )
+    half = {"project": lambda x: x * 0.5}
+    np.testing.assert_allclose(
+        erk_step(f, 0.1, y, 0.3, pair, unroll=False, **half)[0],
+        erk_step(f, 0.1, y, 0.3, pair, **half)[0],
+        atol=1e-15,
+    )

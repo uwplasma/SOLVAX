@@ -243,6 +243,26 @@ def _store_on_cpu(k: Any) -> Any:
     )
 
 
+def _rolled_stages(f, t, y, h, pair, k1, proj):
+    """The stage values stacked along a new first axis, from a loop over the stages."""
+    n = len(pair.b)
+    # the last row of an FSAL pair is b, so its stage is f at the new state
+    rows = jnp.asarray([row + (0.0,) * (n - len(row)) for row in pair.a])
+    nodes = jnp.asarray(pair.c)
+    first = f(t, y) if k1 is None else k1
+    empty = jax.tree.map(lambda k: jnp.zeros((n, *jnp.shape(k)), jnp.result_type(k)), first)
+    ks = jax.tree.map(lambda e, k: e.at[0].set(k), empty, first)
+
+    def stage(i, ks):
+        def state(y0, k):
+            return y0 + h * jnp.tensordot(rows[i - 1].astype(k.dtype), k, axes=1)
+
+        yi = jax.tree.map(state, y, ks)
+        return jax.tree.map(lambda k, v: k.at[i].set(v), ks, f(t + nodes[i] * h, proj(yi)))
+
+    return jax.lax.fori_loop(1, n, stage, ks)
+
+
 def erk_step(
     f: Callable[[Any, Any], Any],
     t: Any,
@@ -252,6 +272,7 @@ def erk_step(
     k1: Any | None = None,
     project: Callable[[Any], Any] | None = None,
     stages: bool = False,
+    unroll: bool = True,
 ) -> tuple[Any, Any, Any]:
     """One embedded explicit RK step.
 
@@ -271,6 +292,9 @@ def erk_step(
         project: Optional map applied to each intermediate stage state before ``f`` is
             evaluated there; None means identity.
         stages: Return all the stage values instead of the last one.
+        unroll: Write the stages one after another (the default). Otherwise a loop over the
+            stages traces ``f`` once instead of once per stage, which compiles several times faster
+            for an expensive ``f``; the stage values are the same to rounding.
 
     Returns:
         Tuple ``(y_new, err, k_last)``: the state at ``t + h``, the local-error estimate,
@@ -278,6 +302,15 @@ def erk_step(
     """
 
     proj = project if project is not None else (lambda x: x)
+    if not unroll:
+        ks = _rolled_stages(f, t, y, h, pair, k1, proj)
+
+        def weigh(w):
+            return jax.tree.map(lambda k: h * jnp.tensordot(jnp.asarray(w, k.dtype), k, axes=1), ks)
+
+        y_new = jax.tree.map(lambda y0, d: y0 + d, y, weigh(pair.b))
+        err = weigh(pair.e)
+        return y_new, err, ks if stages else jax.tree.map(lambda k: k[-1], ks)
     rows = pair.a[:-1] if pair.fsal else pair.a
     ks = [_store_on_cpu(f(t, y) if k1 is None else k1)]
     for row, ci in zip(rows, pair.c[1:], strict=False):
