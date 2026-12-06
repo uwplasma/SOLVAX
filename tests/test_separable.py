@@ -855,3 +855,36 @@ def test_schur_singular_pressure_reports_a_net_source_and_rejects_bad_shifts():
     rhs = jnp.asarray(np.random.default_rng(33).standard_normal((5, 4)))
     q, info = bad.solve_exact(rhs - rhs.mean(), gradient, divergence, helmholtz)
     assert not bool(info.converged)
+
+
+class _OtherOrders:
+    """``jax.numpy`` with ``sum`` added left to right and ``abs`` reversing its argument: the
+    compatibility test's two sums reduced in opposite orders, as a GPU may reduce them."""
+
+    def __getattr__(self, name):
+        return getattr(jnp, name)
+
+    @staticmethod
+    def sum(x):
+        return functools.reduce(lambda a, b: a + b, list(jnp.ravel(x)))
+
+    @staticmethod
+    def abs(x):
+        return jnp.flip(jnp.abs(x))
+
+
+def test_defect_rtol_of_one_holds_for_any_reduction_order(monkeypatch):
+    # r = (e, e, e, 1), e = 2^-53: left to right |sum r| = 1 + 2^-51, reversed sum |r| = 1, so
+    # |sum r| <= 1.0 sum |r| failed and a converged solve came back NaN (an A100 did this).
+    e = 2.0**-53
+    op = sx.flux_form_operator([np.full(4, 0.25)], [("neumann", "neumann")], 1.0, 0.0, 1.0)
+    rhs = jnp.array([e, e, e, 1.0])
+    monkeypatch.setattr(sx.separable, "jnp", _OtherOrders())
+    for sign in (1.0, -1.0):
+        x, info = op.solve(sign * rhs, defect_rtol=1.0)
+        assert bool(info.converged) and np.isfinite(x).all()
+    # below one the test is a test: a one-signed source is a net source, refused
+    x, info = op.solve(rhs, defect_rtol=0.5)
+    assert not bool(info.converged) and np.isnan(x).all() and float(info.defect) > 0.0
+    x, info = op.solve(rhs.at[0].set(jnp.nan), defect_rtol=1.0)
+    assert not bool(info.converged) and np.isnan(x).all()

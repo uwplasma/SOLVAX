@@ -287,6 +287,9 @@ def _spd_solve(
     eps = jnp.finfo(rhs.dtype).eps
     rtol = (1.0e-11 if rhs.dtype == jnp.float64 else 1.0e-5) if rtol is None else rtol
     defect_rtol = jnp.sqrt(eps) if defect_rtol is None else defect_rtol
+    # |sum r| <= sum |r| is exact, but the two sums may be reduced in different orders (a GPU
+    # does) and then a one-signed r fails it by an ulp: at defect_rtol >= 1 nothing is tested.
+    defect_rtol = jnp.where(defect_rtol >= 1.0, jnp.finfo(rhs.dtype).max, defect_rtol)
     total = jnp.sum(volumes)
     if singular:
         alpha, base, inner = lax.stop_gradient(scale), operator, precondition
@@ -460,8 +463,8 @@ class FluxFormOperator(eqx.Module):
         PCG from ``x0`` (zero by default; the tangent and adjoint solves start from zero) to
         ``rtol`` of ``rhs`` (default 1e-11 in float64, 1e-5 otherwise). Unconverged, a
         nonpositive coefficient, a nonfinite value or, singular, a right-hand side whose volume
-        mean exceeds ``defect_rtol`` of its absolute sum (default sqrt(eps)): NaN value and NaN
-        derivatives in every input.
+        mean exceeds ``defect_rtol`` of its absolute sum (default sqrt(eps); 1 or more tests
+        nothing): NaN value and NaN derivatives in every input.
         """
         pre, g = lax.stop_gradient(self.preconditioner), self.conductances()
         volumes = pre.volumes
