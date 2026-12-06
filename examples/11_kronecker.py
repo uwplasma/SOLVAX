@@ -29,7 +29,11 @@ K = jnp.asarray(np.kron(A, B))  # the assembled (na nb) x (na nb) operator
 # Matvec without forming K.
 op = sx.KroneckerOperator(jnp.asarray(A), jnp.asarray(B))
 v = jnp.asarray(rng.standard_normal(na * nb))
-print("KroneckerOperator matvec matches jnp.kron:", bool(jnp.allclose(op(v), K @ v, atol=1e-10)), flush=True)
+print(
+    "KroneckerOperator matvec matches jnp.kron:",
+    bool(jnp.allclose(op(v), K @ v, atol=1e-10)),
+    flush=True,
+)
 
 # Recover the factors and build the inverse preconditioner.
 A_fac, B_fac = sx.nearest_kronecker(K, na, nb)

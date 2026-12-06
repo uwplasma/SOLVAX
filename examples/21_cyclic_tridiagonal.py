@@ -37,7 +37,11 @@ dense = (np.diag(np.asarray(diag))
 dense[0, -1] = float(lower[0])
 dense[-1, 0] = float(upper[-1])
 reference = np.linalg.solve(dense, np.asarray(rhs))
-print("matches dense periodic solve:", bool(np.allclose(np.asarray(x), reference, atol=1e-10)), flush=True)
+print(
+    "matches dense periodic solve:",
+    bool(np.allclose(np.asarray(x), reference, atol=1e-10)),
+    flush=True,
+)
 
 # Same fused/Thomas backend selection as the non-periodic solve.
 x_thomas = sx.cyclic_tridiagonal_solve(lower, diag, upper, rhs, method="thomas")

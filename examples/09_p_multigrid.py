@@ -68,5 +68,11 @@ b = jnp.ones(n_f)
 opts = dict(restart=40, rtol=1e-10, max_restarts=60)
 plain = sx.gmres(matvec_f, b, **opts)
 mg = sx.gmres(matvec_f, b, precond=precond, **opts)
-print(f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}", flush=True)
-print(f"V-cycle           : iters={int(mg.iterations):3d} converged={bool(mg.converged)}", flush=True)
+print(
+    f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}",
+    flush=True,
+)
+print(
+    f"V-cycle           : iters={int(mg.iterations):3d} converged={bool(mg.converged)}",
+    flush=True,
+)

@@ -26,7 +26,10 @@ lu = sx.SpluFactorization(A)
 x1 = lu.solve(b)
 x2 = lu.solve(2.0 * b)
 print(f"reused factorization residual: {np.linalg.norm(A @ np.asarray(x1) - b):.2e}", flush=True)
-print(f"linearity check (x2 == 2 x1) : {np.allclose(np.asarray(x2), 2.0 * np.asarray(x1))}", flush=True)
+print(
+    f"linearity check (x2 == 2 x1) : {np.allclose(np.asarray(x2), 2.0 * np.asarray(x1))}",
+    flush=True,
+)
 
 # One-shot convenience wrapper.
 x = sx.splu_solve(A, b)

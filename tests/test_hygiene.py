@@ -91,7 +91,9 @@ def test_prose_is_clean():
             parts = [
                 (node.body[0].lineno - 1, doc, True)
                 for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                if isinstance(
+                    node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+                )
                 and (doc := ast.get_docstring(node, clean=True))
             ]
         else:
@@ -107,7 +109,9 @@ def test_prose_is_clean():
                     issue = "em dash"
                 elif EXCLAMATION.search(line):
                     issue = "exclamation mark"
-                elif any(match.end() > len(prefix) for match in GERUND_TAIL.finditer(prefix + line)):
+                elif any(
+                    match.end() > len(prefix) for match in GERUND_TAIL.finditer(prefix + line)
+                ):
                     issue = "trailing gerund phrase"
                 if issue:
                     bad.append(f"{rel}:{offset + lineno}: {issue}")

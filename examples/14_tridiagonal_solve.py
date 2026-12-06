@@ -38,7 +38,11 @@ A = (np.diag(np.asarray(diag)[:, c])
      + np.diag(np.asarray(upper)[:-1, c], 1)
      + np.diag(np.asarray(lower)[1:, c], -1))
 x_ref = np.linalg.solve(A, np.asarray(rhs)[:, c, f])
-print("matches dense reference:", np.allclose(np.asarray(x)[:, c, f], x_ref, atol=1e-10), flush=True)
+print(
+    "matches dense reference:",
+    np.allclose(np.asarray(x)[:, c, f], x_ref, atol=1e-10),
+    flush=True,
+)
 
 # The Thomas path is bitwise reproducible; the fused path agrees to roundoff.
 x_thomas = sx.tridiagonal_solve(lower, diag, upper, rhs, method="thomas")

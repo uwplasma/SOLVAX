@@ -94,7 +94,10 @@ for nu in COLLISION_RATES:
         ))(rhs)
         base = gb if base is None else base
         drift = float(jnp.max(jnp.abs(gb - base)))
-        print(f"  source cotangent drift at w={w:<3}: {drift:.2e}  (exact at every window)", flush=True)
+        print(
+            f"  source cotangent drift at w={w:<3}: {drift:.2e}  (exact at every window)",
+            flush=True,
+        )
 
     # --- the parameter gradient converges ------------------------------
     print(f"  {'w':>4}  {'relative gradient error':>24}", flush=True)

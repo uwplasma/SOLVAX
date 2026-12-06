@@ -72,6 +72,9 @@ smoother = sx.line_smoother(matvec, [x_line_solve, y_line_solve], omega=0.8, swe
 opts = dict(restart=40, rtol=1e-10, max_restarts=40)
 plain = sx.gmres(matvec, b, **opts)
 smoothed = sx.gmres(matvec, b, precond=smoother, **opts)
-print(f"no preconditioner    : iters={int(plain.iterations):3d} converged={bool(plain.converged)}", flush=True)
+print(
+    f"no preconditioner    : iters={int(plain.iterations):3d} converged={bool(plain.converged)}",
+    flush=True,
+)
 print(f"line smoother (x, y) : iters={int(smoothed.iterations):3d} "
       f"converged={bool(smoothed.converged)}", flush=True)

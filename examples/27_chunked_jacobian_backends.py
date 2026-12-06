@@ -17,7 +17,6 @@ from solvax.autodiff import (
     default_backend,
 )
 
-
 N_PARAMS = 128
 CHUNK_SIZES = (4, 16, 64, None)
 COMPARE_CHUNK_SIZE = 16

@@ -44,6 +44,15 @@ plain = sx.gmres(matvec, b, **opts)
 point = sx.gmres(matvec, b, precond=sx.jacobi(jnp.diag(A)), **opts)
 block = sx.gmres(matvec, b, precond=sx.block_jacobi(blocks), **opts)
 
-print(f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}", flush=True)
-print(f"point Jacobi      : iters={int(point.iterations):3d} converged={bool(point.converged)}", flush=True)
-print(f"block Jacobi      : iters={int(block.iterations):3d} converged={bool(block.converged)}", flush=True)
+print(
+    f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}",
+    flush=True,
+)
+print(
+    f"point Jacobi      : iters={int(point.iterations):3d} converged={bool(point.converged)}",
+    flush=True,
+)
+print(
+    f"block Jacobi      : iters={int(block.iterations):3d} converged={bool(block.converged)}",
+    flush=True,
+)
