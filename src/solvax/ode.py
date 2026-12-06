@@ -257,8 +257,8 @@ def erk_step(
 
     Returns ``(y_new, err, k_last)``, or with ``stages`` ``(y_new, err, ks)`` where ``ks``
     stacks every stage (the input of ``erk_dense``) and ``ks[-1]`` is ``k_last``.
-    ``err`` is the embedded local-error estimate with the structure of ``y``. ``k_last`` is ``f(t + h, y_new)`` for
-    an FSAL pair (pass it back as ``k1``) and the last stage otherwise.
+    ``err`` is the embedded local-error estimate with the structure of ``y``. ``k_last`` is
+    ``f(t + h, y_new)`` for an FSAL pair (pass it back as ``k1``) and the last stage otherwise.
     ``project`` is applied to every stage state, never to ``y_new``.
 
     Args:
