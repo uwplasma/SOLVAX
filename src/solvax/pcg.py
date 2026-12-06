@@ -464,6 +464,7 @@ def pcg_linear_solve(
     transpose_rtol: float | None = None,
     transpose_atol: float | None = None,
     transpose_max_steps: int | None = None,
+    nan_on_failure: bool = False,
 ) -> PCGSolution:
     """Implicitly differentiable PCG with retained forward diagnostics.
 
@@ -478,7 +479,7 @@ def pcg_linear_solve(
         matvec: Hermitian positive-definite operator on pytrees shaped like ``b``.
         b: right-hand-side pytree.
         x0: optional initial guess of the primal solve (the transpose solve
-            always starts from zero).
+            always starts from zero). It carries no derivative.
         precond: optional primal preconditioner.
         rtol: primal relative tolerance, as in :func:`pcg`.
         atol: primal absolute tolerance.
@@ -490,6 +491,11 @@ def pcg_linear_solve(
         transpose_atol: transpose-solve ``atol``; defaults to ``atol``.
         transpose_max_steps: transpose-solve ``max_steps``; defaults to
             ``max_steps``.
+        nan_on_failure: ``x`` is NaN where its solve did not converge, and so are its
+            tangents and cotangents where theirs did not. The mask is applied inside the
+            solves: one applied outside from the diagnostics batches ``x`` under
+            ``jax.jacfwd``, since ``jax.lax.custom_linear_solve`` batches its auxiliary
+            outputs under ``jax.vmap`` even when no input is batched.
 
     Returns:
         :class:`PCGSolution` of the primal solve; derivatives of ``x`` with respect
@@ -500,6 +506,13 @@ def pcg_linear_solve(
     adjoint_rtol = rtol if transpose_rtol is None else transpose_rtol
     adjoint_atol = atol if transpose_atol is None else transpose_atol
     adjoint_steps = max_steps if transpose_max_steps is None else transpose_max_steps
+    # A tangent on the start alone would reach custom_linear_solve's JVP rule as a symbolic zero
+    # right-hand side, which it cannot bind; the implicit derivative never reads the start.
+    x0 = jax.lax.stop_gradient(x0)
+
+    def masked(solution: PCGSolution, failed: jax.Array) -> PyTree:
+        nan = jnp.where(failed, jnp.nan, 1.0)
+        return jax.tree.map(lambda leaf: leaf * nan, solution.x)
 
     def solve(operator: MatVec, value: PyTree):
         solution = pcg(
@@ -512,7 +525,8 @@ def pcg_linear_solve(
             max_steps=max_steps,
             single_reduction=single_reduction,
         )
-        return solution.x, _diagnostics(solution)
+        x = masked(solution, ~solution.converged) if nan_on_failure else solution.x
+        return x, _diagnostics(solution)
 
     def transpose_solve(operator: MatVec, value: PyTree):
         solution = pcg(
@@ -525,8 +539,8 @@ def pcg_linear_solve(
             single_reduction=single_reduction,
         )
         # A nonfinite cotangent must reach the leaves as NaN, not be absorbed as a zero gradient.
-        nan = jnp.where(solution.status == NONFINITE, jnp.nan, 1.0)
-        return jax.tree.map(lambda leaf: leaf * nan, solution.x), _diagnostics(solution)
+        failed = ~solution.converged if nan_on_failure else solution.status == NONFINITE
+        return masked(solution, failed), _diagnostics(solution)
 
     x, diagnostics = jax.lax.custom_linear_solve(
         matvec,

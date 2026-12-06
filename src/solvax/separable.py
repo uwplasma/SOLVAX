@@ -297,17 +297,21 @@ def _spd_solve(
         def precondition(r):
             return inner(r) + jnp.sum(r) / (alpha * total)
 
+    # The solve masks ``x`` by its own convergence. Masked here by the diagnostics, ``x`` would be
+    # batched under ``jax.jacfwd``: ``custom_linear_solve`` batches its auxiliary outputs.
     result = pcg_linear_solve(
-        operator, rhs, x0=x0, precond=precondition, rtol=rtol, max_steps=max_steps
+        operator, rhs, x0=x0, precond=precondition, rtol=rtol, max_steps=max_steps,
+        nan_on_failure=True,
     )
-    x, ok = result.x, valid & result.converged & jnp.isfinite(result.residual_norm)
+    x, checked = result.x, valid
     defect = jnp.sum(rhs) / total if singular else jnp.zeros((), rhs.dtype)
     if singular:
         x = x - jnp.sum(volumes * x) / total
-        ok = ok & (jnp.abs(jnp.sum(rhs)) <= defect_rtol * jnp.sum(jnp.abs(rhs)))
+        checked = checked & (jnp.abs(jnp.sum(rhs)) <= defect_rtol * jnp.sum(jnp.abs(rhs)))
     # NaN value and NaN derivatives in every input, closed-over leaves included: the factor's
     # derivative is NaN and the adjoint solve carries it (not a silent zero gradient).
-    x = x * jnp.where(ok, 1.0, jnp.nan)
+    x = x * jnp.where(checked, 1.0, jnp.nan)
+    ok = checked & result.converged
     return x, SpdSolveInfo(
         ok, result.iterations, result.relative_residual_norm, result.status, defect
     )
