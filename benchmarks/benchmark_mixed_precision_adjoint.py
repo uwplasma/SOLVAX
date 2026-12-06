@@ -4,12 +4,12 @@ Measures the two claims behind ``mixed_precision_block_thomas(implicit_adjoint=T
 
 1. **Accuracy.** The gradient computed with float32 factors + working-precision
    refinement matches the exact float64 gradient to working precision, across a
-   conditioning sweep — the gradient inherits the *refined forward error*, not
+   conditioning sweep, the gradient inherits the *refined forward error*, not
    the factorization precision. The bare (``refine_steps=0``) gradient shows
    what the factor precision alone would give.
 2. **Cost.** The custom-VJP backward is refinement sweeps on the transposed
-   factors — no differentiation through the factorization, no taped refinement
-   loop — measured as compiled reverse-mode temp memory and warm wall time
+   factors, no differentiation through the factorization, no taped refinement
+   loop, measured as compiled reverse-mode temp memory and warm wall time
    against the default unrolled path.
 
 Deterministic and JSON-serializable for the reproducibility package.

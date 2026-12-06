@@ -39,19 +39,19 @@ Structure exploited per container:
 
       y = S^{-1} (C A^{-1} r_x - r_y),    x = A^{-1} (r_x - B y),
 
-  which is exactly ``K^{-1}`` when ``A^{-1}`` is exact — so a
+  which is exactly ``K^{-1}`` when ``A^{-1}`` is exact, so a
   preconditioner built for the physics block preconditions the
   constrained system.
 
 References
 ----------
 - M. Benzi, G. H. Golub & J. Liesen, "Numerical solution of saddle point
-  problems", Acta Numerica 14, 1 (2005) — block preconditioners and Schur
+  problems", Acta Numerica 14, 1 (2005), block preconditioners and Schur
   complement methods for bordered/KKT systems.
 - C. F. Van Loan, "The ubiquitous Kronecker product", J. Comput. Appl.
-  Math. 123, 85 (2000) — the vec/reshape identity.
+  Math. 123, 85 (2000), the vec/reshape identity.
 - Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM
-  (2003), chapter 9 — preconditioned Krylov methods with matrix-free
+  (2003), chapter 9, preconditioned Krylov methods with matrix-free
   operators.
 """
 
@@ -108,7 +108,7 @@ class _LinearOperator(eqx.Module):
         """Assemble the dense matrix by applying the operator to identity columns.
 
         Costs ``n_in`` operator applications (one vmapped batch) and
-        ``O(n_out * n_in)`` memory — intended for small sizes, testing, and
+        ``O(n_out * n_in)`` memory, intended for small sizes, testing, and
         building coarse/direct preconditioners, not production solves.
 
         Returns:
@@ -146,7 +146,7 @@ class MatrixFreeOperator(_LinearOperator):
         ``op.T.T`` is free). Otherwise the transpose is derived with
         :func:`jax.linear_transpose`: each application then costs roughly
         one forward evaluation of ``apply`` (its jaxpr is transposed rule
-        by rule), plus a re-trace per call outside ``jit`` — supply an
+        by rule), plus a re-trace per call outside ``jit``, supply an
         explicit ``transpose_apply`` when the adjoint is hot.
 
         Returns:
@@ -204,7 +204,7 @@ class SumOperator(_LinearOperator):
 
         Plain callables (no ``.T`` of their own) are wrapped in
         :class:`MatrixFreeOperator` with this operator's shape and
-        transposed via :func:`jax.linear_transpose` — see
+        transposed via :func:`jax.linear_transpose`, see
         :attr:`MatrixFreeOperator.T` for the cost.
         """
         shape = self.shape
@@ -230,7 +230,7 @@ class KroneckerOperator(_LinearOperator):
     assembled ``(pr) x (qs)`` matrix.
 
     Attributes:
-        a: left factor — an operator (anything with ``matvec``-style
+        a: left factor, an operator (anything with ``matvec``-style
             ``__call__``, ``shape``, ``.T``) or a dense matrix. Wrap plain
             callables in :class:`MatrixFreeOperator`.
         b: right factor, same protocol as ``a``.
@@ -259,7 +259,7 @@ class KroneckerOperator(_LinearOperator):
         return KroneckerOperator(_transpose(self.a), _transpose(self.b))
 
     def materialize(self) -> jax.Array:
-        """Assemble the dense product with :func:`jnp.kron` — small sizes only.
+        """Assemble the dense product with :func:`jnp.kron`, small sizes only.
 
         Returns:
             Dense matrix of shape ``(p * r, q * s)``.
@@ -275,7 +275,7 @@ class BlockTridiagonalOperator(_LinearOperator):
     slices (no Python loop over blocks). The band layout matches
     ``solvax.direct``: ``lower[0]`` and ``upper[-1]`` are carried but
     ignored, so :meth:`to_blocks` feeds
-    :func:`solvax.direct.block_thomas_factor` unchanged — the natural
+    :func:`solvax.direct.block_thomas_factor` unchanged, the natural
     direct preconditioner for this operator.
 
     Attributes:
@@ -337,7 +337,7 @@ class BlockTridiagonalOperator(_LinearOperator):
         return (self.lower, self.diag, self.upper)
 
     def materialize(self) -> jax.Array:
-        """Assemble the dense ``(n_blocks m) x (n_blocks m)`` matrix — small sizes only.
+        """Assemble the dense ``(n_blocks m) x (n_blocks m)`` matrix, small sizes only.
 
         Returns:
             Dense matrix with the three block bands scattered in place.
@@ -355,14 +355,14 @@ class BorderedOperator(_LinearOperator):
     """The bordered (KKT-like) operator ``[[A, B], [C, 0]]``.
 
     Acts on the concatenated vector ``[x, y]`` as
-    ``[A x + B y, C x]`` — the structure of a physics block ``A``
+    ``[A x + B y, C x]``, the structure of a physics block ``A``
     augmented with constraint rows ``C`` and source/coupling columns
     ``B`` (Benzi, Golub & Liesen 2005). Pair with
     :func:`schur_projected_precond` to recycle a preconditioner for ``A``
     on the full constrained system.
 
     Attributes:
-        a: the ``(n, n)`` principal block — an operator or dense matrix
+        a: the ``(n, n)`` principal block, an operator or dense matrix
             (wrap plain callables in :class:`MatrixFreeOperator`).
         b_cols: border columns ``B``, shape ``(n, p)``.
         c_rows: border rows ``C``, shape ``(q, n)``.
@@ -400,7 +400,7 @@ class BorderedOperator(_LinearOperator):
         return BorderedOperator(_transpose(self.a), self.c_rows.T, self.b_cols.T)
 
     def materialize(self) -> jax.Array:
-        """Assemble the dense bordered matrix — small sizes only.
+        """Assemble the dense bordered matrix, small sizes only.
 
         Returns:
             Dense matrix ``[[A, B], [C, 0]]``.
@@ -445,7 +445,7 @@ def schur_projected_precond(
         a_inv: callable ``r -> A^{-1} r`` (approximate is fine) on flat
             ``(n,)`` arrays; must be linear and pure JAX.
         b_cols: border columns ``B``, shape ``(n, p)``.
-        c_rows: border rows ``C``, shape ``(p, n)`` — the Schur complement
+        c_rows: border rows ``C``, shape ``(p, n)``, the Schur complement
             must be square.
         d_block: optional border-border block ``D``, shape ``(p, p)``; when
             ``None`` (default) the border is the pure ``[[A, B], [C, 0]]``

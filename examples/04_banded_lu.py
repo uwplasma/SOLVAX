@@ -14,6 +14,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Factoring the banded matrix on {jax.default_backend()}", flush=True)
+
 jax.config.update("jax_enable_x64", True)
 
 n, lower_bw, upper_bw = 128, 2, 1  # matrix size and sub/super bandwidths
@@ -26,7 +28,7 @@ bands[upper_bw] = 6.0 + rng.random(n)  # dominant main diagonal
 bands = jnp.asarray(bands)
 
 factors = sx.lu_factor_banded(bands, lower_bw, upper_bw)
-print("pivots clamped by static pivoting:", int(factors.n_clamped))
+print("pivots clamped by static pivoting:", int(factors.n_clamped), flush=True)
 
 # One factorization, several right-hand sides (a single vector and a block).
 b1 = jnp.asarray(rng.standard_normal(n))
@@ -37,12 +39,12 @@ x2 = sx.lu_solve_banded(factors, b2)
 # banded_matvec applies A without densifying — check the residuals.
 r1 = sx.banded_matvec(bands, lower_bw, upper_bw, x1) - b1
 r2 = sx.banded_matvec(bands, lower_bw, upper_bw, x2) - b2
-print(f"||A x1 - b1|| = {float(jnp.linalg.norm(r1)):.2e}")
-print(f"||A x2 - b2|| = {float(jnp.linalg.norm(r2)):.2e}")
+print(f"||A x1 - b1|| = {float(jnp.linalg.norm(r1)):.2e}", flush=True)
+print(f"||A x2 - b2|| = {float(jnp.linalg.norm(r2)):.2e}", flush=True)
 
 # Differentiable end to end: gradient of a solve-based loss w.r.t. the bands.
 def loss(ab):
     x = sx.lu_solve_banded(sx.lu_factor_banded(ab, lower_bw, upper_bw), b1)
     return jnp.sum(x**2)
 
-print("gradient norm w.r.t. bands:", float(jnp.linalg.norm(jax.grad(loss)(bands))))
+print("gradient norm w.r.t. bands:", float(jnp.linalg.norm(jax.grad(loss)(bands))), flush=True)

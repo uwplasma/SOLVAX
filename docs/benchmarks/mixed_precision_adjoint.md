@@ -1,8 +1,8 @@
 # Mixed-precision amortized adjoint
 
 What it measures: the gradient accuracy and backward cost of the implicit
-derivative of `mixed_precision_block_thomas` (now the default) — float32 factors
-reused (transposed) for the adjoint refinement — against the previous
+derivative of `mixed_precision_block_thomas` (now the default) (float32 factors
+reused (transposed) for the adjoint refinement) against the previous
 unrolled differentiation of the refinement loop and against the bare
 low-precision gradient. The recorded "unrolled" columns are from before the
 implicit derivative became the default. See the {doc}`../solvers/mixed_precision` guide.
@@ -19,9 +19,9 @@ float64 working precision, two refinement sweeps, CPU).
 ## Gradient accuracy across conditioning
 
 Relative error against the gradient of the exact float64 solve. The implicit
-adjoint sits at working precision across the entire dominance sweep — **the
+adjoint sits at working precision across the entire dominance sweep, **the
 gradient inherits the refined forward error, not the factorization
-precision** {cite}`carson2018` — while the unrefined gradient carries
+precision** {cite}`carson2018`, while the unrefined gradient carries
 float32-level error:
 
 | dominance | implicit (2 sweeps) | bare fp32 (0 sweeps) | unrolled (2 sweeps) |
@@ -34,7 +34,7 @@ float32-level error:
 
 ## Backward cost
 
-Unrolled differentiation is equally accurate when the refinement converges —
+Unrolled differentiation is equally accurate when the refinement converges.
 the difference is cost. The custom VJP's backward is refinement sweeps on the
 transposed factors, not a taped loop through a differentiated factorization:
 

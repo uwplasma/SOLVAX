@@ -14,7 +14,7 @@ The measurements follow a fixed protocol:
   closed with `jax.block_until_ready`; **cold compile time** is reported
   separately and never mixed into run time.
 - **Memory** is XLA's own compiled-module accounting
-  (`compiled.memory_analysis().temp_size_in_bytes`) — deterministic scratch
+  (`compiled.memory_analysis().temp_size_in_bytes`), deterministic scratch
   requirements, not noisy runtime sampling.
 - **Communication** is counted from the compiled optimized HLO: occurrences of
   `all-reduce`, `all-gather`, `reduce-scatter`, `collective-permute`, and

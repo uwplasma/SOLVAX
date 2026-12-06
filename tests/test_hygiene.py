@@ -1,5 +1,6 @@
-"""Tracked text must not contain machine paths or AI-assistant mentions."""
+"""Check tracked text for machine paths, attribution, and banned prose."""
 
+import ast
 import re
 import subprocess
 from pathlib import Path
@@ -30,3 +31,65 @@ def test_tracked_text_is_clean():
             for m in re.finditer(pattern, text):
                 bad.append(f"{rel}: {name}: {m.group(0)}")
     assert not bad, "\n".join(bad[:20])
+
+
+PROSE_WORDS = re.compile(
+    r"\b(?:delve|leverag\w*|utiliz\w*|robust\w*|cutting[- ]edge|seamless\w*"
+    r"|powerful|comprehensive\w*|it'?s worth noting|in order to|state[- ]of[- ]the[- ]art"
+    r"|best[- ]in[- ]class|production[- ]ready|flagship|headline|first[- ]class|demonstrably"
+    r"|pivotal|holistic|streamlin\w*|ecosystems?|landscapes?|synergy|moreover|furthermore"
+    r"|additionally|not\s+just)\b",
+    re.IGNORECASE,
+)
+
+
+def _prose_lines(text, *, rst):
+    fence = None
+    indent = None
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        leading = len(line) - len(line.lstrip())
+        if indent is not None:
+            if not stripped or leading > indent:
+                continue
+            indent = None
+        if rst and (re.match(r"\.\. (?:code(?:-block)?|sourcecode|math|raw)::", stripped)
+                    or stripped.endswith("::")):
+            indent = leading
+        marker = re.match(r"^(`{3,}|~{3,}|\$\$)", stripped)
+        if marker:
+            token = marker[0][0]
+            if fence is None:
+                fence = token
+            elif fence == token:
+                fence = None
+            continue
+        if fence is None:
+            line = re.sub(r"``[^`]*``|`[^`]*`|\$[^$]*\$", "", line)
+            line = re.sub(r"(?<=\])\([^)]*\)|(?<=\|)\s*—\s*(?=\|)", "", line)
+            yield lineno, line
+
+
+def test_prose_is_clean():
+    bad = []
+    for rel in _tracked():
+        path = ROOT / rel
+        if path.suffix in {".md", ".rst"} and (
+            rel == "README.md" or rel.startswith(("docs/", "examples/"))
+        ):
+            parts = [(0, path.read_text(encoding="utf-8"), path.suffix == ".rst")]
+        elif path.suffix == ".py" and rel.startswith(("examples/", "src/solvax/", "benchmarks/")):
+            parts = [
+                (node.body[0].lineno - 1, doc, True)
+                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and (doc := ast.get_docstring(node, clean=True))
+            ]
+        else:
+            continue
+        for offset, text, rst in parts:
+            for lineno, line in _prose_lines(text, rst=rst):
+                hit = PROSE_WORDS.search(line)
+                if hit or "—" in line:
+                    bad.append(f"{rel}:{offset + lineno}: {hit[0] if hit else 'em dash'}")
+    assert not bad, "\n".join(bad)

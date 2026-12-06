@@ -1,7 +1,7 @@
 """Head-to-head baselines: SOLVAX vs jax.scipy, lineax, and scipy.sparse.
 
 Runs the research problem families (:mod:`benchmarks.problems`) at identical
-tolerance with **no preconditioning anywhere** — identical knobs, so the
+tolerance with **no preconditioning anywhere**, identical knobs, so the
 comparison isolates solver implementations rather than preconditioner choices
 (Jacobi-preconditioned SOLVAX numbers live in ``benchmark_sweeps``). Records:
 
@@ -9,7 +9,7 @@ comparison isolates solver implementations rather than preconditioner choices
    them), warm wall time (median of 5, ``block_until_ready`` for the JAX
    solvers), and achieved relative residual, for every sweep point.
 2. **Performance-profile ratios** (Dolan & More 2002): per problem, each
-   solver's time divided by the best solver's time — the standard aggregate
+   solver's time divided by the best solver's time, the standard aggregate
    for "how often is each solver within a factor tau of the best".
 3. **Work-precision series** on three representative problems: achieved
    residual versus warm time across rtol in {1e-4 .. 1e-10}, plus a
@@ -17,13 +17,14 @@ comparison isolates solver implementations rather than preconditioner choices
    the implicit adjoint at each tolerance).
 
 `lineax` is an optional dependency (``pip install solvax[bench]``); its rows
-are skipped when absent. SciPy solves run on NumPy arrays on the same host —
+are skipped when absent. SciPy solves run on NumPy arrays on the same host.
 iterations are the primary cross-library metric, wall time is reported with
 that caveat.
 """
 
 from __future__ import annotations
 
+import sys
 import argparse
 import json
 import time
@@ -205,6 +206,7 @@ def _head_to_head() -> list[dict]:
     rows = []
     for family, points in SWEEPS.items():
         for params in points:
+            print(f"Benchmarking {family} {params}", file=sys.stderr, flush=True)
             problem = FAMILIES[family](**params)
             for row in (
                 _solvax_row(problem, TOL),
@@ -236,6 +238,7 @@ def _work_precision() -> list[dict]:
     for family, params in WORK_PRECISION_PROBLEMS:
         problem = FAMILIES[family](**params)
         for tol in WORK_PRECISION_TOLS:
+            print(f"Benchmarking {family} {params} at tolerance={tol:g}", file=sys.stderr, flush=True)
             for row in (
                 _solvax_row(problem, tol),
                 _jax_scipy_row(problem, tol),

@@ -365,7 +365,7 @@ def test_regenerated_solve_gradient_matches_the_stored_path(transpose):
 
 
 def test_regenerated_solve_band_gradients_match_the_stored_path():
-    """Gradients with respect to the blocks themselves, not just a scalar shift."""
+    """Gradients with respect to the individual blocks."""
     n_blocks, m = 8, 3
     (lower, diag, upper, rhs), _ = make_system(n_blocks, m, seed=48)
 

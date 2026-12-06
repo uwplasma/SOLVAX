@@ -13,6 +13,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Differentiating the complex Krylov solve on {jax.default_backend()}", flush=True)
+
 jax.config.update("jax_enable_x64", True)
 
 base = jnp.asarray(
@@ -45,7 +47,7 @@ finite_difference = (
     response_energy(parameter + step) - response_energy(parameter - step)
 ) / (2.0 * step)
 
-print(f"response energy: {float(response_energy(parameter)):.12e}")
-print(f"implicit gradient: {float(gradient):.12e}")
-print(f"finite difference: {float(finite_difference):.12e}")
-print(f"absolute mismatch: {float(jnp.abs(gradient - finite_difference)):.3e}")
+print(f"response energy: {float(response_energy(parameter)):.12e}", flush=True)
+print(f"implicit gradient: {float(gradient):.12e}", flush=True)
+print(f"finite difference: {float(finite_difference):.12e}", flush=True)
+print(f"absolute mismatch: {float(jnp.abs(gradient - finite_difference)):.3e}", flush=True)

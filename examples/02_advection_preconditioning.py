@@ -1,8 +1,8 @@
 """Precondition an advection-dominated solve with a coarse-operator inverse.
 
 Unpreconditioned GMRES stagnates on strongly nonsymmetric (convection-
-dominated) operators; a complete factorization of a *simplified* operator —
-here the tridiagonal part — restores fast convergence. This is the same
+dominated) operators; a complete factorization of a *simplified* operator.
+here the tridiagonal part. Restores fast convergence. This is the same
 strategy production kinetic codes use (LU of a coupling-dropped
 "preconditioner matrix").
 
@@ -14,6 +14,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Running GMRES with and without a banded LU preconditioner on {jax.default_backend()}", flush=True)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -43,7 +45,7 @@ def matvec(v):
 
 
 plain = sx.gmres(matvec, b, restart=30, rtol=1e-10, max_restarts=10)
-print(f"unpreconditioned: converged={bool(plain.converged)} iters={int(plain.iterations)}")
+print(f"unpreconditioned: converged={bool(plain.converged)} iters={int(plain.iterations)}", flush=True)
 
 # Coarse operator: keep only the periodic tridiagonal core, solve it exactly
 # with the non-pivoted periodic banded LU (Woodbury corner correction).
@@ -58,4 +60,4 @@ factors = sx.lu_factor_banded_periodic(bands, 1, 1, corner_ul, corner_lr)
 precond = sx.coarse_operator(lambda v: sx.lu_solve_banded_periodic(factors, v))
 
 fast = sx.gmres(matvec, b, precond=precond, restart=30, rtol=1e-10)
-print(f"coarse-operator PC: converged={bool(fast.converged)} iters={int(fast.iterations)}")
+print(f"coarse-operator PC: converged={bool(fast.converged)} iters={int(fast.iterations)}", flush=True)

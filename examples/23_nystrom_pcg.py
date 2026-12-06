@@ -15,6 +15,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Comparing PCG with and without Nyström preconditioning on {jax.default_backend()}", flush=True)
+
 jax.config.update("jax_enable_x64", True)
 
 n, rank, mu = 400, 60, 1e-2
@@ -30,8 +32,8 @@ def system(v):
 plain = sx.pcg(system, b, rtol=1e-10, max_steps=1000)
 precond = sx.nystrom_preconditioner(lambda v: A @ v, n, rank, jax.random.PRNGKey(0), mu=mu)
 fast = sx.pcg(system, b, precond=precond, rtol=1e-10, max_steps=1000)
-print(f"plain PCG:    {int(plain.iterations)} iterations, converged={bool(plain.converged)}")
-print(f"nystrom PCG:  {int(fast.iterations)} iterations, converged={bool(fast.converged)}")
+print(f"plain PCG:    {int(plain.iterations)} iterations, converged={bool(plain.converged)}", flush=True)
+print(f"nystrom PCG:  {int(fast.iterations)} iterations, converged={bool(fast.converged)}", flush=True)
 
 # Differentiable end to end: gradient through sketch, eigenfactors, and solve.
 def loss(scale):
@@ -47,4 +49,4 @@ gradient = jax.grad(loss)(1.0)
 step = 1e-6
 finite = (loss(1.0 + step) - loss(1.0 - step)) / (2 * step)
 matches = np.isclose(float(gradient), float(finite), rtol=1e-4)
-print(f"grad through preconditioner+solve matches FD: {matches}")
+print(f"grad through preconditioner+solve matches FD: {matches}", flush=True)

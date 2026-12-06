@@ -12,9 +12,9 @@ followed by substitution upward from block 0:
     x_0 = Delta_0^{-1} sigma_0
     x_k = Delta_k^{-1} (sigma_k - L_k x_{k-1})
 
-Each step costs one dense LU solve plus one matrix product — never an explicit
+Each step costs one dense LU solve plus one matrix product, never an explicit
 inverse. Cost is O(N m^3) time; the factor/solve split lets several right-hand
-sides share one elimination. ``block_thomas_truncated`` additionally exploits a
+sides share one elimination. ``block_thomas_truncated`` exploits a
 common kinetic-equation structure: when the right-hand side vanishes for
 k >= K and only the lowest K blocks of the solution are needed (e.g. velocity
 moments touching only the first few spectral modes), the upward substitution
@@ -51,7 +51,7 @@ pivoting, and callers should monitor conditioning in weakly-dominant regimes
 References
 ----------
 - G. H. Golub & C. F. Van Loan, *Matrix Computations*, 4th ed., section 4.5.
-- F. J. Escoto, PhD thesis (2025), https://arxiv.org/abs/2510.27513 —
+- F. J. Escoto, PhD thesis (2025), https://arxiv.org/abs/2510.27513.
   block-tridiagonal elimination over Legendre modes for kinetic equations,
   including the truncated-storage observation.
 """
@@ -970,7 +970,7 @@ def block_thomas_solve(
     blocks swap roles and transpose: the downward sweep uses ``L_{k+1}^T``
     where the forward solve used ``U_k``, and the upward substitution uses
     ``U_{k-1}^T`` where it used ``L_k``. One elimination thus covers the
-    forward and the adjoint solve — exactly what implicit differentiation
+    forward and the adjoint solve, exactly what implicit differentiation
     needs.
 
     :class:`GeneratedBlockTridiagFactors` is accepted here on the same terms.
@@ -1177,7 +1177,7 @@ def block_thomas_solve_ops(
     forming ``sigma_k = b_k - U_k z_{k+1}``, then a forward scan forming
     ``x_k = Delta_k^{-1} (sigma_k - L_k x_{k-1})``. For ``transpose=True`` the
     couplings become ``L_{k+1}^T`` and ``U_{k-1}^T`` and ``Delta_k^{-1}``
-    becomes ``Delta_k^{-T}`` — the same factors serve ``A^T``.
+    becomes ``Delta_k^{-T}``. The same factors serve ``A^T``.
 
     Both scans iterate over block indices and thread one ``(n_blocks, m, r)``
     buffer through the carry, so nothing linear in ``rhs`` is a scan input and
@@ -1367,18 +1367,18 @@ def mixed_precision_block_thomas(
 ) -> jax.Array:
     """Block-tridiagonal solve with a low-precision factorization + refinement.
 
-    Factors once with :func:`block_thomas_factor` in ``factor_dtype`` — the
+    Factors once with :func:`block_thomas_factor` in ``factor_dtype``, the
     dense Schur-complement LU factorizations, the dominant cost of the sweep,
     then run at (e.g.) float32 throughput, up to 32x that of float64 on
-    consumer GPUs — and recovers working-precision accuracy with
+    consumer GPUs, and recovers working-precision accuracy with
     ``refine_steps`` sweeps of :func:`solvax.refine.iterative_refinement`. Each
     sweep forms the residual with the working-precision operator and corrects
     it with one low-precision :func:`block_thomas_solve`, so the result matches
     the full-precision solve to working-precision accuracy whenever
     ``kappa(A) * u_low < 1`` (Carson & Higham 2018; see :mod:`solvax.refine`).
 
-    This composes the existing factor/solve with iterative refinement — no
-    parallel scan — and stays jit/vmap/grad-transparent like the rest of the
+    This composes the existing factor/solve with iterative refinement, no
+    parallel scan, and stays jit/vmap/grad-transparent like the rest of the
     module.
 
     Args:
@@ -1388,7 +1388,7 @@ def mixed_precision_block_thomas(
         rhs: ``(n_blocks, m)`` or ``(n_blocks, m, n_rhs)``.
         factor_dtype: precision for the LU factorizations (default float32,
             the fast low precision supported by the LAPACK/cuSOLVER ``getrf``
-            backend; half precision is not — see :func:`block_thomas_factor`).
+            backend; half precision is not, see :func:`block_thomas_factor`).
         refine_steps: number of refinement sweeps (static int); ``0`` returns
             the bare low-precision solve.
         implicit_adjoint: kept for compatibility and ignored. Forward and
@@ -2259,7 +2259,7 @@ def block_thomas_truncated_fn(
     ``A^T`` (three block assemblies per index), and the ``params`` gradient
     pulls the windowed band cotangents back through ``block_fn``'s own VJP at
     each of the leading ``keep_lowest + adjoint_window`` indices. Forward and
-    reverse then both run at memory independent of ``n_blocks`` — the band
+    reverse then both run at memory independent of ``n_blocks``, the band
     arrays are never materialized in either direction.
 
     Args:
@@ -2644,7 +2644,7 @@ def localization_crossover_window(
 
         ||grad - g_W|| <= sum_{j>=W} gamma_j Lambda_j (X_{j-1} + X_j + X_{j+1}),
 
-    additionally requires the *transposed* envelopes ``Lambda_j``, the
+    requires the *transposed* envelopes ``Lambda_j``, the
     generator sensitivity ``gamma_j``, the scales of the source and output
     cotangent, and a cumulative sum over the omitted rows rather than the first
     index at which one factor crosses one. None of those enter here.

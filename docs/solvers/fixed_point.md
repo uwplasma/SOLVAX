@@ -186,7 +186,7 @@ equations and is closely related to multisecant quasi-Newton updates
 
 | Method | Stored history | Derivative information | Typical role |
 |---|---:|---|---|
-| fixed relaxation | none | none | robust baseline |
+| fixed relaxation | none | none | baseline |
 | Aitken | one residual | scalar secant estimate | one dominant slow coupling mode |
 | Anderson | several residuals | multisecant history | several coupled slow modes |
 | Newton | Jacobian or JVP solves | local derivative | fast local convergence near a regular root |

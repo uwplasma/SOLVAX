@@ -5,7 +5,7 @@ and weakly along the second, which is exactly the situation where standard
 full coarsening fails: the modes oscillating along the weak axis are cheap for
 the operator, so no local relaxation damps them, yet the coarse grid cannot
 represent them either. The fix is to coarsen only the strong axis and to relax
-along it — with the sweep ordered by the wind, so the error is chased
+along it, with the sweep ordered by the wind, so the error is chased
 downstream instead of back in.
 
 Everything is assembled from `solvax.transfer` (separable per-axis transfers),
@@ -22,6 +22,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Running multigrid refinement cases on {jax.default_backend()}", flush=True)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -66,7 +68,7 @@ def exact_inverse(matvec, shape):
     return lambda b: (inverse @ b.reshape(-1)).reshape(shape)
 
 
-print(f"{'grid':>12}  {'levels':>6}  {'rate/cycle':>10}  {'GMRES+MG':>8}  {'GMRES':>6}")
+print(f"{'grid':>12}  {'levels':>6}  {'rate/cycle':>10}  {'GMRES+MG':>8}  {'GMRES':>6}", flush=True)
 for nx in (32, 64, 128, 256):
     shape = (nx, NY)
 
@@ -102,7 +104,8 @@ for nx in (32, 64, 128, 256):
     plain_iters = f"{int(plain.iterations)}" + ("" if plain.converged else "+")
     print(
         f"{str(shape):>12}  {len(hierarchy.levels):>6}  {rate:>10.4f}  "
-        f"{int(accelerated.iterations):>8}  {plain_iters:>6}"
+        f"{int(accelerated.iterations):>8}  {plain_iters:>6}",
+        flush=True,
     )
 
 # Why the ordering matters: measure the smoothing factor of the same line
@@ -112,10 +115,10 @@ _, bands = discretize(shape)
 matvec, _ = discretize(shape)
 wind = jnp.full(shape, SPEED)
 key = jax.random.PRNGKey(0)
-print("\nsmoothing factor of one line sweep (semicoarsening axis 0):")
+print("\nsmoothing factor of one line sweep (semicoarsening axis 0):", flush=True)
 for order in ("upwind", "forward"):
     smooth = sx.upwind_smoother(wind, *bands, axis=0, order=order, periodic=True)
     factor = sx.smoothing_factor(
         smooth, matvec, shape, key=key, coarsen=(True, False), steps=120
     )
-    print(f"  {order:>8}: mu = {float(factor):.4f}")
+    print(f"  {order:>8}: mu = {float(factor):.4f}", flush=True)

@@ -2,7 +2,7 @@
 
 `linear_solve` and `root_solve` wrap any black-box solver (Krylov, Newton, ...)
 and register the implicit-function-theorem VJP, so `jax.grad` flows through the
-converged answer without differentiating the solver's iterations — the adjoint
+converged answer without differentiating the solver's iterations, the adjoint
 is one transposed / tangent solve, independent of the iteration count.
 
 Expected runtime: a few seconds on a laptop CPU.
@@ -13,6 +13,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Differentiating the implicit solve on {jax.default_backend()}", flush=True)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -36,7 +38,7 @@ def energy(theta):
 g = jax.grad(energy)(0.5)
 eps = 1e-6
 fd = (energy(0.5 + eps) - energy(0.5 - eps)) / (2 * eps)
-print(f"linear_solve: grad = {float(g):+.6f}   finite-diff = {float(fd):+.6f}")
+print(f"linear_solve: grad = {float(g):+.6f}   finite-diff = {float(fd):+.6f}", flush=True)
 
 
 # --- root_solve: differentiate the root of f(x, theta) = 0 (here x = atanh). ---
@@ -56,4 +58,4 @@ def root(theta):
 theta0 = 0.3
 g2 = jax.grad(root)(theta0)
 analytic = 1.0 / (1.0 - theta0**2)  # d/dtheta atanh(theta)
-print(f"root_solve:   grad = {float(g2):+.6f}   analytic    = {analytic:+.6f}")
+print(f"root_solve:   grad = {float(g2):+.6f}   analytic    = {analytic:+.6f}", flush=True)

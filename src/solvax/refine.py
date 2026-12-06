@@ -1,7 +1,7 @@
 """Mixed-precision iterative refinement (defect correction).
 
-Given an approximate solver ``M ~ A^{-1}`` — typically a factorization or
-iterative solve carried out in *low* precision — classic iterative
+Given an approximate solver ``M ~ A^{-1}``, typically a factorization or
+iterative solve carried out in *low* precision, classic iterative
 refinement recovers high-precision accuracy by repeated defect correction:
 
     r_i     = b - A x_i        (residual, computed in high precision)
@@ -12,9 +12,9 @@ Each sweep contracts the error by roughly ``u_f * kappa(A)``, where ``u_f``
 is the unit roundoff of the precision used inside ``M`` and ``kappa(A)`` the
 condition number, until the residual stalls at the roundoff floor of the
 *residual* precision. Carson & Higham formalised the three-precision
-variant — factorization precision ``u_f``, working precision ``u``, and
+variant, factorization precision ``u_f``, working precision ``u``, and
 residual precision ``u_r`` (e.g. float32 / float64 / float64 here, or
-float16 / float32 / float64 on tensor-core hardware) — and showed
+float16 / float32 / float64 on tensor-core hardware), and showed
 convergence to working-precision accuracy for ``kappa(A) u_f < 1``. This is
 the standard trick for exploiting fast low-precision hardware, and the
 recommended fallback when the unpivoted block eliminations in
@@ -26,7 +26,7 @@ References
   Iterative Refinement in Three Precisions*, SIAM J. Sci. Comput. 40(2),
   A817–A847 (2018), DOI 10.1137/17M1140819.
 - J. H. Wilkinson, *Rounding Errors in Algebraic Processes*, Prentice-Hall
-  (1963) — the original fixed-precision analysis.
+  (1963), the original fixed-precision analysis.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ def iterative_refinement(
     Returns:
         A pair ``(x, residual_norms)`` where ``x`` is the refined solution in
         ``residual_dtype`` and ``residual_norms`` has shape
-        ``(iterations + 1,)`` — the 2-norm of ``b - A x_i`` after the initial
+        ``(iterations + 1,)``, the 2-norm of ``b - A x_i`` after the initial
         solve and after each sweep, decreasing until it stalls at the
         ``residual_dtype`` roundoff floor.
     """
@@ -105,7 +105,7 @@ def as_low_precision(solve: Callable, dtype=jnp.float32) -> Callable:
 
     The returned callable casts every array argument down to ``dtype``,
     calls ``solve``, and casts the result back up to the original dtype of
-    the first argument — the usual way to build the low-precision inner
+    the first argument, the usual way to build the low-precision inner
     solve of :func:`iterative_refinement`.
 
     Args:

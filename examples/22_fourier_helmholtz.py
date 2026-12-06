@@ -15,6 +15,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Solving the Fourier Helmholtz equation on {jax.default_backend()}", flush=True)
+
 jax.config.update("jax_enable_x64", True)
 
 nx, nz = 64, 128
@@ -33,7 +35,7 @@ operator = sx.build_fourier_helmholtz_operator(
 rho = jnp.asarray(rng.standard_normal((nx, nz)))
 
 phi = sx.solve_fourier_helmholtz(rho, operator=operator)
-print("solution shape:", phi.shape)
+print("solution shape:", phi.shape, flush=True)
 
 # Verify: apply the assembled per-mode operator to phi-hat and recover rho-hat.
 phi_hat = jnp.fft.rfft(phi, axis=-1)
@@ -46,11 +48,11 @@ applied = diag.T * phi_hat
 applied = applied.at[1:, :].add(lower.T[1:, :] * phi_hat[:-1, :])
 applied = applied.at[:-1, :].add(upper.T[:-1, :] * phi_hat[1:, :])
 rho_hat = jnp.fft.rfft(rho * rhs_scale[:, None], axis=-1)
-print("operator round trip matches rhs:", bool(jnp.allclose(applied, rho_hat, atol=1e-9)))
+print("operator round trip matches rhs:", bool(jnp.allclose(applied, rho_hat, atol=1e-9)), flush=True)
 
 # jit + reuse across right-hand sides (the per-timestep pattern).
 solve = jax.jit(lambda r: sx.solve_fourier_helmholtz(r, operator=operator))
-print("jit solve matches:", bool(jnp.allclose(solve(rho), phi, atol=1e-12)))
+print("jit solve matches:", bool(jnp.allclose(solve(rho), phi, atol=1e-12)), flush=True)
 
 # Differentiable through the geometry: gradient of a solution norm w.r.t. g11.
 def loss(g):
@@ -64,4 +66,4 @@ step = 1e-6
 probe = jnp.zeros_like(g11).at[nx // 2].set(step)
 finite_difference = (loss(g11 + probe) - loss(g11 - probe)) / (2 * step)
 print("grad wrt g11 ~ finite difference:",
-      bool(np.isclose(float(gradient[nx // 2]), float(finite_difference), rtol=1e-5)))
+      bool(np.isclose(float(gradient[nx // 2]), float(finite_difference), rtol=1e-5)), flush=True)

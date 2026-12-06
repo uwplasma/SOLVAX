@@ -6,27 +6,27 @@ argument of :func:`solvax.krylov.gmres` and :func:`solvax.krylov.gcrot`
 (right preconditioning: the solver iterates on ``A M^{-1}`` and applies
 ``x = M^{-1} y`` internally, so the *residual* being minimized is that of
 the original system). All factorizations happen once, at build time, and
-are closed over — applying the preconditioner is factor-solve only.
+are closed over. Applying the preconditioner is factor-solve only.
 
 The catalogue, roughly in order of increasing structure exploited:
 
-- :func:`jacobi` / :func:`block_jacobi` — (block-)diagonal scaling,
+- :func:`jacobi` / :func:`block_jacobi`, (block-)diagonal scaling,
   ``M = diag(A)`` or the block diagonal with batched LU (Saad, ch. 10).
-- :func:`coarse_operator` — *the* physics-based pattern: precondition a
+- :func:`coarse_operator`, *the* physics-based pattern: precondition a
   hard operator with an exact/structured solve of a simplified one
   (physics-coarsened, coupling-dropped), e.g. a fluid/moment approximation
   of a kinetic Jacobian (Chen & Chacón) or the "preconditioner matrix"
   handed to LU in production PETSc codes.
-- :func:`line_smoother` — alternating-direction block Jacobi: damped line
+- :func:`line_smoother`, alternating-direction block Jacobi: damped line
   solves along different tensor axes of a structured grid, composed as
 
       x <- x + omega_i * M_i^{-1} (b - A x),
 
   the classic remedy for anisotropic coupling (Trottenberg et al., ch. 5).
-- :func:`additive_preconditioner` — a positive weighted sum of symmetric
+- :func:`additive_preconditioner`, a positive weighted sum of symmetric
   positive component inverse actions, suitable for PCG and additive line or
   Schwarz preconditioning on arrays and arbitrary pytrees.
-- :func:`multigrid` / :func:`p_multigrid` — a V-, W-, F- or general
+- :func:`multigrid` / :func:`p_multigrid`, a V-, W-, F- or general
   mu-cycle over caller-supplied levels (pre-smooth, restrict residual,
   recurse, prolong correction, post-smooth), physics-agnostic: all
   matvecs, transfers, and smoothers are injected. Covers h-, semicoarsened
@@ -36,23 +36,23 @@ The catalogue, roughly in order of increasing structure exploited:
   operator on each coarse grid, and :func:`dense_coarse_solve` supplies
   the exact coarsest-level solve the recursion bottoms out on, probed
   straight out of the same matrix-free operator.
-- :func:`galerkin_deflation` — balance a symmetric smoother around an
+- :func:`galerkin_deflation`, balance a symmetric smoother around an
   adjoint-transfer Galerkin coarse correction, preserving the symmetry
   required by conjugate-gradient methods.
-- :func:`low_rank_corrected` — extend any preconditioner for ``A`` to
+- :func:`low_rank_corrected`, extend any preconditioner for ``A`` to
   ``A + U V^T`` through the Sherman-Morrison-Woodbury identity, so a
   small-rank global coupling (moment-restoring collision terms, a
   constraint border, a null-space shift) is applied exactly while the
   cycle only ever sees the structured part.
-- :func:`mixed_precision` — run any preconditioner in low precision;
+- :func:`mixed_precision`, run any preconditioner in low precision;
   flexible GMRES tolerates the inexactness and the outer residual is
   still accumulated in working precision (Carson & Higham).
-- :func:`kronecker_nkp` / :func:`nearest_kronecker` — inverse of a
+- :func:`kronecker_nkp` / :func:`nearest_kronecker`, inverse of a
   Kronecker product ``A ⊗ B`` at the cost of two small solve sets, with
   the factors extracted automatically from a dense matrix via the
   Van Loan-Pitsianis rearrangement (nearest Kronecker product).
 
-A preconditioner only has to *cluster the spectrum* of ``A M^{-1}`` — an
+A preconditioner only has to *cluster the spectrum* of ``A M^{-1}``, an
 O(1)-accurate inverse of the dominant physics usually beats an expensive
 exact inverse of the wrong terms. Because :func:`solvax.krylov.gmres` is
 *flexible* (FGMRES), the callables returned here may themselves be inner
@@ -61,29 +61,29 @@ iterations or change between applications.
 References
 ----------
 - Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM
-  (2003), chapters 9-10 — preconditioned Krylov methods, (block) Jacobi.
+  (2003), chapters 9-10, preconditioned Krylov methods, (block) Jacobi.
 - G. Chen & L. Chacón, "An implicit energy-conserving particle-in-cell
   scheme" / moment-based preconditioning of kinetic Jacobians,
-  https://arxiv.org/abs/1309.6243 — solve a fluid (physics-coarsened)
+  https://arxiv.org/abs/1309.6243, solve a fluid (physics-coarsened)
   operator exactly to precondition the kinetic one; the same strategy as
   the PETSc ``Pmat`` (preconditioner-matrix) idiom of production codes.
 - A. Brandt, "Multi-level adaptive solutions to boundary-value problems",
-  Math. Comp. 31, 333 (1977) — the multigrid algorithm and the
+  Math. Comp. 31, 333 (1977), the multigrid algorithm and the
   smoothing/coarse-grid complementarity principle.
 - U. Trottenberg, C. W. Oosterlee & A. Schüller, *Multigrid*, Academic
-  Press (2001) — smoothers, line relaxation, V-/W-/F-cycles,
+  Press (2001), smoothers, line relaxation, V-/W-/F-cycles,
   semicoarsening, rediscretized coarse operators.
 - L. Fischer et al., https://arxiv.org/abs/2110.07663 and M. Thompson et
-  al., https://arxiv.org/abs/2108.01751 — p-multigrid / spectral
+  al., https://arxiv.org/abs/2108.01751, p-multigrid / spectral
   coarsening with caller-supplied transfer operators.
 - E. Carson & N. J. Higham, "Accelerating the solution of linear systems
   by iterative refinement in three precisions", SIAM J. Sci. Comput.
-  40(2), A817 (2018) — low-precision inner solves, high-precision outer.
+  40(2), A817 (2018), low-precision inner solves, high-precision outer.
 - W. W. Hager, "Updating the inverse of a matrix", SIAM Review 31, 221
-  (1989) — the Sherman-Morrison-Woodbury identity and its history.
+  (1989), the Sherman-Morrison-Woodbury identity and its history.
 - C. F. Van Loan & N. Pitsianis, "Approximation with Kronecker products",
   in *Linear Algebra for Large Scale and Real-Time Applications*, Kluwer
-  (1993) — the rearrangement turning nearest-Kronecker-product
+  (1993), the rearrangement turning nearest-Kronecker-product
   approximation into a rank-1 SVD.
 """
 
@@ -156,7 +156,7 @@ def block_jacobi(blocks: jax.Array) -> MatVec:
     Each ``m x m`` diagonal block is LU-factored once (batched, with
     partial pivoting); applying the preconditioner reshapes the vector to
     ``(n_blocks, m)`` and runs one batched ``lu_solve``. Exact for
-    block-diagonal ``A`` — with a single block equal to the full matrix
+    block-diagonal ``A``, with a single block equal to the full matrix
     this is a direct solve.
 
     Args:
@@ -179,10 +179,10 @@ def coarse_operator(solve: MatVec) -> MatVec:
 
     This trivial adaptor documents the central physics-based pattern:
     when the full operator ``A`` is too hard to invert (kinetic, dense,
-    matrix-free), build a simplified operator ``A_s`` — physics-coarsened
+    matrix-free), build a simplified operator ``A_s``, physics-coarsened
     (e.g. a fluid/moment closure of a kinetic Jacobian, Chen & Chacón,
     https://arxiv.org/abs/1309.6243), or coupling-dropped (keep the
-    block-tridiagonal / banded core, discard long-range terms) — factor
+    block-tridiagonal / banded core, discard long-range terms), factor
     *it* exactly with the structured solvers in :mod:`solvax.direct` or
     :mod:`solvax.banded`, and hand ``v -> A_s^{-1} v`` to the Krylov
     method. The preconditioned operator is ``A A_s^{-1} = I + (A - A_s)
@@ -194,7 +194,7 @@ def coarse_operator(solve: MatVec) -> MatVec:
 
     Args:
         solve: any callable ``v -> A_s^{-1} v`` applying the exact (or
-            structured) inverse of the simplified operator — e.g. a
+            structured) inverse of the simplified operator, e.g. a
             closure over :func:`solvax.direct.block_thomas_factor` /
             :func:`solvax.direct.block_thomas_solve` factors, or the
             banded factors of :mod:`solvax.banded`.
@@ -219,9 +219,9 @@ def line_smoother(
     """Alternating-direction block-Jacobi (line) smoother.
 
     Given exact solves along different tensor axes of a structured grid
-    vector — e.g. tridiagonal x-line and y-line solves built from
+    vector, e.g. tridiagonal x-line and y-line solves built from
     :func:`solvax.banded.lu_factor_banded` factors, each already closing
-    over its axis reshape — compose them as under-relaxed corrections
+    over its axis reshape, compose them as under-relaxed corrections
 
         x <- x + omega_i * solve_i(r),    r = b - A x,
 
@@ -389,8 +389,8 @@ class MultigridLevel(NamedTuple):
 
     Attributes:
         matvec: the operator on this level, ``v -> A_l v``.
-        smoother: either a ``jax.Array`` holding ``diag(A_l)`` — giving a
-            damped-Jacobi sweep — or a callable
+        smoother: either a ``jax.Array`` holding ``diag(A_l)``, giving a
+            damped-Jacobi sweep, or a callable
             ``smoother(matvec, x, b) -> x`` improving the iterate ``x``
             (the protocol produced by :mod:`solvax.smoothers`).
         restrict: residual transfer to the next coarser level.
@@ -454,15 +454,15 @@ def multigrid(
 
     with ``gamma_l = 1`` a V-cycle and ``gamma_l = 2`` a W-cycle. The
     F-cycle replaces the repetition by a single following V-cycle, which
-    costs little more than a V-cycle but restores much of the robustness
+    costs little more than a V-cycle but restores much of the convergence behavior
     of a W-cycle on hard (anisotropic, convection-dominated) operators
     (Trottenberg et al., section 2.4; Brandt 1977).
 
     Nothing is assumed about the transfers, so the same routine covers
     geometric h-coarsening, semicoarsening (some axes never coarsen; build
     the transfers with :func:`solvax.transfer.grid_transfer`), and
-    p-/spectral coarsening. Coarse operators may be Galerkin products or —
-    usually cheaper, and structure-preserving — rediscretizations of the
+    p-/spectral coarsening. Coarse operators may be Galerkin products or.
+    usually cheaper, and structure-preserving, rediscretizations of the
     same physics on the coarse grid.
 
     The recursion is plain Python over the static level list, so the whole
@@ -570,8 +570,8 @@ def p_multigrid(
     The array-of-structures spelling of :func:`multigrid`: the levels are
     given as four equal-length sequences instead of one sequence of
     :class:`MultigridLevel`. Defaults reproduce the historical behaviour
-    exactly — one V-cycle with a single pre- and post-smoothing sweep and
-    ``omega = 2/3`` damped Jacobi for array smoothers — and every extra
+    exactly, one V-cycle with a single pre- and post-smoothing sweep and
+    ``omega = 2/3`` damped Jacobi for array smoothers, and every extra
     keyword is forwarded to :func:`multigrid`.
 
     Despite the name the routine is agnostic to where the levels come
@@ -590,8 +590,8 @@ def p_multigrid(
         coarse_solve: exact (or strong) solve on the coarsest level,
             ``b -> A_L^{-1} b``.
         smoothers: one per fine level. Either a ``jax.Array`` holding
-            ``diag(A_l)`` — giving one damped-Jacobi sweep
-            ``x + damping * diag^{-1} (b - A_l x)`` — or a callable
+            ``diag(A_l)``, giving one damped-Jacobi sweep
+            ``x + damping * diag^{-1} (b - A_l x)``, or a callable
             ``smoother(matvec, x, b) -> x``.
         cycles: number of cycles per application (static Python int);
             cycles after the first act on the residual.
@@ -648,12 +648,12 @@ def semicoarsening_hierarchy(
     *rediscretize* the operator on every fine level's grid. Only the axes
     selected by ``coarsen`` are ever coarsened, so the strongly coupled
     directions of an anisotropic or streaming operator can be coarsened
-    while the others stay fully resolved — the standard remedy when full
+    while the others stay fully resolved, the standard remedy when full
     coarsening would break the smoother/coarse-grid complementarity
     (Trottenberg et al., ch. 5).
 
-    Rediscretization — rebuilding ``A`` from the same discrete physics on
-    the coarse grid — is preferred here over the Galerkin product
+    Rediscretization (rebuilding ``A`` from the same discrete physics on
+    the coarse grid) is preferred here over the Galerkin product
     ``R A P``: it costs nothing beyond evaluating coefficients, and it
     keeps every coarse operator in the same structured form (tridiagonal
     lines, banded planes) that the smoothers in :mod:`solvax.smoothers`
@@ -718,8 +718,8 @@ def dense_coarse_solve(
 
     ``batch_dims`` exploits the structure semicoarsening usually leaves
     behind. When the leading ``batch_dims`` axes are never coarsened *and*
-    the operator does not couple across them — a per-species, per-energy or
-    per-wavenumber block diagonal — one probe of a grid-local unit vector,
+    the operator does not couple across them, a per-species, per-energy or
+    per-wavenumber block diagonal, one probe of a grid-local unit vector,
     broadcast over the batch axes, returns the matching column of *every*
     block at once. Both the probing cost and the factorization then drop
     from the full size to the block size: ``O(n_b n^3)`` instead of
@@ -842,7 +842,7 @@ def low_rank_corrected(
     destroys the structure: a moment-restoring collision operator whose
     field-particle term is a handful of outer products, a constraint or
     source border, a rank-one null-space shift, a few dense long-range
-    rows. Coarsening or relaxing the sum directly is hopeless — the
+    rows. Coarsening or relaxing the sum directly is hopeless, the
     correction is global, so no local smoother is complementary to it, and
     it has no coarse-grid analogue. Splitting it off instead leaves
     multigrid (or any other builder here) facing only the structured part,
@@ -884,7 +884,7 @@ def low_rank_corrected(
 
     Note:
         The capacitance matrix is singular exactly when ``-1`` is an
-        eigenvalue of ``V^T M^{-1} U`` — with an exact ``precond`` that is
+        eigenvalue of ``V^T M^{-1} U``, with an exact ``precond`` that is
         precisely the case where ``A + U V^T`` itself is singular. The
         factorization is not pivoted away from that: build the correction
         from a decomposition in which the sum is nonsingular.
@@ -937,8 +937,8 @@ def mixed_precision(precond: MatVec, dtype=jnp.float32) -> MatVec:
     and the result cast back to the input's precision. Since a right
     preconditioner only needs to *cluster the spectrum*, low-precision
     application typically changes the iteration count marginally while
-    halving memory traffic — and flexible GMRES (:func:`solvax.krylov.
-    gmres`) is specifically robust to such inexact, step-dependent
+    halving memory traffic, and flexible GMRES (:func:`solvax.krylov.
+    gmres`) can accommodate inexact, step-dependent
     preconditioning, with residuals still accumulated in working
     precision (Carson & Higham, SIAM J. Sci. Comput. 40, A817 (2018)).
 
@@ -1005,7 +1005,7 @@ def nearest_kronecker(
     permutation ``R(M)[i*na + j, p*nb + q] = M[i*nb + p, j*nb + q]``
     turns every Kronecker product into a rank-1 matrix
     ``vec(A) vec(B)^T``, so the nearest one is the leading singular
-    triplet of ``R(M)`` — ``A = sqrt(s_1) unvec(u_1)``,
+    triplet of ``R(M)``, ``A = sqrt(s_1) unvec(u_1)``,
     ``B = sqrt(s_1) unvec(v_1)`` (Van Loan & Pitsianis 1993). The
     factors are unique up to the inert scaling
     ``(c A) ⊗ (B / c) = A ⊗ B``. Feed the LU of the result to

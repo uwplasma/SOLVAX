@@ -3,7 +3,7 @@
 Point smoothers stall when the operator couples one grid direction far more
 strongly than the other. A *line* smoother solves the strongly coupled
 direction exactly (a tridiagonal solve along each line) and alternates
-directions to cover mixed anisotropy — the classic multigrid remedy. Here the
+directions to cover mixed anisotropy, the classic multigrid remedy. Here the
 line solves are built from `solvax.tridiagonal.tridiagonal_solve`.
 
 Expected runtime: a few seconds on a laptop CPU.
@@ -14,6 +14,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Comparing GMRES with and without line smoothing on {jax.default_backend()}", flush=True)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -70,6 +72,6 @@ smoother = sx.line_smoother(matvec, [x_line_solve, y_line_solve], omega=0.8, swe
 opts = dict(restart=40, rtol=1e-10, max_restarts=40)
 plain = sx.gmres(matvec, b, **opts)
 smoothed = sx.gmres(matvec, b, precond=smoother, **opts)
-print(f"no preconditioner    : iters={int(plain.iterations):3d} converged={bool(plain.converged)}")
+print(f"no preconditioner    : iters={int(plain.iterations):3d} converged={bool(plain.converged)}", flush=True)
 print(f"line smoother (x, y) : iters={int(smoothed.iterations):3d} "
-      f"converged={bool(smoothed.converged)}")
+      f"converged={bool(smoothed.converged)}", flush=True)

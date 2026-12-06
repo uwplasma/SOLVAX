@@ -8,8 +8,8 @@ preconditioner
     P^{-1} v = U diag((lam_ell + mu) / (lam + mu)) U^T v + (v - U U^T v),
 
 which is symmetric positive definite, costs one ``(n, ell)`` matmul pair per
-application, and — when ``ell`` exceeds roughly twice the ``mu``-effective
-dimension of ``A`` — bounds the preconditioned condition number by a small
+application, and, when ``ell`` exceeds roughly twice the ``mu``-effective
+dimension of ``A``, bounds the preconditioned condition number by a small
 constant *in expectation, independently of the spectrum's decay rate*
 (Frangella, Tropp & Udell, SIAM J. Matrix Anal. Appl. 44, 718 (2023)). It is
 the scalable coarse-correction alternative when no grid hierarchy or
@@ -20,7 +20,7 @@ jit-able, and differentiable through both the sketch and the eigenfactors; the
 stabilized-shift construction follows Frangella et al., Algorithm 2.1, whose
 shift is calibrated to the unit roundoff of the arithmetic forming the core.
 Since a GPU may answer that arithmetic in a lower precision than the dtype
-names, the shift here is additionally floored at the roundoff measured on the
+names, the shift here is floored at the roundoff measured on the
 core itself; see :func:`nystrom_preconditioner`.
 
 The operator passed in is applied through :func:`jax.vmap` over the sketch

@@ -176,7 +176,7 @@ own `block_fn`, so factors and generator cannot be paired up wrongly. Both
 substitution sweeps rebuild the block they need, one at a time.
 
 Retained state falls by a factor of three, and by six against float64 bands when
-`factor_dtype=jnp.float32` puts the Schur LU in single precision — the two
+`factor_dtype=jnp.float32` puts the Schur LU in single precision, the two
 options compose. To put the ratios on a scale where they decide something: a
 family of chains whose three float64 bands come to 53.3 GB retains 17.8 GB as
 Schur LU alone, and 8.9 GB with a float32 LU.
@@ -184,7 +184,7 @@ Schur LU alone, and 8.9 GB with a float32 LU.
 What it costs is generator evaluations: `block_fn` runs once per index to
 factor, then **twice per index per solve**. Triangular-solve and matrix-product
 counts are unchanged, and the elimination still happens exactly once, so this
-remains a factor-once/solve-many path — unlike `block_thomas_checkpointed_fn`
+remains a factor-once/solve-many path, unlike `block_thomas_checkpointed_fn`
 below, which re-eliminates on every application and is priced accordingly. Use
 it when the factors, not the sweep, are what does not fit.
 
@@ -372,7 +372,7 @@ includes the eliminated tail and does not materialize the diagonal band. Omit
 
 The forward truncated solve is $O(Km^2)$ in memory, but differentiating it with
 plain reverse mode tapes the downward sweep over every block, so the
-*differentiated* solve costs $O(Nm^2)$ — the block-count independence is lost
+*differentiated* solve costs $O(Nm^2)$. The block-count independence is lost
 exactly where gradient-based inversion needs it. Passing `adjoint_window`
 selects a structure-preserving custom VJP that keeps the reverse pass bounded
 too:
@@ -397,8 +397,8 @@ single approximation is explicit. Writing $W=\min(K+w,N)$ for the retained rows
 and $M=\min(W+1,N)$ for the primal window:
 
 - **The selected forward blocks are exact.** The elimination visits and
-  eliminates *every* one of the $N$ rows — the tail sweep folds the whole
-  remainder into the running Schur complement — so the returned blocks are
+  eliminates *every* one of the $N$ rows, the tail sweep folds the whole
+  remainder into the running Schur complement, so the returned blocks are
   blocks of the full $N$-row solution, not of a leading principal submatrix.
   Only storage and the upward substitution stop at the head. The method is
   memory-localized, **not** work-localized: arithmetic remains $O(Nm^3)$.
@@ -425,7 +425,7 @@ and $M=\min(W+1,N)$ for the primal window:
   exponent. The least-decayed of the three band terms is the lower block
   $\bar L_j = -\lambda_j x_{j-1}^\top$, which sets the rate: the error is
   $O(\rho^{2w})$ for bounded generator sensitivity and
-  $O((K+w)^{s}\rho^{2w})$ when the row sensitivity grows like $(1+j)^{s}$ — the
+  $O((K+w)^{s}\rho^{2w})$ when the row sensitivity grows like $(1+j)^{s}$, the
   relevant case for kinetic operators whose collisional derivative scales with
   mode number. A spectral gap alone is **not** sufficient for a nonnormal
   operator.
@@ -438,7 +438,7 @@ smaller than dense bands but still scales with $N$, and is reported separately.
 The result: forward *and* reverse run at retained state independent of the
 block count, so `jax.grad` through a selected-head kinetic solve stays flat as
 $N$ grows while the naive tape grows linearly. No second-order guarantee is
-implied — at finite $W$ the windowed gradient need not be the gradient of any
+implied, at finite $W$ the windowed gradient need not be the gradient of any
 scalar surrogate, so differentiating it again does not yield a valid Hessian.
 
 With array bands, the bands themselves still occupy $O(Nm^2)$; when blocks are
@@ -459,7 +459,7 @@ The custom VJP then generates the *transposed* rows on the fly for the exact
 right-hand-side gradient (three block assemblies per index) and pulls the
 windowed band cotangents back through `block_fn`'s own derivative at each of
 the leading $K+w$ indices, so `jax.grad` with respect to `params` runs at
-$O((K+w)m^2)$ scratch — **no band arrays exist in either direction**, and the
+$O((K+w)m^2)$ scratch, **no band arrays exist in either direction**, and the
 reverse-mode footprint is measured flat from $N=32$ to $N=1024$ in the test
 suite and the transport-inversion benchmark.
 
@@ -487,7 +487,7 @@ $$
 with $S = \|\lambda_{K-1}\| \|x_{K-1}\|$ read off one selected-head solve.
 
 Turning that into a *relative* statement needs a lower bound on the gradient,
-which norms of the summands cannot give — they cannot see cancellation. One
+which norms of the summands cannot give. They cannot see cancellation. One
 windowed gradient supplies it through the reverse triangle inequality,
 $\|\nabla_p J\| \ge \|g_{W_0}\| - B(W_0)$, and that bound is valid whichever
 window produced it, so searching over windows costs no further solves.
@@ -507,10 +507,10 @@ conservative depends strongly on the family: measured across the block-dominant,
 weakly-dominant and kinetic chains in `tests/test_certified_window.py`, the
 realized error runs between two and a half and seven orders of magnitude below
 the certified one. The returned window is wider than strictly necessary by the
-same token — the certificate buys a guarantee, not the minimal window, and
+same token, the certificate buys a guarantee, not the minimal window, and
 `check_localized_gradient` remains the way to find out how much narrower you
 could have gone. And a chain that does not localize gets the full window with
-`status="full-window"` and a zero tail bound — an over-estimate, never an
+`status="full-window"` and a zero tail bound, an over-estimate, never an
 under-estimate.
 
 The certificate depends on the *cotangent*, not on the operator alone. That is
@@ -531,7 +531,7 @@ exactly the wrong place: the criterion gives up on the least collisional chain
 and drags the whole batch to the full window, while most chains would localize
 in a fraction of it.
 
-Padding to the maximum does not fix this — it *is* the problem. A segmented
+Padding to the maximum does not fix this, it *is* the problem. A segmented
 layout does: sort by window, cut into a few groups, trace one shape per group.
 `plan_chain_windows` chooses the cuts optimally by dynamic programming over the
 distinct window values, minimizing $\sum_b |b|(K + W_b)$.
@@ -562,7 +562,7 @@ shapes instead of twenty-four.
 
 Inside a bucket, `chain_window=` gives each chain its own window as a traced
 value. It changes which rows contribute to the gradient, not the retained
-state, which the bucket's static window fixes — so use it for accuracy
+state, which the bucket's static window fixes, so use it for accuracy
 bookkeeping, and the buckets for memory. With `chain_window` equal to the
 static window the result is bit-identical to the uniform path.
 

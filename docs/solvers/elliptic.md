@@ -59,7 +59,7 @@ a *tridiagonal* system along $x$ after second-order finite differencing. All
 $n_z/2+1$ modes are solved simultaneously through one call to
 {func}`solvax.tridiagonal.tridiagonal_solve` with the $x$ axis leading and the
 mode index batched, so the whole inversion costs one FFT, one batched Thomas
-sweep of $O(n_xn_z)$ work, and one inverse FFT — direct, not iterative.
+sweep of $O(n_xn_z)$ work, and one inverse FFT, direct, not iterative.
 
 The $x$ boundaries use an odd-reflected ghost value,
 $\phi_\mathrm{ghost}=-\phi_\mathrm{boundary\ cell}$. The boundary face lies
@@ -96,7 +96,7 @@ it; the pure-`lax.scan` Thomas default is portable and bit-reproducible.
 
 Both routines are pure JAX: the solve composes with `jit`, batches under
 `vmap` (e.g. over stacked right-hand sides), and differentiates through the
-FFTs and the tridiagonal sweep with `jax.grad` — so the geometry weights
+FFTs and the tridiagonal sweep with `jax.grad`, so the geometry weights
 `g11`/`g33` and the right-hand side are all valid differentiation targets.
 
 ## Comparison with alternatives

@@ -17,7 +17,7 @@ each preconditioner's action. `tests/test_direct.py`, `test_banded.py`,
 ## Differentiation exactness
 
 Reverse- and forward-mode derivatives are validated against dense analytic
-gradients, finite differences, and `jax.linear_transpose` self-consistency —
+gradients, finite differences, and `jax.linear_transpose` self-consistency.
 including the structure-preserving custom VJPs (bounded truncated adjoint at
 full window equals the taped gradient to rounding; mixed-precision implicit
 adjoint matches the exact float64 gradient at working precision) and the
@@ -39,7 +39,7 @@ collective counts of compiled primal and adjoint solves obey the measured
 invariants ({doc}`benchmarks/collectives`). `test_sharding.py` and
 `tests/conftest.py`.
 
-## Robustness and failure reporting
+## Convergence and failure reporting
 
 Breakdown statuses (PCG non-positive curvature, preconditioner breakdown,
 iteration limits), tiny-pivot clamping, ill-conditioned Anderson histories,

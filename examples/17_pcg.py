@@ -5,6 +5,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Running preconditioned conjugate gradients on {jax.default_backend()}", flush=True)
+
 diagonal = {"velocity": jnp.array([2.0, 5.0]), "potential": jnp.array([10.0])}
 rhs = {"velocity": jnp.array([1.0, -2.0]), "potential": jnp.array([3.0])}
 
@@ -18,10 +20,10 @@ def precondition(residual):
 
 
 solution = sx.pcg(matvec, rhs, precond=precondition, rtol=1.0e-10, max_steps=8)
-print("status:", sx.status_name(solution.status))
-print("iterations:", int(solution.iterations))
-print("relative residual:", float(solution.relative_residual_norm))
-print("solution:", solution.x)
+print("status:", sx.status_name(solution.status), flush=True)
+print("iterations:", int(solution.iterations), flush=True)
+print("relative residual:", float(solution.relative_residual_norm), flush=True)
+print("solution:", solution.x, flush=True)
 
 
 def squared_solution_norm(scale):
@@ -45,4 +47,4 @@ def squared_solution_norm(scale):
     return sum(jnp.vdot(leaf, leaf).real for leaf in jax.tree.leaves(solved.x))
 
 
-print("implicit gradient:", float(jax.grad(squared_solution_norm)(1.0)))
+print("implicit gradient:", float(jax.grad(squared_solution_norm)(1.0)), flush=True)

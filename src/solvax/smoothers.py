@@ -3,8 +3,8 @@
 A *smoother* is not a solver. Its only job is to annihilate the error
 components a coarse grid cannot represent, so that what survives the sweep
 is smooth enough for the coarse-grid correction to remove. Multigrid works
-when the two are complementary, and it fails — at any cycle index, with
-any transfer — when they are not (Brandt 1977; Trottenberg et al., ch. 2
+when the two are complementary, and it fails, at any cycle index, with
+any transfer, when they are not (Brandt 1977; Trottenberg et al., ch. 2
 and 4).
 
 Every builder here returns a callable in the multigrid smoother protocol
@@ -23,36 +23,36 @@ current ``x``. :func:`relaxation` converts any approximate inverse
 and every other builder in this module is that adaptor wrapped around a
 particular ``M``:
 
-- :func:`jacobi_smoother` — ``M = diag(A)``. Cheap and perfectly
+- :func:`jacobi_smoother`, ``M = diag(A)``. Cheap and perfectly
   parallel; the classical choice for isotropic operators, where
   ``omega = 2/3`` minimizes the smoothing factor of the model Laplacian.
-- :func:`chebyshev_smoother` — polynomial smoothing of ``M^{-1} A`` over
+- :func:`chebyshev_smoother`, polynomial smoothing of ``M^{-1} A`` over
   ``[lambda_max/ratio, lambda_max]``: ``degree`` matvecs per application,
   no sequential coupling between points, stronger than the same number of
   damped sweeps (Adams et al. 2003); :func:`lambda_max_estimate` supplies
   the upper bound.
-- :func:`block_jacobi_smoother` — dense blocks along one axis (velocity,
+- :func:`block_jacobi_smoother`, dense blocks along one axis (velocity,
   species, moments), LU-factored once and applied batched: the remedy
   when the *within-cell* physics is stiff.
-- :func:`tridiagonal_smoother` — line relaxation: solve the strongly
+- :func:`tridiagonal_smoother`, line relaxation: solve the strongly
   coupled grid direction exactly, batched over all others, using the
   vendor-aware :func:`solvax.tridiagonal.tridiagonal_solve` (cuSPARSE on
   GPU, Thomas on CPU) or its cyclic variant on a periodic axis. This is
   the standard cure for anisotropic coupling, where point smoothers stall
   (Trottenberg et al., ch. 5).
-- :func:`plane_smoother` — solve whole two-dimensional planes exactly,
+- :func:`plane_smoother`, solve whole two-dimensional planes exactly,
   batched over the remaining axes, via banded (or periodic banded) LU.
   Needed when the operator is strongly coupled in *two* directions at
   once, e.g. across both field-line angles.
-- :func:`upwind_smoother` — line relaxation whose sweep *order follows the
+- :func:`upwind_smoother`, line relaxation whose sweep *order follows the
   wind*. For a streaming/advection operator the error is transported along
   characteristics, so a relaxation ordered downstream removes it in
   essentially one sweep while the reverse ordering barely converges. The
   ordering is expressed pointwise: keeping only the coupling to the
   upstream neighbour makes the swept operator triangular in the flow
   direction, so one tridiagonal solve *is* the ordered Gauss-Seidel sweep
-  — no sequential loop over grid points, no dynamic control flow.
-- :func:`alternating_smoother` — compose the above multiplicatively
+  - no sequential loop over grid points, no dynamic control flow.
+- :func:`alternating_smoother`, compose the above multiplicatively
   (alternating-direction relaxation); each component refreshes the
   residual itself.
 
@@ -62,26 +62,26 @@ given coarsening cannot represent, estimated by power iteration on the
 Fourier-projected error-propagation operator. This is the empirical
 counterpart of Brandt's local Fourier analysis smoothing factor ``mu``,
 and it is the number to tune ``omega``, sweep counts and orderings
-against — a smoother with ``mu`` near 1 will not be rescued by the rest
+against, a smoother with ``mu`` near 1 will not be rescued by the rest
 of the cycle.
 
 References
 ----------
 - A. Brandt, "Multi-level adaptive solutions to boundary-value problems",
-  Math. Comp. 31, 333 (1977) — local Fourier analysis, the smoothing
+  Math. Comp. 31, 333 (1977), local Fourier analysis, the smoothing
   factor, and smoother/coarse-grid complementarity.
 - U. Trottenberg, C. W. Oosterlee & A. Schüller, *Multigrid*, Academic
-  Press (2001) — chapters 2, 4 and 5: damped Jacobi and its optimal
+  Press (2001), chapters 2, 4 and 5: damped Jacobi and its optimal
   ``omega``, line and plane relaxation, alternating directions,
   anisotropy and semicoarsening.
 - A. Brandt & I. Yavneh, "Accelerated multigrid convergence and
   high-Reynolds recirculating flows", SIAM J. Sci. Comput. 14, 607 (1993)
-  — downstream (upwind) relaxation ordering for convection-dominated
+  - downstream (upwind) relaxation ordering for convection-dominated
   operators.
 - M. F. Adams, M. Brezina, J. J. Hu & R. S. Tuminaro, "Parallel multigrid
   smoothing: polynomial versus Gauss-Seidel", J. Comput. Phys. 188 (2003).
 - Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM
-  (2003), ch. 4 — Jacobi, Gauss-Seidel and block relaxation as splittings.
+  (2003), ch. 4, Jacobi, Gauss-Seidel and block relaxation as splittings.
 """
 
 from __future__ import annotations
@@ -305,8 +305,8 @@ def block_jacobi_smoother(
 ) -> Smoother:
     """Damped block-Jacobi relaxation with caller-supplied dense blocks.
 
-    Each block couples all entries along ``axis`` — a velocity, pitch,
-    species or moment index — at one grid point, and is inverted exactly.
+    Each block couples all entries along ``axis``, a velocity, pitch,
+    species or moment index, at one grid point, and is inverted exactly.
     The blocks are LU-factored once at build time (batched, with partial
     pivoting) and applied as one batched ``lu_solve`` per sweep, so the
     within-cell physics is treated implicitly while the grid coupling is
@@ -444,7 +444,7 @@ def upwind_smoother(
     bands with :func:`jax.numpy.where` makes the swept operator triangular
     in the flow direction wherever the wind has one sign, so a *single*
     :func:`solvax.tridiagonal.tridiagonal_solve` performs the whole ordered
-    sweep — batched over every other axis, with no sequential grid loop and
+    sweep, batched over every other axis, with no sequential grid loop and
     no data-dependent control flow. Where the sign changes, the remaining
     2x2 coupling is simply solved exactly too, which is stronger than
     Gauss-Seidel, never weaker.
@@ -459,7 +459,7 @@ def upwind_smoother(
         order: ``"upwind"`` follows the wind; ``"downwind"`` is its exact
             reverse; ``"forward"`` and ``"backward"`` are the wind-agnostic
             fixed orderings (increasing and decreasing index). The last
-            three exist to measure what the ordering is worth — at high
+            three exist to measure what the ordering is worth, at high
             mesh Peclet number ``"upwind"`` beats all of them.
         periodic: solve cyclic lines.
         omega: relaxation weight.
@@ -547,8 +547,8 @@ def plane_smoother(
 ) -> Smoother:
     """Exact two-dimensional plane relaxation, batched over the other axes.
 
-    When an operator is strongly coupled along *two* axes at once — both
-    field-line angles of a transport operator, say — no line smoother
+    When an operator is strongly coupled along *two* axes at once, both
+    field-line angles of a transport operator, say, no line smoother
     covers it and the alternating-direction composition degrades as the
     coupling grows. Plane relaxation inverts the whole plane instead
     (Trottenberg et al., section 5.2). The five-point plane operator is
@@ -560,7 +560,7 @@ def plane_smoother(
 
     The exact plane solve costs ``O(n_first * n_second^2)`` per plane
     instead of the ``O((n_first * n_second)^3)`` of a dense block inverse,
-    but its factors are ``O(n_first * n_second^2)`` per plane — order the
+    but its factors are ``O(n_first * n_second^2)`` per plane, order the
     ``axes`` so the *shorter* one is second.
 
     Args:
@@ -674,7 +674,7 @@ def high_frequency_mask(
     On a periodic grid, mode ``k`` along an axis has frequency
     ``theta = 2 pi k / n``; halving that axis aliases everything with
     ``|theta| >= pi / 2`` onto the coarse grid. A mode is therefore *high
-    frequency* — the smoother's responsibility, not the coarse grid's — as
+    frequency* (the smoother's responsibility, not the coarse grid's) as
     soon as it is high along at least one coarsened axis.
 
     Args:

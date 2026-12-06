@@ -11,7 +11,7 @@ offset ``upper_bw - r``:
 Entries of ``bands`` outside that range are ignored. The LU factorization is
 Doolittle elimination *without pivoting*, carried out column by column in
 banded storage with a ``jax.lax.scan`` (static shapes, so everything is
-jit/vmap/grad-transparent — XLA handles row pivoting poorly, and avoiding it
+jit/vmap/grad-transparent, XLA handles row pivoting poorly, and avoiding it
 is the point of this module). Two safeguards substitute for pivoting:
 
 - *row equilibration*: each row is pre-scaled by ``1 / max|row|``;
@@ -23,18 +23,18 @@ is the point of this module). Two safeguards substitute for pivoting:
 LU without pivoting is guaranteed backward-stable only for diagonally
 dominant (or block-dominant) systems (Demmel, Higham & Schreiber, Numer.
 Linear Algebra Appl. 2, 173 (1995)); with equilibration and static pivoting it
-is a robust practical choice for the advection-dominated periodic 1-D
+works well for the advection-dominated periodic 1-D
 operators these routines target, but callers should monitor the clamp counter
 in weakly-dominant regimes.
 
-Periodic (circulant-banded) systems ``A = B + U V^T`` — a banded core ``B``
-plus wrap-around corner blocks expressed as a low-rank update — are solved
+Periodic (circulant-banded) systems ``A = B + U V^T`` (a banded core ``B``
+plus wrap-around corner blocks expressed as a low-rank update) are solved
 with the Sherman-Morrison-Woodbury capacitance-matrix identity
 
     (B + U V^T)^{-1} = B^{-1} - B^{-1} U (I + V^T B^{-1} U)^{-1} V^T B^{-1},
 
 where the small dense capacitance matrix ``I + V^T B^{-1} U`` is LU-factored
-once (with partial pivoting — it is tiny) and ``B^{-1} U`` is precomputed with
+once (with partial pivoting. It is tiny) and ``B^{-1} U`` is precomputed with
 the banded factorization, so each periodic solve costs one banded solve plus
 O(bw) dense work.
 
@@ -43,7 +43,7 @@ References
 - G. H. Golub & C. F. Van Loan, *Matrix Computations*, 4th ed., section 4.3
   (banded Gaussian elimination) and section 2.1.4 (Sherman-Morrison-Woodbury).
 - J. W. Demmel, N. J. Higham & R. S. Schreiber, "Stability of block LU
-  factorization", Numer. Linear Algebra Appl. 2, 173 (1995) — stability
+  factorization", Numer. Linear Algebra Appl. 2, 173 (1995), stability
   caveats for elimination without pivoting.
 """
 

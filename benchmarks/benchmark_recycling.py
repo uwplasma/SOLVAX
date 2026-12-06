@@ -7,7 +7,7 @@ primal solve ``A x = b`` (the model) and the adjoint solve ``A^T lam = g``
 
 - cold FGMRES per step (no reuse);
 - cold GCROT per step (deflation built, then discarded);
-- recycled GCROT carrying one pair per operator *direction* — the primal pair
+- recycled GCROT carrying one pair per operator *direction*, the primal pair
   across primal solves and a second, independent pair across adjoint solves.
 
 Also records the ``recycle_drift`` diagnostic per step next to the operator

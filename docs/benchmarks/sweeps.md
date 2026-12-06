@@ -1,4 +1,4 @@
-# Problem-suite robustness sweeps
+# Problem-suite convergence sweeps
 
 What it measures: iterations-to-tolerance, convergence, achieved residual, and
 warm wall time across the research problem families in
@@ -22,7 +22,7 @@ Jacobi preconditioning, float64, CPU).
 | family | sweep | iterations | behavior |
 |---|---|---|---|
 | Poisson | grid 16 → 64 | 8 → 44 | expected mesh dependence with point Jacobi |
-| convection–diffusion | Pe 0.1 → 100 | 145 → 35 | upwinding adds dominance at high Péclet — the literature's non-monotone curve |
+| convection–diffusion | Pe 0.1 → 100 | 145 → 35 | upwinding adds dominance at high Péclet, the literature's non-monotone curve |
 | Helmholtz | k 1 → 20 | ≈19 flat | into the indefinite regime at this size |
 | anisotropic diffusion | ε 1 → 10⁻³ | 18 → 70 → 20 | hardening at ε=10⁻², then grid alignment |
 
@@ -30,6 +30,6 @@ The baselines (`jax.scipy` `cg`/`gmres`) do not expose iteration counts; their
 achieved residuals and warm times are recorded in the JSON. Adapters with full
 iteration parity (lineax, PETSc) and the Dolan–Moré profile aggregation are
 the next stage of the benchmark program, together with line/additive
-preconditioning of the anisotropic family — the sweep above uses plain Jacobi
+preconditioning of the anisotropic family. The sweep above uses plain Jacobi
 everywhere precisely so the problem hardness, not the preconditioner, is what
 varies.
