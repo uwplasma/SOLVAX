@@ -66,7 +66,9 @@ def test_import_warning_names_the_defect_and_the_workaround(monkeypatch) -> None
 
 def test_import_skips_equinox_until_an_operator_is_used() -> None:
     code = (
-        "import sys, solvax; assert 'equinox' not in sys.modules; "
+        "import sys, solvax; "
+        "assert {'operators', 'precond', 'separable', 'transfer'} <= set(dir(solvax)); "
+        "assert 'equinox' not in sys.modules; "
         "assert solvax.jacobi is solvax.precond.jacobi; "
         "assert solvax.MatrixFreeOperator.__module__ == 'solvax.operators'; "
         "assert 'equinox' in sys.modules and 'FastDiagonal' in dir(solvax)"
