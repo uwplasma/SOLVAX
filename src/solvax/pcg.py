@@ -11,6 +11,7 @@ from jax import lax
 
 PyTree = Any
 MatVec = Callable[[PyTree], PyTree]
+InnerProduct = Callable[[PyTree, PyTree], jax.Array]
 RUNNING = 0
 CONVERGED = 1
 MAX_ITERATIONS = 2
@@ -33,7 +34,8 @@ class PCGSolution(NamedTuple):
 
     Attributes:
         x: solution pytree with the structure and common dtype of ``b``.
-        residual_norm: final recursively updated residual 2-norm (real scalar).
+        residual_norm: final recursively updated residual norm (real scalar; the
+            2-norm unless ``norm`` is given).
         relative_residual_norm: ``residual_norm / max(||b||, tiny)``.
         iterations: number of PCG steps taken (``int32``).
         converged: ``status == CONVERGED``.
@@ -120,15 +122,15 @@ def _tree_dot(left: PyTree, right: PyTree) -> jax.Array:
         return jnp.real(sum(products[1:], products[0]))
 
 
-def _tree_norm(value: PyTree) -> jax.Array:
-    return jnp.sqrt(jnp.maximum(_tree_dot(value, value), 0.0))
+def _tree_norm(value: PyTree, dot: InnerProduct = _tree_dot) -> jax.Array:
+    return jnp.sqrt(jnp.maximum(dot(value, value), 0.0))
 
 
-def _tree_multi_dot(*pairs: tuple[PyTree, PyTree]) -> jax.Array:
+def _tree_multi_dot(dot: InnerProduct, *pairs: tuple[PyTree, PyTree]) -> jax.Array:
     """Evaluate independent inner products in one XLA reduction stage."""
 
     with jax.named_scope("solvax.pcg.batched_inner_product_reductions"):
-        return jnp.stack([_tree_dot(left, right) for left, right in pairs])
+        return jnp.stack([dot(left, right) for left, right in pairs])
 
 
 def _identity(value: PyTree) -> PyTree:
@@ -147,6 +149,8 @@ def _single_reduction_pcg(
     scalar_dtype: jnp.dtype,
     max_steps: int,
     zero_start: bool,
+    dot: InnerProduct,
+    norm: Callable[[PyTree], jax.Array] | None,
 ) -> PCGSolution:
     """PETSc-style PCG rearrangement with one reduction stage per step."""
 
@@ -154,9 +158,10 @@ def _single_reduction_pcg(
     z0 = _pcg_precondition(precond, residual0)
     applied0 = _pcg_matvec(matvec, z0)
     rho0, delta0, residual_squared0 = _tree_multi_dot(
-        (residual0, z0), (z0, applied0), (residual0, residual0)
+        dot, (residual0, z0), (z0, applied0), (residual0, residual0)
     )
     residual_norm0 = jnp.sqrt(jnp.maximum(residual_squared0, 0.0))
+    residual_norm0 = residual_norm0 if norm is None else norm(residual0)
     finite0 = jnp.isfinite(residual_norm0) & jnp.isfinite(rho0) & jnp.isfinite(delta0)
     status0 = jnp.where(
         ~finite0,
@@ -185,11 +190,13 @@ def _single_reduction_pcg(
         z_next = _pcg_precondition(precond, residual_next)
         applied_z = _pcg_matvec(matvec, z_next)
         rho_next, delta_next, residual_squared = _tree_multi_dot(
+            dot,
             (residual_next, z_next),
             (z_next, applied_z),
             (residual_next, residual_next),
         )
         residual_norm = jnp.sqrt(jnp.maximum(residual_squared, 0.0))
+        residual_norm = residual_norm if norm is None else norm(residual_next)
         safe_rho = jnp.where(rho > 0.0, rho, 1.0)
         beta = jnp.where(rho_next > 0.0, rho_next / safe_rho, 0.0)
         curvature_next = delta_next - beta**2 * curvature
@@ -269,6 +276,9 @@ def pcg(
     atol: float = 0.0,
     max_steps: int = 500,
     single_reduction: bool = False,
+    inner_product: InnerProduct | None = None,
+    norm: Callable[[PyTree], jax.Array] | None = None,
+    flexible: bool = False,
 ) -> PCGSolution:
     """Solve a symmetric positive-definite pytree system with matrix-free PCG.
 
@@ -294,6 +304,18 @@ def pcg(
         atol: absolute residual tolerance.
         max_steps: maximum number of iterations; also fixes the history length.
         single_reduction: use the one-reduction-per-step recurrence.
+        inner_product: optional ``(left, right) -> scalar`` product used for every
+            inner product, as in :func:`solvax.gmres`; ``matvec`` and ``precond``
+            must be self-adjoint in it. Inside ``shard_map`` pass
+            :func:`solvax.axis_inner_product`, otherwise every product is a
+            partial sum over the local shard. Defaults to the Euclidean product.
+        norm: optional ``r -> scalar`` used for ``||b||``, the stopping test and
+            the reported residual norms; defaults to ``sqrt(inner_product(r, r))``.
+        flexible: use the Polak-Ribiere coefficient
+            ``max(0, <r_new - r, z_new>) / <r, z>`` instead of ``<r_new, z_new> / <r, z>``.
+            It keeps PCG convergent when ``precond`` varies between iterations (an
+            inexact inner solve, or one applied in lower precision) (Notay 2000).
+            Not available with ``single_reduction``.
 
     Returns:
         :class:`PCGSolution`. ``status`` is ``MAX_ITERATIONS`` if still running
@@ -302,11 +324,14 @@ def pcg(
 
     Raises:
         ValueError: for negative ``max_steps`` or tolerances, a ``b`` without
-            leaves, or an ``x0`` whose structure differs from ``b``.
+            leaves, an ``x0`` whose structure differs from ``b``, or ``flexible``
+            with ``single_reduction``.
     """
 
     if max_steps < 0:
         raise ValueError("max_steps must be non-negative")
+    if flexible and single_reduction:
+        raise ValueError("flexible PCG needs the classical recurrence (single_reduction=False)")
     if rtol < 0.0 or atol < 0.0:
         raise ValueError("PCG tolerances must be non-negative")
     leaves = jax.tree.leaves(b)
@@ -323,8 +348,10 @@ def pcg(
             raise ValueError("x0 and b must have identical pytree structure")
         x0 = jax.tree.map(lambda leaf: jnp.asarray(leaf, dtype=dtype), x0)
     precond = _identity if precond is None else precond
+    dot = _tree_dot if inner_product is None else lambda u, v: jnp.real(inner_product(u, v))
+    measure = (lambda value: _tree_norm(value, dot)) if norm is None else norm
 
-    b_norm = _tree_norm(b)
+    b_norm = measure(b)
     if not zero_start:  # b = 0 has the solution 0, which rtol * ||b|| = 0 never reaches from x0
         x0 = jax.tree.map(lambda leaf: jnp.where(b_norm == 0, jnp.zeros_like(leaf), leaf), x0)
     tolerance = jnp.maximum(
@@ -344,11 +371,13 @@ def pcg(
             scalar_dtype=scalar_dtype,
             max_steps=max_steps,
             zero_start=zero_start,
+            dot=dot,
+            norm=norm,
         )
     residual0 = b if zero_start else _tree_sub(b, _pcg_matvec(matvec, x0))
-    residual_norm0 = _tree_norm(residual0)
+    residual_norm0 = measure(residual0)
     z0 = _pcg_precondition(precond, residual0)
-    rho0 = _tree_dot(residual0, z0)
+    rho0 = dot(residual0, z0)
     finite0 = jnp.isfinite(residual_norm0) & jnp.isfinite(rho0)
     status0 = jnp.where(
         ~finite0,
@@ -368,16 +397,16 @@ def pcg(
     def body_fun(state):
         count, x, residual, z, direction, rho, _, _, history = state
         applied = _pcg_matvec(matvec, direction)
-        curvature = _tree_dot(direction, applied)
+        curvature = dot(direction, applied)
         curvature_finite = jnp.isfinite(curvature)
         curvature_ok = curvature > 0.0
         safe_curvature = jnp.where(curvature_ok, curvature, 1.0)
         alpha = jnp.where(curvature_ok, rho / safe_curvature, 0.0)
         x_next = _tree_add_scaled(x, alpha, direction)
         residual_next = _tree_add_scaled(residual, -alpha, applied)
-        residual_norm = _tree_norm(residual_next)
+        residual_norm = measure(residual_next)
         z_next = _pcg_precondition(precond, residual_next)
-        rho_next = _tree_dot(residual_next, z_next)
+        rho_next = dot(residual_next, z_next)
         finite = (
             curvature_finite
             & jnp.isfinite(alpha)
@@ -386,7 +415,10 @@ def pcg(
         )
         rho_ok = rho_next > 0.0
         safe_rho = jnp.where(rho > 0.0, rho, 1.0)
-        beta = jnp.where(rho_ok, rho_next / safe_rho, 0.0)
+        numerator = rho_next
+        if flexible:  # Polak-Ribiere
+            numerator = jnp.maximum(dot(_tree_sub(residual_next, residual), z_next), 0.0)
+        beta = jnp.where(rho_ok, numerator / safe_rho, 0.0)
         direction_next = _tree_add_scaled(z_next, beta, direction)
         status = jnp.where(
             ~finite,
@@ -460,6 +492,10 @@ def pcg_linear_solve(
     atol: float = 0.0,
     max_steps: int = 500,
     single_reduction: bool = False,
+    inner_product: InnerProduct | None = None,
+    norm: Callable[[PyTree], jax.Array] | None = None,
+    flexible: bool = False,
+    symmetric: bool = False,
     transpose_precond: MatVec | None = None,
     transpose_rtol: float | None = None,
     transpose_atol: float | None = None,
@@ -484,6 +520,11 @@ def pcg_linear_solve(
         atol: primal absolute tolerance.
         max_steps: primal iteration limit.
         single_reduction: use the one-reduction recurrence in both solves.
+        inner_product: inner product of both solves, as in :func:`pcg`.
+        norm: stopping norm of both solves, as in :func:`pcg`.
+        flexible: Polak-Ribiere coefficient in both solves, as in :func:`pcg`.
+        symmetric: passed to :func:`jax.lax.custom_linear_solve`: the transpose
+            solve applies ``matvec`` itself instead of its traced transpose.
         transpose_precond: preconditioner of the transpose solve; defaults to
             ``precond``.
         transpose_rtol: transpose-solve ``rtol``; defaults to ``rtol``.
@@ -496,6 +537,9 @@ def pcg_linear_solve(
         to ``b`` and to values closed over by ``matvec`` are implicit.
     """
 
+    common: dict[str, Any] = dict(
+        single_reduction=single_reduction, inner_product=inner_product, norm=norm, flexible=flexible
+    )
     adjoint_precond = precond if transpose_precond is None else transpose_precond
     adjoint_rtol = rtol if transpose_rtol is None else transpose_rtol
     adjoint_atol = atol if transpose_atol is None else transpose_atol
@@ -510,7 +554,7 @@ def pcg_linear_solve(
             rtol=rtol,
             atol=atol,
             max_steps=max_steps,
-            single_reduction=single_reduction,
+            **common,
         )
         return solution.x, _diagnostics(solution)
 
@@ -522,7 +566,7 @@ def pcg_linear_solve(
             rtol=adjoint_rtol,
             atol=adjoint_atol,
             max_steps=adjoint_steps,
-            single_reduction=single_reduction,
+            **common,
         )
         # A nonfinite cotangent must reach the leaves as NaN, not be absorbed as a zero gradient.
         nan = jnp.where(solution.status == NONFINITE, jnp.nan, 1.0)
@@ -533,6 +577,7 @@ def pcg_linear_solve(
         b,
         solve=solve,
         transpose_solve=transpose_solve,
+        symmetric=symmetric,
         has_aux=True,
     )
     return PCGSolution(x, *diagnostics)
