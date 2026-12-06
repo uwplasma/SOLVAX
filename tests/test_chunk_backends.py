@@ -49,6 +49,12 @@ def test_unknown_backend_raises():
         chunk_map(lambda a: a, jnp.arange(4.0), backend="nonsense")
 
 
+def test_unknown_backend_from_the_environment_names_the_variable(monkeypatch):
+    monkeypatch.setenv("SOLVAX_CHUNK_BACKEND", "nonsense")
+    with pytest.raises(ValueError, match="from the environment variable SOLVAX_CHUNK_BACKEND"):
+        chunk_map(lambda a: a, jnp.arange(4.0))
+
+
 # ------------------------------------------------------------ correctness ---
 X64 = jax.config.jax_enable_x64
 
