@@ -249,7 +249,7 @@ def shard_batch(
     output_rank: int,
     output_batch_axis: int = 0,
     axis_name: str = "device",
-    check_vma: bool = True,
+    check_vma: bool = False,
 ) -> Callable[[InputT], OutputT]:
     """Run independent batch shards without compiler-inserted replication.
 
@@ -269,9 +269,13 @@ def shard_batch(
         output_rank: Rank of the global output array.
         output_batch_axis: Batch-axis position in the output.
         axis_name: Mesh axis that partitions the batch.
-        check_vma: Keep JAX's varying-axis check (``check_rep`` on JAX 0.4).
-            Pass ``False`` for a local program it wrongly rejects, such as one
-            containing ``custom_linear_solve``.
+        check_vma: Turn on JAX's varying-axis type check (``check_rep`` on
+            JAX 0.4). Off by default: the check rejects correct batch programs
+            (a right-hand side that is not mapped while the operator is,
+            ``fixed_work`` loops, loop carries started from constants on JAX
+            0.6, derivatives with respect to replicated values the local
+            program closes over, ``while_loop`` on JAX 0.4). Turning it off
+            changes no result and inserts no collective.
 
     Returns:
         A global function with the same call signature as ``local_function``.
