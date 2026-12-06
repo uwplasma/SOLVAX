@@ -321,6 +321,10 @@ def affine_fixed_point_gmres(
             False,
         ),
     )
+    it_zero = jnp.where(jnp.isfinite(raw_iterations), raw_iterations * 0.0, 0.0)
+    correction_x = jax.tree.map(
+        lambda leaf: leaf + jnp.asarray(it_zero, leaf.dtype), correction_x
+    )
     iterations = jax.lax.stop_gradient(raw_iterations).astype(jnp.int32)
     x = tree_add(x0, correction_x)
     residual = tree_sub(mapping(x), x)

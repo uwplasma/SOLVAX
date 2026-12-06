@@ -560,6 +560,11 @@ def pcg_linear_solve(
         solve=solve,
         transpose_solve=transpose_solve,
     )
+    # Materialize a concrete zero cotangent on raw_diag for JAX < 0.8 transpose_solve.
+    diag_zero = sum(
+        jnp.where(jnp.isfinite(a), a * 0.0, 0.0).sum() for a in jax.tree.leaves(raw_diag)
+    )
+    x = jax.tree.map(lambda leaf: leaf + jnp.asarray(diag_zero, leaf.dtype), x)
     diagnostics = jax.tree.map(
         lambda a, p: (jax.lax.stop_gradient(a) > 0.5)
         if p.dtype == jnp.bool_
