@@ -35,7 +35,7 @@ float32-level error:
 ## Backward cost
 
 Unrolled differentiation is equally accurate when the refinement converges.
-the difference is cost. The custom VJP's backward is refinement sweeps on the
+The cost differs. The custom VJP's backward is refinement sweeps on the
 transposed factors, not a taped loop through a differentiated factorization:
 
 | N, m | unrolled temp | implicit temp | unrolled warm | implicit warm |

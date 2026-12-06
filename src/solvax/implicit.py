@@ -18,9 +18,9 @@ Likewise, for a root ``x*`` of ``f(x, theta) = 0``,
 which requires one linear solve against the Jacobian of ``f`` at the root.
 In both cases the forward solver is treated as a black box: it may iterate
 to arbitrary tolerance, use stopping criteria, restarts, preconditioning.
-none of that is differentiated. The adjoint costs exactly one additional
-(transposed / tangent) solve, independent of how many iterations the
-forward solve took.
+The derivative uses the converged state and one additional solve
+(transposed for reverse mode and tangent for forward mode). Its solve count
+is independent of the forward iteration count.
 
 These wrappers are thin layers over :func:`jax.lax.custom_linear_solve` and
 :func:`jax.lax.custom_root`, specialised to the "bring your own solver"

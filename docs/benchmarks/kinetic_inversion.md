@@ -1,7 +1,6 @@
 # Kinetic transport inversion
 
-What it measures: the end-to-end application the truncated adjoints exist for.
-recovering a collisionality profile of a spectral kinetic ladder from
+This benchmark uses truncated adjoints to recover a collisionality profile of a spectral kinetic ladder from
 truncated low-moment observations by damped Newton, with gradient and Hessian
 flowing through the bounded adjoint. See {doc}`../solvers/block_tridiagonal`.
 
@@ -22,7 +21,7 @@ Damped Newton converges quadratically to the exact profile, loss
 and the recorded finite-difference check of the adjoint gradient passed (no
 tolerance is recorded). The extended-profile misfit Hessian spectrum `{3e-10, 1e-5, 1.5e-1}`
 shows the quadratic coefficient is unidentifiable from truncated moments.
-the adjoint machinery diagnoses observability for free.
+The adjoint also identifies which parameters the data constrain.
 
 ## Physics scale on GPU (m=195, generated blocks)
 

@@ -1,8 +1,7 @@
 """Head-to-head baselines: SOLVAX vs jax.scipy, lineax, and scipy.sparse.
 
 Runs the research problem families (:mod:`benchmarks.problems`) at identical
-tolerance with **no preconditioning anywhere**, identical knobs, so the
-comparison isolates solver implementations rather than preconditioner choices
+tolerance and **without preconditioning** to isolate the solver implementations
 (Jacobi-preconditioned SOLVAX numbers live in ``benchmark_sweeps``). Records:
 
 1. **Head-to-head table** at rtol 1e-8: iterations (where the API exposes
@@ -18,8 +17,8 @@ comparison isolates solver implementations rather than preconditioner choices
 
 `lineax` is an optional dependency (``pip install solvax[bench]``); its rows
 are skipped when absent. SciPy solves run on NumPy arrays on the same host.
-iterations are the primary cross-library metric, wall time is reported with
-that caveat.
+Iteration counts are the primary cross-library metric. Wall times include
+these execution differences.
 """
 
 from __future__ import annotations

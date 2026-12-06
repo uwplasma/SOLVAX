@@ -18,10 +18,10 @@ each preconditioner's action. `tests/test_direct.py`, `test_banded.py`,
 
 Reverse- and forward-mode derivatives are validated against dense analytic
 gradients, finite differences, and `jax.linear_transpose` self-consistency.
-including the structure-preserving custom VJPs (bounded truncated adjoint at
-full window equals the taped gradient to rounding; mixed-precision implicit
-adjoint matches the exact float64 gradient at working precision) and the
-implicit paths (`linear_solve`, `pcg_linear_solve`, `root_solve`,
+The tests cover the structure-preserving custom VJPs. The bounded truncated
+adjoint at full window equals the taped gradient to rounding. The mixed-precision implicit
+adjoint matches the exact float64 gradient at working precision. The tests
+also cover the implicit paths (`linear_solve`, `pcg_linear_solve`, `root_solve`,
 `newton_krylov`). `test_autodiff.py`, `test_implicit.py`, `test_direct.py`,
 `test_mixed_precision.py`, `test_tridiagonal.py`.
 

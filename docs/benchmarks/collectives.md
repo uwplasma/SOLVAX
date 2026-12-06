@@ -43,8 +43,8 @@ schedule is backend-invariant (`benchmarks/results/gpu/collectives.json`).
 
 Weak scaling at constant per-device size
 (`benchmarks/results/gpu/gpu_weak_scaling.json`): single-reduction PCG runs
-1e6 unknowns/device in 31.6 ms on one GPU and 2e6 across two in 31.4 ms.
-ideal. The fused `lax` tridiagonal path does **not** scale (3.9 → 7.8 ms for
+1e6 unknowns/device in 31.6 ms on one GPU and 2e6 across two in 31.4 ms, close to ideal weak scaling.
+The fused `lax` tridiagonal path does **not** scale (3.9 → 7.8 ms for
 2x work on 2 devices): its reshape/moveaxis layout defeats the sharding.
 Under sharding, use the leaf-local Thomas path; a sharding-aware layout for
 the fused path is the recorded follow-up.

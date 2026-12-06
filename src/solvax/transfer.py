@@ -73,7 +73,7 @@ References
   relation ``R = c P^T``, semicoarsening, and rediscretized coarse
   operators.
 - P. Wesseling, *An Introduction to Multigrid Methods*, Wiley (1992).
-  cell-centered transfers and their mirror closures.
+  Covers cell-centered transfers and their mirror closures.
 """
 
 from __future__ import annotations

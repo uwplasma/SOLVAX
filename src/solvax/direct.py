@@ -52,7 +52,7 @@ References
 ----------
 - G. H. Golub & C. F. Van Loan, *Matrix Computations*, 4th ed., section 4.5.
 - F. J. Escoto, PhD thesis (2025), https://arxiv.org/abs/2510.27513.
-  block-tridiagonal elimination over Legendre modes for kinetic equations,
+  Block-tridiagonal elimination over Legendre modes for kinetic equations,
   including the truncated-storage observation.
 """
 

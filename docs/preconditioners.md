@@ -272,7 +272,7 @@ smoother on the same interval.
 For a streaming operator the sweep *order* is what matters: relaxation must
 visit points downstream, otherwise the error is simply transported back in
 {cite}`brandt1993`. `upwind_smoother` expresses that ordering pointwise.
-keeping only the coupling to the upstream neighbour makes the swept operator
+Keeping only the coupling to the upstream neighbour makes the swept operator
 triangular in the flow direction, so a single batched tridiagonal solve
 performs the whole ordered sweep with no sequential grid loop.
 

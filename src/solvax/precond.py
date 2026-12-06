@@ -461,8 +461,8 @@ def multigrid(
     Nothing is assumed about the transfers, so the same routine covers
     geometric h-coarsening, semicoarsening (some axes never coarsen; build
     the transfers with :func:`solvax.transfer.grid_transfer`), and
-    p-/spectral coarsening. Coarse operators may be Galerkin products or.
-    usually cheaper, and structure-preserving, rediscretizations of the
+    p-/spectral coarsening. Coarse operators may be Galerkin products or
+    structure-preserving rediscretizations of the
     same physics on the coarse grid.
 
     The recursion is plain Python over the static level list, so the whole

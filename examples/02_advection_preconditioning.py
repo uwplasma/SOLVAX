@@ -1,8 +1,8 @@
 """Precondition an advection-dominated solve with a coarse-operator inverse.
 
 Unpreconditioned GMRES stagnates on strongly nonsymmetric (convection-
-dominated) operators; a complete factorization of a *simplified* operator.
-here the tridiagonal part. Restores fast convergence. This is the same
+dominated) operators; a complete factorization of a simplified operator (here the tridiagonal part)
+restores fast convergence. This is the same
 strategy production kinetic codes use (LU of a coupling-dropped
 "preconditioner matrix").
 

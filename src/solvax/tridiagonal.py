@@ -47,7 +47,7 @@ References
 ----------
 - L. H. Thomas, *Elliptic Problems in Linear Difference Equations over a
   Network*, Watson Sci. Comput. Lab. Report, Columbia University (1949).
-  the tridiagonal elimination algorithm.
+  Describes the tridiagonal elimination algorithm.
 - G. H. Golub & C. F. Van Loan, *Matrix Computations*, 4th ed., section 4.3
   (tridiagonal / banded Gaussian elimination).
 - NVIDIA cuSPARSE ``gtsv2`` batched tridiagonal solver, exposed in JAX as
@@ -388,7 +388,7 @@ def tridiagonal_solve(
     trailing column of ``rhs`` at once. The band arrays ``lower``, ``diag``,
     ``upper`` share the *system* shape (leading axis ``n`` plus any batch
     columns); ``rhs`` may carry **extra trailing axes** beyond that shape.
-    stacked right-hand sides / fields, which are all solved in a single pass.
+    The solver handles stacked right-hand sides or fields in one pass.
     Real bands with a complex ``rhs`` use independent real and imaginary solves,
     preserving real storage and fused accelerator kernels. Genuinely complex
     bands use the portable Thomas implementation.
