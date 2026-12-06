@@ -32,6 +32,8 @@ class ERKPair(NamedTuple):
         embedded_order: Order of the embedded solution; sets the controller exponent.
         fsal: True when the last stage is ``f(t + h, y_new)`` and is reused as the next
             step's first stage.
+        dense: Dense-output polynomials for ``erk_dense``, or None: one row per stage of
+            coefficients, highest power first, of ``p_i(s)`` with ``s`` the fraction of the step.
     """
 
     a: tuple[tuple[float, ...], ...]  # strictly lower triangular rows 1..s-1
@@ -41,6 +43,7 @@ class ERKPair(NamedTuple):
     order: int
     embedded_order: int
     fsal: bool  # last stage equals f(y_new): it is the next step's first stage
+    dense: tuple[tuple[float, ...], ...] | None = None
 
 
 #: Classical RK4; the embedded solution is the explicit midpoint rule (stage 2),
@@ -141,6 +144,65 @@ DOPRI8_7 = ERKPair(
     order=8,
     embedded_order=7,
     fsal=True,
+    # Bogacki and Shampine, Comput. Math. Appl. 20 (1990) 15, as in diffrax's ``Dopri8``.
+    dense=(
+        (
+            -6.34483493928604, 22.139650499809406, -30.061056828966645,
+            19.999006933368396, -6.6910181737837595, 1.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            -39.61079198522025, 116.44221495503422, -121.49996277313346,
+            52.227353279294555, -7.6142658045872675, 0.0,
+        ),
+        (
+            20.376121380879145, -67.14513188259572, 83.17210046398478,
+            -46.89191641810936, 10.728139263042886, 0.0,
+        ),
+        (
+            7.334709882679536, -16.56722435274965, 9.572450755599366,
+            -0.18908932250105956, 0.5526637063753649, 0.0,
+        ),
+        (
+            32.88017743524592, -89.9916014847245, 87.84060576772056,
+            -35.70759759462221, 4.218656262566515, 0.0,
+        ),
+        (
+            -10.158899052642676, 22.623748964853284, -17.415210777076297,
+            6.273644808324035, -0.6627209125361597, 0.0,
+        ),
+        (
+            -12.540126809878256, 32.23623401673554, -28.590328951479098,
+            10.316088127245076, -1.2636789001135462, 0.0,
+        ),
+        (
+            29.555300148451604, -82.10203154883598, 81.66309505843414,
+            -34.76507698666118, 5.410603789859042, 0.0,
+        ),
+        (
+            -41.79234864243906, 116.26621857911195, -114.93752913770093,
+            47.745797107822554, -7.032137906794574, 0.0,
+        ),
+        (
+            20.300692582210083, -53.90207774663854, 50.255836422617605,
+            -19.008209934160803, 2.3537586759714983, 0.0,
+        ),
+    ),
 )
 
 #: Shipped tableaux by name: ``"rk4_2"``, ``"bs3_2"``, ``"dopri5_4"`` and ``"dopri8_7"``.
@@ -189,10 +251,12 @@ def erk_step(
     pair: ERKPair,
     k1: Any | None = None,
     project: Callable[[Any], Any] | None = None,
+    stages: bool = False,
 ) -> tuple[Any, Any, Any]:
     """One embedded explicit RK step.
 
-    Returns ``(y_new, err, k_last)``. ``err`` is the embedded local-error
+    Returns ``(y_new, err, k_last)``, or with ``stages`` ``(y_new, err, ks)`` where ``ks``
+    stacks every stage (the input of ``erk_dense``) and ``ks[-1]`` is ``k_last``. ``err`` is the embedded local-error
     estimate with the structure of ``y``. ``k_last`` is ``f(t + h, y_new)`` for
     an FSAL pair (pass it back as ``k1``) and the last stage otherwise.
     ``project`` is applied to every stage state, never to ``y_new``.
@@ -206,6 +270,7 @@ def erk_step(
         k1: Precomputed first stage ``f(t, y)``; when None it is evaluated.
         project: Optional map applied to each intermediate stage state before ``f`` is
             evaluated there; None means identity.
+        stages: Return all the stage values instead of the last one.
 
     Returns:
         Tuple ``(y_new, err, k_last)``: the state at ``t + h``, the local-error estimate,
@@ -224,7 +289,30 @@ def erk_step(
         lambda *k: h * sum(w * kk for w, kk in zip(pair.e, k, strict=False) if w != 0.0),
         *ks,
     )
-    return y_new, err, ks[-1]
+    return y_new, err, jax.tree.map(lambda *k: jnp.stack(k), *ks) if stages else ks[-1]
+
+
+def erk_dense(pair: ERKPair, y: Any, h: Any, ks: Any, s: Any) -> Any:
+    """The continuous extension of a step at the fraction ``s`` of it: ``y + h s sum_i p_i(s) k_i``.
+
+    Args:
+        pair: Tableau with ``dense`` coefficients (``DOPRI8_7``).
+        y: State at the start of the step.
+        h: Step size.
+        ks: Stage values of the step, as returned by ``erk_step(..., stages=True)``.
+        s: Scalar in ``[0, 1]``; 1 gives ``y_new``.
+
+    Returns:
+        The state at ``t + s h``, with an error of order ``h^6`` for ``DOPRI8_7`` and no
+        further evaluation of the right-hand side.
+    """
+    if pair.dense is None:
+        raise ValueError("this ERKPair has no dense output")
+    coeffs = jnp.asarray(pair.dense)
+    p = coeffs[:, 0]
+    for column in coeffs[:, 1:].T:  # Horner
+        p = p * s + column
+    return jax.tree.map(lambda y, k: y + h * s * jnp.tensordot(p, k, axes=1), y, ks)
 
 
 def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Array:
@@ -397,6 +485,7 @@ __all__ = [
     "PIController",
     "RK4_2",
     "erk_integrate",
+    "erk_dense",
     "erk_step",
     "error_norm",
     "step_factor",

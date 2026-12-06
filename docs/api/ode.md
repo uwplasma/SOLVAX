@@ -6,7 +6,8 @@ the embedded local-error estimate with the new state. Four tableaux ship:
 solution, so the estimate costs no extra right-hand-side evaluation),
 `BS3_2` (Bogacki-Shampine 3(2), first-same-as-last), `DOPRI5_4`
 (Dormand-Prince 5(4), first-same-as-last) and `DOPRI8_7` (Prince-Dormand
-8(7), first-same-as-last).
+8(7), first-same-as-last). `erk_step(..., stages=True)` returns the stage values and
+`erk_dense` evaluates the continuous extension (error of order `h^6`) of a `DOPRI8_7` step from them.
 
 `error_norm` is a weighted RMS norm for pytrees. `step_factor` maps the
 current and previous error norms to a step multiplier with a `PIController`
