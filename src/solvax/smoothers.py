@@ -167,8 +167,8 @@ def jacobi_smoother(
     """Damped point-Jacobi relaxation ``x <- x + omega diag(A)^{-1} r``.
 
     The default ``omega = 2/3`` is the classical optimum for the model
-    Laplacian: it minimizes the worst high-frequency amplification factor,
-    giving a smoothing factor of ``1/3`` per sweep in any dimension
+    Laplacian. It minimizes the worst high-frequency amplification factor
+    to ``1/3`` per sweep in any dimension
     (Trottenberg et al., section 2.1). Undamped Jacobi (``omega = 1``)
     leaves the highest frequencies untouched and is *not* a smoother.
 

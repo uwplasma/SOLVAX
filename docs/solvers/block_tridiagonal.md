@@ -421,7 +421,7 @@ and $M=\min(W+1,N)$ for the primal window:
 - **Tail size.** Under uniform inverse localization
   $\lVert (A^{-1})_{ji}\rVert\le C_A\rho^{|j-i|}$ {cite}`demko1984,benzi2013`,
   the primal decays away from the source and the adjoint away from the output,
-  and each row cotangent is an outer product of the two, giving the doubled
+  and the outer product of the two in each row cotangent doubles the
   exponent. The least-decayed of the three band terms is the lower block
   $\bar L_j = -\lambda_j x_{j-1}^\top$, which sets the rate: the error is
   $O(\rho^{2w})$ for bounded generator sensitivity and

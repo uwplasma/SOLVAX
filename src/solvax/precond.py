@@ -280,8 +280,8 @@ def additive_preconditioner(
     Returns ``sum_i weights[i] * preconditioners[i](residual)``. The default
     is the arithmetic mean, which keeps the action's scale independent of the
     number of components. Positive weights preserve self-adjoint positive
-    definiteness when every component has those properties, making this the
-    PCG-safe counterpart to multiplicative :func:`line_smoother` for additive
+    definiteness when every component has those properties. This PCG-safe
+    counterpart to multiplicative :func:`line_smoother` supports additive
     line, block, or Schwarz preconditioners.
 
     Inputs and component results may be arrays or matching arbitrary pytrees.
@@ -389,7 +389,7 @@ class MultigridLevel(NamedTuple):
 
     Attributes:
         matvec: the operator on this level, ``v -> A_l v``.
-        smoother: either a ``jax.Array`` holding ``diag(A_l)``, giving a
+        smoother: either a ``jax.Array`` with ``diag(A_l)`` for a
             damped-Jacobi sweep, or a callable
             ``smoother(matvec, x, b) -> x`` improving the iterate ``x``
             (the protocol produced by :mod:`solvax.smoothers`).
