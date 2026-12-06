@@ -501,10 +501,31 @@ def pcg_linear_solve(
     adjoint_atol = atol if transpose_atol is None else transpose_atol
     adjoint_steps = max_steps if transpose_max_steps is None else transpose_max_steps
 
-    def solve(operator: MatVec, value: PyTree):
+    leaves = jax.tree.leaves(b)
+    dt = jnp.result_type(*(jnp.real(a).dtype for a in leaves)) if leaves else jnp.float64
+    proto = PCGDiagnostics(
+        jnp.zeros((), dt),
+        jnp.zeros((), dt),
+        jnp.zeros((), jnp.int32),
+        jnp.zeros((), jnp.bool_),
+        jnp.zeros((), jnp.int32),
+        jnp.zeros((max_steps + 1,), dt),
+    )
+    seed = sum(jnp.real(jnp.sum(a)) * 0.0 for a in leaves) if leaves else 0.0
+    b_seeded = jax.tree.map(lambda a: a + seed, b) if leaves else b
+    zero_d = jax.tree.map(lambda a: jnp.zeros(a.shape, dt) + seed, proto)
+    zero_const = jax.tree.map(lambda a: jnp.zeros(a.shape, dt), proto)
+
+    def aug_matvec(xd):
+        mx = matvec(xd[0])
+        mleaves = jax.tree.leaves(mx)
+        mseed = sum(jnp.real(jnp.sum(a)) * 0.0 for a in mleaves) if mleaves else 0.0
+        return (mx, jax.tree.map(lambda d_i: d_i + mseed, xd[1]))
+
+    def solve(operator: MatVec, rhs: PyTree):
         solution = pcg(
-            operator,
-            value,
+            lambda v: operator((v, zero_const))[0],
+            rhs[0],
             x0=x0,
             precond=precond,
             rtol=rtol,
@@ -512,12 +533,15 @@ def pcg_linear_solve(
             max_steps=max_steps,
             single_reduction=single_reduction,
         )
-        return solution.x, _diagnostics(solution)
+        return (
+            solution.x,
+            jax.tree.map(lambda a: jnp.asarray(a, dt), _diagnostics(solution)),
+        )
 
-    def transpose_solve(operator: MatVec, value: PyTree):
+    def transpose_solve(operator: MatVec, rhs: PyTree):
         solution = pcg(
-            operator,
-            value,
+            lambda v: operator((v, zero_const))[0],
+            rhs[0],
             precond=adjoint_precond,
             rtol=adjoint_rtol,
             atol=adjoint_atol,
@@ -526,14 +550,27 @@ def pcg_linear_solve(
         )
         # A nonfinite cotangent must reach the leaves as NaN, not be absorbed as a zero gradient.
         nan = jnp.where(solution.status == NONFINITE, jnp.nan, 1.0)
-        return jax.tree.map(lambda leaf: leaf * nan, solution.x), _diagnostics(solution)
+        return (jax.tree.map(lambda leaf: leaf * nan, solution.x), zero_const)
 
-    x, diagnostics = jax.lax.custom_linear_solve(
-        matvec,
-        b,
+    # Embed diagnostics as a zero-coupled linear slot rather than has_aux=True, avoiding
+    # JAX's custom_linear_solve out_axes bug under vmap-of-jvp (jacfwd) and hessian.
+    x, raw_diag = jax.lax.custom_linear_solve(
+        aug_matvec,
+        (b_seeded, zero_d),
         solve=solve,
         transpose_solve=transpose_solve,
-        has_aux=True,
+    )
+    # Materialize a concrete zero cotangent on raw_diag for JAX < 0.8 transpose_solve.
+    diag_zero = sum(
+        jnp.where(jnp.isfinite(a), a * 0.0, 0.0).sum() for a in jax.tree.leaves(raw_diag)
+    )
+    x = jax.tree.map(lambda leaf: leaf + jnp.asarray(diag_zero, leaf.dtype), x)
+    diagnostics = jax.tree.map(
+        lambda a, p: (jax.lax.stop_gradient(a) > 0.5)
+        if p.dtype == jnp.bool_
+        else jax.lax.stop_gradient(a).astype(p.dtype),
+        raw_diag,
+        proto,
     )
     return PCGSolution(x, *diagnostics)
 

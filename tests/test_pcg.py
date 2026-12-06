@@ -248,6 +248,46 @@ def test_pcg_linear_solve_adjoint_carries_a_nonfinite_cotangent():
     assert jnp.isnan(jax.grad(total)(1.0, jnp.nan))
 
 
+def test_pcg_linear_solve_supports_jacfwd_vmap_and_hessian():
+    """Issue 259 check for jacfwd, vmap(jacfwd) and hessian with diagnostics."""
+    a0 = jnp.array([[4.0, 1.0, 0.0], [1.0, 3.0, 0.5], [0.0, 0.5, 2.0]])
+    b0 = jnp.array([1.0, -2.0, 3.0])
+    theta = jnp.array([1.2, 0.5, 0.8])
+
+    def vec_both(t):
+        sol = pcg_linear_solve(
+            lambda x: (a0 + jnp.diag(t)) @ x, b0 * t[0], rtol=1.0e-12, max_steps=16
+        )
+        return sol.x
+
+    def vec_const_rhs(t):
+        sol = pcg_linear_solve(
+            lambda x: (a0 + jnp.diag(t)) @ x, b0, rtol=1.0e-12, max_steps=16
+        )
+        return sol.x
+
+    for fn, ref in (
+        (vec_both, lambda t: jnp.linalg.solve(a0 + jnp.diag(t), b0 * t[0])),
+        (vec_const_rhs, lambda t: jnp.linalg.solve(a0 + jnp.diag(t), b0)),
+    ):
+        assert jnp.allclose(
+            jax.jacfwd(fn)(theta), jax.jacfwd(ref)(theta), rtol=1.0e-10, atol=1.0e-12
+        )
+        batch = jnp.stack([theta, 1.3 * theta])
+        assert jnp.allclose(
+            jax.vmap(jax.jacfwd(fn))(batch),
+            jax.vmap(jax.jacfwd(ref))(batch),
+            rtol=1.0e-10,
+            atol=1.0e-12,
+        )
+        assert jnp.allclose(
+            jax.hessian(lambda t, f=fn: jnp.sum(f(t) ** 2))(theta),
+            jax.hessian(lambda t, r=ref: jnp.sum(r(t) ** 2))(theta),
+            rtol=1.0e-9,
+            atol=1.0e-11,
+        )
+
+
 @pytest.mark.parametrize("single_reduction", [False, True])
 @pytest.mark.parametrize("scale", [1e-16, 1e-3])
 def test_zero_rhs_with_nonzero_start_returns_zero_converged(single_reduction, scale):
