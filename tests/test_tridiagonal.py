@@ -6,6 +6,9 @@ against a dense reference, a hand-written numpy Thomas sweep, and the fused
 ``jax.lax.linalg`` backend.
 """
 
+import sys
+import types
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -25,8 +28,10 @@ from solvax.tridiagonal import (
     _THOMAS_WITH_PIVOTS,
     _checked_tridiagonal_result,
     _pallas_thomas,
+    _pallas_with_pivots,
     _scan_with_pivots,
     _thomas_pivots,
+    _triton_targets_device,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -729,6 +734,41 @@ def test_pallas_thomas_matches_scan_in_interpret_mode(n, shape, fields):
     got, want = _pallas_thomas(*args, interpret=True), _scan_with_pivots(*args)
     for g, w in zip(got, want, strict=True):  # FMA contraction may differ by an ulp on CPU
         np.testing.assert_allclose(g, w, rtol=1e-13, atol=1e-14)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _PALLAS_OK, reason="old jax cannot lower Pallas")
+def test_cuda_thomas_kernel_lowers_as_triton_when_jax_prefers_mosaic_gpu():
+    # jax 0.9.2-0.11.1 send a pallas_call without compiler parameters to Mosaic GPU,
+    # which needs Hopper and absl-py: on an A100 or A4000 the checked solve failed
+    # with "Cannot lower pallas_call on platform: gpu". The kernel asks for Triton.
+    if not _triton_targets_device():
+        pytest.skip("this jax has no Triton target for the default device; the scan runs")
+    args = tuple(jnp.ones((6, 4)) * v for v in (0.1, 2.0, 0.2, 1.0))
+    solve = jax.jit(lambda *a: solvax.tridiagonal_solve_checked(*a, method="thomas").solution)
+    try:
+        text = solve.trace(*args).lower(lowering_platforms=("cuda",)).as_text()
+    except RuntimeError as error:  # jax >= 0.12 needs a GPU to lower a Triton kernel
+        if "No supported GPU devices" not in str(error):
+            raise
+        pytest.skip("this jax lowers Triton kernels only on a GPU")
+    assert "triton" in text
+
+
+@pytest.mark.parametrize("table", [None, "supported", "unsupported"])
+def test_cuda_thomas_takes_the_scan_where_triton_has_no_target(monkeypatch, table):
+    # jax 0.11.0-0.11.1 compile Triton only for the GPUs in their table; other jax have none.
+    def get_gpu_info():
+        if table == "unsupported":
+            raise ValueError("Unsupported GPU device kind")
+
+    module = None if table is None else types.SimpleNamespace(get_gpu_info=get_gpu_info)
+    monkeypatch.setitem(sys.modules, "jax._src.pallas.triton.gpu_info", module)
+    assert _triton_targets_device() is (table != "unsupported")
+    if table == "unsupported":  # the CUDA branch then solves by the scan, on any backend
+        args = tuple(jnp.ones((6, 4)) * v for v in (0.1, 2.0, 0.2, 1.0))
+        for got, want in zip(_pallas_with_pivots(*args), _scan_with_pivots(*args), strict=True):
+            np.testing.assert_array_equal(got, want)
 
 
 @pytest.mark.gpu
