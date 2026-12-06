@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 from jax import lax
+from jax.flatten_util import ravel_pytree
 
 from solvax.krylov import KrylovSolution, gmres
 
@@ -276,11 +277,29 @@ def affine_fixed_point_gmres(
         mapped_trial = mapping(tree_add(x0, delta))
         return tree_sub(delta, tree_sub(mapped_trial, mapped0))
 
-    def solver(solve_precond, solve_rtol, solve_atol, solve_restarts):
+    # Older JAX passes symbolic zeros to the transpose solve when a result
+    # leaf is unused. Pack the correction and iteration count into one leaf
+    # so a partial cotangent arrives as an array with concrete zeros.
+    flat_residual, unravel = ravel_pytree(residual0)
+    solve_dtype = jnp.result_type(flat_residual.dtype, jnp.float32)
+    zero_iteration = jnp.zeros((1,), solve_dtype)
+
+    def unpack(value):
+        return unravel(value[:-1].astype(flat_residual.dtype))
+
+    def packed_operator(value):
+        applied, _ = ravel_pytree(operator(unpack(value)))
+        return jnp.concatenate((applied, value[-1:]))
+
+    def solver(solve_precond, solve_rtol, solve_atol, solve_restarts, keep_iterations):
         def solve(linear_operator, rhs):
+            def apply_correction(value):
+                flat, _ = ravel_pytree(value)
+                return unpack(linear_operator(jnp.concatenate((flat, zero_iteration))))
+
             solution = gmres(
-                linear_operator,
-                rhs,
+                apply_correction,
+                unpack(rhs),
                 precond=solve_precond,
                 inner_product=inner_product,
                 restart=restart,
@@ -288,7 +307,9 @@ def affine_fixed_point_gmres(
                 atol=solve_atol,
                 max_restarts=solve_restarts,
             )
-            return solution.x, solution[1:]
+            flat, _ = ravel_pytree(solution.x)
+            iterations = jnp.asarray(solution.iterations, solve_dtype)[None]
+            return jnp.concatenate((flat, iterations if keep_iterations else zero_iteration))
 
         return solve
 
@@ -297,20 +318,20 @@ def affine_fixed_point_gmres(
     adjoint_atol = atol if transpose_atol is None else transpose_atol
     adjoint_restarts = max_restarts if transpose_max_restarts is None else transpose_max_restarts
 
-    correction_x, correction_diagnostics = jax.lax.custom_linear_solve(
-        operator,
-        residual0,
-        solve=solver(precond, rtol, atol, max_restarts),
+    packed_solution = jax.lax.custom_linear_solve(
+        packed_operator,
+        jnp.concatenate((flat_residual, zero_iteration)),
+        solve=solver(precond, rtol, atol, max_restarts, True),
         transpose_solve=solver(
             adjoint_precond,
             adjoint_rtol,
             adjoint_atol,
             adjoint_restarts,
+            False,
         ),
-        has_aux=True,
     )
-    correction = KrylovSolution(correction_x, *correction_diagnostics)
-    x = tree_add(x0, correction.x)
+    iterations = jax.lax.stop_gradient(packed_solution[-1].real).astype(jnp.int32)
+    x = tree_add(x0, unpack(packed_solution))
     residual = tree_sub(mapping(x), x)
     if inner_product is None:
         products = jax.tree.leaves(jax.tree.map(jnp.vdot, residual, residual))
@@ -328,7 +349,7 @@ def affine_fixed_point_gmres(
     return KrylovSolution(
         x=x,
         residual_norm=residual_norm,
-        iterations=correction.iterations,
+        iterations=iterations,
         converged=residual_norm <= tolerance,
         recycle=None,
     )

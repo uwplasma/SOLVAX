@@ -345,6 +345,21 @@ def test_affine_fixed_point_gmres_uses_an_implicit_accurate_derivative():
     assert reverse_memory[20] == reverse_memory[2]
 
 
+def test_affine_fixed_point_gmres_hessian_uses_one_pytree_leaf():
+    def objective(coefficient):
+        selected, _ = affine_fixed_point_gmres(
+            lambda x: (coefficient * x[0] + 1.0, 0.5 * x[1] + 2.0),
+            (jnp.asarray(0.0), jnp.asarray(0.0)),
+            restart=2,
+            rtol=1.0e-12,
+        ).x
+        return selected**2
+
+    coefficient = jnp.asarray(0.2)
+    expected = 6.0 / (1.0 - coefficient) ** 4
+    assert jax.hessian(objective)(coefficient) == pytest.approx(float(expected))
+
+
 def test_affine_fixed_point_gmres_supports_pytrees_and_custom_inner_products():
     target = {"flow": jnp.asarray([1.0, -1.0]), "potential": jnp.asarray(0.5)}
 
