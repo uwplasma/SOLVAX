@@ -221,7 +221,7 @@ def _import_mumps(dtype: np.dtype):
     try:
         from mpi4py import MPI
     except ImportError as err:
-        raise ImportError("PyMUMPS requires mpi4py") from err
+        raise ImportError("PyMUMPS requires mpi4py; install it with `pip install mpi4py`.") from err
     context_names = {
         np.dtype(np.float32): "SMumpsContext",
         np.dtype(np.float64): "DMumpsContext",
@@ -406,7 +406,7 @@ class SpluFactorization:
         if not sparse.issparse(matrix):
             raise TypeError(
                 "SpluFactorization expects a scipy sparse matrix, got "
-                f"{type(matrix).__name__}"
+                f"{type(matrix).__name__}; convert it with scipy.sparse.csc_matrix(matrix)"
             )
         if backend not in {"superlu", "mumps"}:
             raise ValueError("backend must be 'superlu' or 'mumps'")

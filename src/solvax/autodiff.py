@@ -152,7 +152,10 @@ def _resolve_backend(backend: Backend | None) -> str:
     if name == "auto":
         return available_backends()[0]
     if name not in ("native", "adv"):
-        raise ValueError(f"unknown chunking backend {name!r}; expected 'native', 'adv', or 'auto'")
+        source = f" (from the environment variable {_ENV_VAR})" if backend is None else ""
+        raise ValueError(
+            f"unknown chunking backend {name!r}{source}; expected 'native', 'adv', or 'auto'"
+        )
     return name
 
 
