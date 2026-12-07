@@ -123,19 +123,33 @@ def _axis_modes(widths, kind):
     root = np.sqrt(w)
     lam, vec = np.linalg.eigh(k / np.outer(root, root))
     lam = np.maximum(lam, 0.0)
+    basis, inverse = vec / root[:, None], vec.T * root[None, :]
     if "dirichlet" not in (lower, upper):
         lam[0] = 0.0  # the constants: exactly zero, not rounding
-    return vec / root[:, None], vec.T * root[None, :], lam
+        length = np.sqrt(w.sum())
+        basis[:, 0] = 1.0 / length
+        inverse[0] = w / length
+    return basis, inverse, lam
 
 
 def _volumes(widths) -> np.ndarray:
     return functools.reduce(np.multiply.outer, [np.asarray(w, np.float64) for w in widths])
 
 
-def _contract(matrices, x: jax.Array, transpose: bool) -> jax.Array:
+def _contract(matrices, x: jax.Array, transpose: bool, constant_axes=()) -> jax.Array:
     for axis, m in enumerate(matrices):
         m = jnp.asarray(m, jnp.real(x).dtype)
-        x = jnp.moveaxis(jnp.tensordot(m.T if transpose else m, x, axes=([1], [axis])), 0, axis)
+        x = jnp.moveaxis(x, axis, 0)
+        if axis in constant_axes:
+            # M 1 has only its constant mode. Subtract the reference slice before
+            # projecting so identical slices give exact zeros in every other mode.
+            mean = jnp.tensordot(m[:1], x, axes=1)
+            # Half differences also fit when two finite slices have opposite signs.
+            higher = jnp.tensordot(2 * m[1:, 1:], 0.5 * x[1:] - 0.5 * x[:1], axes=1)
+            x = jnp.concatenate((mean, higher), axis=0)
+        else:
+            x = jnp.tensordot(m.T if transpose else m, x, axes=1)
+        x = jnp.moveaxis(x, 0, axis)
     return x
 
 
@@ -164,12 +178,14 @@ class FastDiagonal(eqx.Module):
 
     Attributes:
         basis: Per axis, the eigenvector matrix ``Q_a`` of ``W_a^{-1} K_a``, shape ``(n_a, n_a)``.
-        inverse: Per axis, ``Q_a^{-1}``, shape ``(n_a, n_a)``.
+        inverse: Per axis, ``Q_a^{-1}``, shape ``(n_a, n_a)``. The forward transform
+            evaluates nonconstant modes on slice differences to preserve uniform fields.
         eigenvalues: Per axis, the eigenvalues of ``-laplacian_a``, shape ``(n_a,)``.
         volumes: Cell volumes on the grid shape (product of the per-axis widths).
         shift: Scalar ``shift``.
         coefficient: Scalar ``coefficient``.
         weights: Per-axis weights, shape ``(n_axes,)``.
+        constant_axes: Axes with a constant eigenvector for eigenvalue zero.
         singular: Static flag: the constants are the null space and :meth:`solve` is
             the pseudo-inverse.
     """
@@ -182,6 +198,7 @@ class FastDiagonal(eqx.Module):
     coefficient: jax.Array
     weights: jax.Array
     singular: bool = eqx.field(static=True)
+    constant_axes: tuple[int, ...] = eqx.field(static=True, kw_only=True, default=())
 
     def _axes(self) -> list[jax.Array]:
         """The 1-D eigenvalues of ``-laplacian_a``, each broadcast along its own axis."""
@@ -196,20 +213,24 @@ class FastDiagonal(eqx.Module):
         total: Any = sum(w * lam for w, lam in zip(self.weights, self._axes(), strict=True))
         return self.shift + self.coefficient * total
 
+    def _to_modes(self, x):
+        return _contract(self.inverse, x, False, self.constant_axes)
+
     def matvec(self, x: jax.Array) -> jax.Array:
         """Apply the operator spectrally."""
-        return _contract(self.basis, self.symbol() * _contract(self.inverse, x, False), False)
+        return _contract(self.basis, self.symbol() * self._to_modes(x), False)
 
     def solve(self, rhs: jax.Array, *, transpose: bool = False) -> jax.Array:
         """Return ``x`` with ``operator x = rhs`` (``operator^T x = rhs`` if ``transpose``)."""
-        first, last = (self.basis, self.inverse) if transpose else (self.inverse, self.basis)
         symbol, null = self.symbol(), (0,) * len(self.basis)
         if self.singular:
             symbol = symbol.at[null].set(1.0)
-        modes = _contract(first, rhs, transpose) / symbol
+        modes = (_contract(self.basis, rhs, True) if transpose else self._to_modes(rhs)) / symbol
         if self.singular:
             modes = modes.at[null].set(0.0)
-        return _contract(last, modes, transpose)
+        if transpose:
+            return jax.linear_transpose(self._to_modes, modes)(modes)[0]
+        return _contract(self.basis, modes, False)
 
     @property
     def scale(self) -> jax.Array:
@@ -228,6 +249,7 @@ def _factor(widths, kinds) -> dict[str, Any]:
         inverse=tuple(jnp.asarray(m[1], real) for m in modes),
         eigenvalues=tuple(jnp.asarray(m[2], real) for m in modes),
         volumes=jnp.asarray(_volumes(widths), real),
+        constant_axes=tuple(a for a, kind in enumerate(kinds) if "dirichlet" not in _ends(kind)),
     )
 
 
@@ -545,12 +567,14 @@ class FastDiagonalSchur(FastDiagonal):
 
     Attributes:
         basis: Per axis, the eigenvector matrix ``Q_a`` of ``W_a^{-1} K_a``, shape ``(n_a, n_a)``.
-        inverse: Per axis, ``Q_a^{-1}``, shape ``(n_a, n_a)``.
+        inverse: Per axis, ``Q_a^{-1}``, shape ``(n_a, n_a)``. The forward transform
+            evaluates nonconstant modes on slice differences to preserve uniform fields.
         eigenvalues: Per axis, the eigenvalues of ``-laplacian_a``, shape ``(n_a,)``.
         volumes: Cell volumes on the grid shape (product of the per-axis widths).
         shift: Scalar ``shift``.
         coefficient: Scalar ``coefficient``.
         weights: Per-axis weights, shape ``(n_axes,)``.
+        constant_axes: Axes with a constant eigenvector for eigenvalue zero.
         singular: Static flag: the constants are the null space and :meth:`solve` is
             the pseudo-inverse.
         component_shifts: Per-axis component shifts ``s_c``, shape ``(n_axes,)``.
