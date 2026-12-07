@@ -62,3 +62,16 @@ def test_import_warning_names_the_defect_and_the_workaround(monkeypatch) -> None
     finally:
         monkeypatch.undo()
         importlib.reload(solvax)
+
+
+def test_import_skips_equinox_until_an_operator_is_used() -> None:
+    code = (
+        "import sys, solvax; "
+        "assert {'operators', 'precond', 'separable', 'transfer'} <= set(dir(solvax)); "
+        "assert 'equinox' not in sys.modules; "
+        "assert solvax.jacobi is solvax.precond.jacobi; "
+        "assert solvax.MatrixFreeOperator.__module__ == 'solvax.operators'; "
+        "assert 'equinox' in sys.modules and 'FastDiagonal' in dir(solvax)"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(solvax.__file__).parents[1])}
+    subprocess.run([sys.executable, "-c", code], env=env, check=True)
