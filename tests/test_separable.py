@@ -237,6 +237,29 @@ def test_unconverged_solve_is_nan_with_nan_derivatives_in_every_input():
     assert bool(info.converged) and all(np.isfinite(np.asarray(g)).all() for g in grads)
 
 
+@pytest.mark.parametrize("kinds", [("dirichlet", "dirichlet"), ("periodic", "neumann")])
+def test_forward_mode_jacobian_and_hessian_match_reverse_mode(kinds):
+    # jax.jacfwd and jax.hessian used to refuse the solve: custom_linear_solve batches its
+    # auxiliary outputs under vmap, and the solution was masked by them outside the solve.
+    shift = 0.0 if "dirichlet" not in kinds else 0.5
+    widths, kinds, k, s, c = _problem((5, 4), kinds, shift=shift)
+    volumes = _volumes(widths)
+    raw = np.random.default_rng(13).standard_normal((5, 4))
+    rhs = raw - raw.sum() / volumes.sum() * volumes if shift == 0.0 else raw
+    op = sx.flux_form_operator(widths, kinds, k, s, c)
+
+    def f(p, max_steps=200):
+        x, _ = op.with_coefficients(conductivity=p[0] * k).solve(p[1] * rhs, max_steps=max_steps)
+        return jnp.sum(jnp.sin(x))
+
+    p = jnp.array([1.5, 0.8])
+    reverse = jax.jacrev(f)(p)
+    assert np.allclose(jax.jacfwd(f)(p), reverse, rtol=1e-9, atol=0.0)
+    assert np.allclose(jax.hessian(f)(p), jax.jacrev(jax.jacrev(f))(p), rtol=1e-8, atol=0.0)
+    # an unconverged solve is still NaN, and so is its forward-mode Jacobian
+    assert np.isnan(f(p, 1)) and np.isnan(jax.jacfwd(lambda q: f(q, 1))(p)).all()
+
+
 def test_invalid_coefficients_fail_closed():
     widths, kinds, k, s, c = _problem((5, 5), ("dirichlet", "neumann"))
     op = sx.flux_form_operator(widths, kinds, k, s, c)

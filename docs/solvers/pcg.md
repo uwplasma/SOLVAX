@@ -159,6 +159,13 @@ preconditioner. For a Hermitian operator and symmetric preconditioner, the
 primal preconditioner is normally reusable. Gradient accuracy is limited by
 both primal and transpose residuals.
 
+`x0` carries no derivative: the implicit rule never reads it. With
+`nan_on_failure=True`, `x` is NaN where its solve did not converge, and so are
+its tangents and cotangents where theirs did not. Apply such a mask through this
+flag, not from the returned diagnostics: `jax.lax.custom_linear_solve` batches
+its auxiliary outputs under `jax.vmap` even when no input is batched, so `x`
+masked by them outside the solve is batched under `jax.jacfwd`, which refuses it.
+
 ## Comparison with GMRES
 
 PCG has short recurrences, one stored search direction, and no growing
