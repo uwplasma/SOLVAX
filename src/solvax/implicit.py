@@ -529,16 +529,47 @@ def _default_tangent_solve(
     ``M_T=None`` with a given ``M`` uses ``jax.linear_transpose(M)``. A
     complex vector is solved as the real system of twice the size, so ``g``
     (and ``M``) need only be real-linear (a residual with ``conj`` is
-    handled); a complex scalar uses the division and requires a holomorphic
-    residual.
+    handled). A mixed real and complex pytree adds imaginary coordinates
+    only for complex leaves. A complex scalar uses the division and
+    requires a holomorphic residual.
     """
     options = dict(rtol=rtol, restart=restart, max_restarts=max_restarts)
     if jax.tree.structure(y).num_nodes != 1:
         # A pytree of unknowns: solve on the flat vector.
-        flat, unravel = ravel_pytree(y)
+        leaves = jax.tree.leaves(y)
+        complex_leaves = [jnp.iscomplexobj(leaf) for leaf in leaves]
+        if any(complex_leaves) and not all(complex_leaves):
+            # Dtype promotion would introduce a zero imaginary row and column
+            # for each real entry, making the dense tangent system singular.
+            def split(tree):
+                return jax.tree.map(
+                    lambda leaf: (leaf.real, leaf.imag) if jnp.iscomplexobj(leaf) else leaf,
+                    tree,
+                )
+
+            flat, unravel_real = ravel_pytree(split(y))
+
+            def unravel(u):
+                return jax.tree.map(
+                    lambda leaf, parts: (
+                        parts[0] + 1j * parts[1] if jnp.iscomplexobj(leaf) else parts
+                    ),
+                    y, unravel_real(u),
+                )
+
+            def ravel(tree):
+                return ravel_pytree(split(tree))[0]
+
+            if sum(leaf.size for leaf in leaves) <= dense_limit:
+                dense_limit = flat.size
+        else:
+            flat, unravel = ravel_pytree(y)
+
+            def ravel(tree):
+                return ravel_pytree(tree)[0]
 
         def ravelled(fn: Callable | None) -> Callable | None:
-            return None if fn is None else lambda u: ravel_pytree(fn(unravel(u)))[0]
+            return None if fn is None else lambda u: ravel(fn(unravel(u)))
 
         pair = None if precond is None else tuple(map(ravelled, precond))
         x = _default_tangent_solve(ravelled(g), flat, dense_limit, precond=pair, **options)
@@ -599,7 +630,7 @@ def _default_tangent_solve(
 
 def root_solve(
     f: Callable,
-    x0: jax.Array,
+    x0: PyTree,
     solver: Callable,
     *,
     tangent_solve: Callable | None = None,
@@ -643,8 +674,8 @@ def root_solve(
             cheaper on a well-conditioned Jacobian but returns NaN on a hard one (even a non-normal
             Jacobian of condition 1e2), where the remedy is
             ``dense_limit=n``, ``tangent_precond`` or a ``tangent_solve``. Complex
-            vector roots may be non-holomorphic (``conj`` in ``f``): they
-            are solved as the real system of size ``2n``. Complex scalar
+            vector and pytree roots may be non-holomorphic (``conj`` in ``f``):
+            each complex entry contributes two real coordinates. Complex scalar
             roots require a holomorphic ``f``.
         dense_limit: largest number of unknowns for which the default
             tangent forms the dense ``n x n`` Jacobian (static). Ignored
@@ -656,10 +687,11 @@ def root_solve(
             ``x_root -> (M, M_T)`` called once with the root, so a
             preconditioner built from the root costs no second solve.
             ``M_T=None`` takes ``jax.linear_transpose`` of ``M``, which
-            must then be linear. ``M`` acts on arrays shaped like ``x``;
-            for a complex ``x`` it must be real-linear and ``M_T`` is its
-            adjoint (conjugate transpose), since the tangent is the real
-            ``2n`` system. Exclusive with ``tangent_solve``.
+            must then be linear. Both callables take and return the same
+            structure and leaf shapes as the root. For complex entries,
+            ``M`` must be real-linear and ``M_T`` is its adjoint in the real
+            coordinates (the conjugate transpose for complex-linear maps).
+            Exclusive with ``tangent_solve``.
         tangent_rtol: GMRES relative residual of the default tangent.
         tangent_restart: GMRES cycle (default ``min(50, size)``).
         tangent_max_restarts: GMRES cycles before the tangent is NaN.
