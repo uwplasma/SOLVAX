@@ -1,4 +1,4 @@
-"""Parameter-sweep robustness of SOLVAX solvers on the research problem suite.
+"""SOLVAX solver convergence across the research problem suite.
 
 For each family in :mod:`benchmarks.problems`, sweeps the hardness parameter
 (cell Peclet number, Helmholtz wavenumber, anisotropy ratio, mesh size) and
@@ -7,7 +7,7 @@ warm wall time for the SOLVAX solver+preconditioner combination appropriate to
 the family (Jacobi-preconditioned PCG for SPD, Jacobi-preconditioned FGMRES
 otherwise), next to the ``jax.scipy.sparse.linalg`` baseline at identical
 tolerance and preconditioner. Baselines report wall time and achieved residual
-only — they do not expose iteration counts.
+only. They do not expose iteration counts.
 
 ``--verify`` solves every family at small size against a dense reference and
 exits nonzero on mismatch; CI smoke-runs this mode so the generators and the
@@ -16,6 +16,7 @@ driver can never rot.
 
 from __future__ import annotations
 
+import sys
 import argparse
 import json
 import time
@@ -121,6 +122,7 @@ def verify(grid: int = 12) -> int:
         FAMILIES["anisotropic_diffusion"](grid, epsilon=0.01),
     ]
     for problem in cases:
+        print(f"Benchmarking {problem.name}", file=sys.stderr, flush=True)
         expected = np.linalg.solve(problem.dense(), np.asarray(problem.rhs))
         # The matvec must agree with the dense assembly...
         action = np.asarray(problem.matvec(jnp.asarray(expected)))

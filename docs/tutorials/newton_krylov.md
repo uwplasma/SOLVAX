@@ -39,7 +39,7 @@ def residual(u):
 ```
 
 The state is a `(nx, ny)` array; `residual` maps a state to a matching residual.
-It could equally be a nested pytree of species and field blocks — the solver
+It could equally be a nested pytree of species and field blocks, the solver
 only requires that the input and output share tree structure.
 
 ## 2. A physics-based Jacobian preconditioner

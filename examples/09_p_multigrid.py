@@ -2,7 +2,7 @@
 
 `p_multigrid` runs a V-cycle over caller-supplied levels: pre-smooth, restrict
 the residual, solve (or recurse) on the coarse level, prolong the correction,
-post-smooth. Everything — matvecs, transfers, smoothers — is injected, so the
+post-smooth. Everything (matvecs, transfers, smoothers) is injected, so the
 same routine covers geometric h-coarsening (shown here) and p-/spectral
 coarsening alike. As a GMRES preconditioner it collapses the iteration count of
 a Poisson-like operator to a handful.
@@ -15,6 +15,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Comparing GMRES with and without p-multigrid on {jax.default_backend()}", flush=True)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -66,5 +68,11 @@ b = jnp.ones(n_f)
 opts = dict(restart=40, rtol=1e-10, max_restarts=60)
 plain = sx.gmres(matvec_f, b, **opts)
 mg = sx.gmres(matvec_f, b, precond=precond, **opts)
-print(f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}")
-print(f"V-cycle           : iters={int(mg.iterations):3d} converged={bool(mg.converged)}")
+print(
+    f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}",
+    flush=True,
+)
+print(
+    f"V-cycle           : iters={int(mg.iterations):3d} converged={bool(mg.converged)}",
+    flush=True,
+)

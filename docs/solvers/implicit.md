@@ -202,7 +202,7 @@ x = sx.recycled_linear_solve(operator, params, b, solver)
 The parameters are explicit rather than closed over, because the forward pair
 has to reach the backward pass through the residual of a custom VJP; that is
 the only difference from `linear_solve`. The adjoint remains exactly one
-transposed solve — it is simply a cheaper one. On a spectrum with eight
+transposed solve. It is simply a cheaper one. On a spectrum with eight
 eigenvalues decades below the bulk, the test suite pins the adjoint at 11
 inner iterations with reuse against 47 without, a saving that survives
 charging the warm start its $k$ operator applications.

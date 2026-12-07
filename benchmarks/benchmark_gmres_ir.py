@@ -82,6 +82,7 @@ for sweeps in (2, 6):
                      factor_s=t_f32, solve_s=t, residual=rel(x)))
 
 for tol in (1e-10, 1e-12):
+    print(f"Benchmarking GMRES iterative refinement at tolerance={tol:g}", file=sys.stderr, flush=True)
     krylov = jax.jit(lambda t=tol: gcrot(apply, b, precond=precond, m=30, k=4, rtol=t,
                                         fixed_precond=True))
     sol, t = timed(krylov)

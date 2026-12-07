@@ -15,6 +15,7 @@ residual of its primal and transposed solves.
 
 from __future__ import annotations
 
+import sys
 import argparse
 import json
 import os
@@ -72,6 +73,7 @@ def run(bands, routes, n_rhs: int, repeats: int, warmup: int, seed: int = 0) -> 
 
     stages = {}
     for name in routes:
+        print(f"Compiling the {name} block factor route", file=sys.stderr, flush=True)
         factor = ROUTES[name]
         t0 = time.perf_counter()
         f_exe = jax.jit(factor).lower(lower, diag, upper).compile()

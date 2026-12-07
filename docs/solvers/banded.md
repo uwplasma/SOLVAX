@@ -103,7 +103,7 @@ couplings.
 |---|---|
 | `tridiagonal_solve` | both bandwidths are one and many independent columns are solved |
 | block Thomas | each grid point contains several densely coupled fields |
-| pivoted SciPy/SuperLU | the operator is not diagonally dominant or robust pivoting is essential on CPU |
+| pivoted SciPy/SuperLU | the operator is not diagonally dominant or the CPU solve requires pivoted elimination |
 | FGMRES | the banded part is only an approximation to a larger matrix-free operator |
 | FFT diagonalization | the operator is truly circulant/constant-coefficient and transform overhead is favorable |
 

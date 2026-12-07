@@ -3,8 +3,8 @@
 A geometric multigrid hierarchy needs two transfers per level: a
 *restriction* ``R`` carrying a fine residual to the coarse grid and a
 *prolongation* ``P`` carrying a coarse correction back. On a structured
-tensor-product grid both are separable — the ``d``-dimensional operator is
-the Kronecker product of ``d`` one-dimensional stencils — so this module
+tensor-product grid both are separable. The ``d``-dimensional operator is
+the Kronecker product of ``d`` one-dimensional stencils, so this module
 never forms an N-D transfer matrix. It builds one small ``(n_c, n_f)``
 matrix per coarsened axis and applies them as a sequence of per-axis
 contractions
@@ -15,9 +15,9 @@ which is jit-, vmap- and grad-transparent, costs ``O(prod(shape) * n_f)``
 per axis instead of ``O(prod(shape)^2)``, and leaves untouched axes
 literally untouched (no matmul is emitted for them at all).
 
-Leaving axes untouched is the point. *Semicoarsening* — coarsening only
+Leaving axes untouched is the point. *Semicoarsening*, coarsening only
 the axes along which the operator is strongly coupled, keeping the others
-at full resolution — is the standard cure for anisotropic and
+at full resolution, is the standard cure for anisotropic and
 convection-dominated operators, where a full-coarsening hierarchy loses
 the coupling that made the smoother work (Trottenberg et al., ch. 5;
 Brandt 1977, section 4). Every builder here therefore takes a boolean
@@ -30,7 +30,7 @@ alignment:
   fine point ``2i``, stencils wrap around.
 - ``"dirichlet"``: ``n_f`` odd, ``n_c = (n_f - 1) / 2``; the grid holds
   interior unknowns only and values outside are zero, so coarse point
-  ``i`` sits at fine point ``2i + 1`` — the classical vertex-centered
+  ``i`` sits at fine point ``2i + 1``, the classical vertex-centered
   hierarchy for which no stencil is ever truncated.
 - ``"reflective"``: ``n_f`` even, ``n_c = n_f / 2``, cell-centered with a
   mirror closure (``x_{-1} = x_0``); coarse cell ``i`` covers fine cells
@@ -38,12 +38,12 @@ alignment:
 
 and two stencil families per transfer:
 
-- restriction ``"full_weighting"`` — ``[1/4, 1/2, 1/4]`` on the
-  vertex-centered closures, ``[1/8, 3/8, 3/8, 1/8]`` cell-centered — or
+- restriction ``"full_weighting"``, ``[1/4, 1/2, 1/4]`` on the
+  vertex-centered closures, ``[1/8, 3/8, 3/8, 1/8]`` cell-centered, or
   ``"injection"``, which simply samples the coincident fine point;
-- prolongation ``"linear"`` — multilinear interpolation, i.e.
+- prolongation ``"linear"``, multilinear interpolation, i.e.
   ``[1/2, 1, 1/2]`` vertex-centered and ``[1/4, 3/4, 3/4, 1/4]``
-  cell-centered — or ``"injection"``, the adjoint of the injection
+  cell-centered, or ``"injection"``, the adjoint of the injection
   restriction.
 
 The stencil tables are written independently of one another, but they are
@@ -57,8 +57,8 @@ coarse-grid correction a projection in the ``A``-inner product when the
 coarse operator is Galerkin, and it is pinned by the test suite.
 
 Coarse operators are *not* built here. This module deliberately supports
-**rediscretization** — rebuilding the operator directly on each coarse
-grid — which is cheaper than the Galerkin triple product ``R A P``, keeps
+**rediscretization**, rebuilding the operator directly on each coarse
+grid, which is cheaper than the Galerkin triple product ``R A P``, keeps
 the coarse operator in the same structured (banded, tridiagonal) form the
 smoothers need, and is the standard choice for non-symmetric
 convection-dominated operators (Trottenberg et al., section 2.8.3).
@@ -66,14 +66,14 @@ convection-dominated operators (Trottenberg et al., section 2.8.3).
 References
 ----------
 - A. Brandt, "Multi-level adaptive solutions to boundary-value problems",
-  Math. Comp. 31, 333 (1977) — the multigrid algorithm, local Fourier
+  Math. Comp. 31, 333 (1977), the multigrid algorithm, local Fourier
   analysis, and the smoothing/coarse-grid complementarity principle.
 - U. Trottenberg, C. W. Oosterlee & A. Schüller, *Multigrid*, Academic
-  Press (2001) — chapters 2 and 5: transfer operators, the variational
+  Press (2001), chapters 2 and 5: transfer operators, the variational
   relation ``R = c P^T``, semicoarsening, and rediscretized coarse
   operators.
-- P. Wesseling, *An Introduction to Multigrid Methods*, Wiley (1992) —
-  cell-centered transfers and their mirror closures.
+- P. Wesseling, *An Introduction to Multigrid Methods*, Wiley (1992).
+  Covers cell-centered transfers and their mirror closures.
 """
 
 from __future__ import annotations
@@ -365,7 +365,7 @@ def grid_transfer(
 
     The returned callables act on N-D arrays whose *leading* axes match
     ``shape`` (restriction) or the coarse shape (prolongation); extra
-    trailing axes — stacked fields, species, right-hand sides — are carried
+    trailing axes (stacked fields, species, right-hand sides) are carried
     through untouched. Axes with ``coarsen[axis] = False`` are never
     contracted, which is what makes this a semicoarsening transfer.
 
@@ -437,7 +437,7 @@ def coarsening_plan(
     """Plan a semicoarsening hierarchy, stopping axes as they run out.
 
     Starting from ``shape``, each level coarsens every axis that is both
-    selected by ``coarsen`` and still :func:`coarsenable` — an axis of odd
+    selected by ``coarsen`` and still :func:`coarsenable`, an axis of odd
     length under a periodic closure, or one already down at ``min_size``,
     simply stops while the others continue. The plan is truncated early
     (fewer than ``levels`` transitions) when no axis can be coarsened at

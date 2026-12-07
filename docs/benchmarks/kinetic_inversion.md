@@ -1,7 +1,6 @@
 # Kinetic transport inversion
 
-What it measures: the end-to-end application the truncated adjoints exist for —
-recovering a collisionality profile of a spectral kinetic ladder from
+This benchmark uses truncated adjoints to recover a collisionality profile of a spectral kinetic ladder from
 truncated low-moment observations by damped Newton, with gradient and Hessian
 flowing through the bounded adjoint. See {doc}`../solvers/block_tridiagonal`.
 
@@ -17,12 +16,12 @@ generated-block run.
 
 ## Inversion (m=36, N=96)
 
-Damped Newton converges quadratically to the exact profile — loss
+Damped Newton converges quadratically to the exact profile, loss
 `4.7e-2 → 1.6e-14` in eight steps, recovered `(nu0, a)` agrees with the true `(1.0, 0.6)` to 5e-10,
 and the recorded finite-difference check of the adjoint gradient passed (no
 tolerance is recorded). The extended-profile misfit Hessian spectrum `{3e-10, 1e-5, 1.5e-1}`
-shows the quadratic coefficient is unidentifiable from truncated moments —
-the adjoint machinery diagnoses observability for free.
+shows the quadratic coefficient is unidentifiable from truncated moments.
+The adjoint also identifies which parameters the data constrain.
 
 ## Physics scale on GPU (m=195, generated blocks)
 
@@ -38,7 +37,7 @@ drift-kinetic block size m=195:
 
 The bounded-adjoint scratch stays flat while the tape estimate grows linearly.
 An observability finding comes with it: at physics scale only the local
-low-mode collisionality is recoverable — Newton pins `nu0` to 0.9972 across all
+low-mode collisionality is recoverable, Newton pins `nu0` to 0.9972 across all
 sizes, while the recovered slope is 0.93, 1.93 and 5.96 at N_modes = 256, 1024
 and 4096. Truncated observations bound both the memory *and* the information.
 

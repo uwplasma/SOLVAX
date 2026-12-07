@@ -3,7 +3,7 @@
 A scalar tridiagonal system ``lower[j] x[j-1] + diag[j] x[j] + upper[j]
 x[j+1] = rhs[j]`` is the banded special case ``lower_bw = upper_bw = 1`` of
 :mod:`solvax.banded`, but it is common and structured enough to deserve a
-dedicated, hardware-aware fast path — this module specializes it. The system
+dedicated, hardware-aware fast path, this module specializes it. The system
 lives on the **leading** axis; every trailing axis of ``rhs`` (extra columns,
 stacked fields, batch dimensions) is solved simultaneously in one call, which
 is exactly the layout that maps a stack of independent tridiagonal systems
@@ -20,7 +20,7 @@ Two backends, selected per *lowering platform* at trace time:
 
   implemented as two ``jax.lax.scan`` sweeps over the radial axis with a
   ``sqrt(eps)*||A||`` guard on vanishing pivots. Fully jit/vmap/grad-transparent
-  and, because the arithmetic is fixed, **bitwise reproducible** — the CPU
+  and, because the arithmetic is fixed, **bitwise reproducible**, the CPU
   path.
 
 - **Fused** (``method="lax"``): XLA's batched
@@ -36,7 +36,7 @@ Two backends, selected per *lowering platform* at trace time:
 Thomas when the code lowers for CPU (bit parity, honouring a
 ``JAX_PLATFORMS=cpu`` / :func:`jax.default_device` pin even on an accelerator
 host) and the fused kernel everywhere else. Systems with fewer than three rows
-always use Thomas — the cuSPARSE kernel requires ``n >= 3``.
+always use Thomas, the cuSPARSE kernel requires ``n >= 3``.
 
 This solver is a drop-in preconditioner core: hand ``lambda r:
 tridiagonal_solve(lower, diag, upper, r)`` to :func:`solvax.precond.
@@ -46,13 +46,13 @@ coarse_operator` or use it as a line solve inside
 References
 ----------
 - L. H. Thomas, *Elliptic Problems in Linear Difference Equations over a
-  Network*, Watson Sci. Comput. Lab. Report, Columbia University (1949) —
-  the tridiagonal elimination algorithm.
+  Network*, Watson Sci. Comput. Lab. Report, Columbia University (1949).
+  Describes the tridiagonal elimination algorithm.
 - G. H. Golub & C. F. Van Loan, *Matrix Computations*, 4th ed., section 4.3
   (tridiagonal / banded Gaussian elimination).
 - NVIDIA cuSPARSE ``gtsv2`` batched tridiagonal solver, exposed in JAX as
   :func:`jax.lax.linalg.tridiagonal_solve`.
-- W. H. Press et al., *Numerical Recipes*, 3rd ed., section 2.7.3 — cyclic
+- W. H. Press et al., *Numerical Recipes*, 3rd ed., section 2.7.3, cyclic
   tridiagonal systems as a rank-one correction.
 """
 
@@ -387,8 +387,8 @@ def tridiagonal_solve(
     ``j = 0 .. n-1`` (with ``lower[0]`` and ``upper[-1]`` ignored), for every
     trailing column of ``rhs`` at once. The band arrays ``lower``, ``diag``,
     ``upper`` share the *system* shape (leading axis ``n`` plus any batch
-    columns); ``rhs`` may carry **extra trailing axes** beyond that shape —
-    stacked right-hand sides / fields — which are all solved in a single pass.
+    columns); ``rhs`` may carry **extra trailing axes** beyond that shape.
+    The solver handles stacked right-hand sides or fields in one pass.
     Real bands with a complex ``rhs`` use independent real and imaginary solves,
     preserving real storage and fused accelerator kernels. Genuinely complex
     bands use the portable Thomas implementation.
@@ -473,7 +473,7 @@ def tridiagonal_solve_checked(
     r"""Solve and guard a batched tridiagonal preconditioner.
 
     The ordinary direct solve intentionally retains its historical behavior.
-    This opt-in interface additionally checks Thomas elimination on the
+    This opt-in interface checks Thomas elimination on the
     coefficient bands, evaluates the smallest modified pivot relative to the
     corresponding original diagonal, and verifies a normwise backward
     residual.  A failed coefficient column can then be replaced by the

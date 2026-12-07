@@ -17,10 +17,10 @@ Likewise, for a root ``x*`` of ``f(x, theta) = 0``,
 
 which requires one linear solve against the Jacobian of ``f`` at the root.
 In both cases the forward solver is treated as a black box: it may iterate
-to arbitrary tolerance, use stopping criteria, restarts, preconditioning —
-none of that is differentiated. The adjoint costs exactly one additional
-(transposed / tangent) solve, independent of how many iterations the
-forward solve took.
+to arbitrary tolerance, use stopping criteria, restarts, preconditioning.
+The derivative uses the converged state and one additional solve
+(transposed for reverse mode and tangent for forward mode). Its solve count
+is independent of the forward iteration count.
 
 These wrappers are thin layers over :func:`jax.lax.custom_linear_solve` and
 :func:`jax.lax.custom_root`, specialised to the "bring your own solver"
@@ -34,7 +34,7 @@ References
 - M. Blondel et al., *Efficient and Modular Implicit Differentiation*,
   NeurIPS 2022, https://arxiv.org/abs/2105.15183.
 - C. S. Skene & K. J. Burns, *Fast adjoints for kinetic solvers*,
-  https://arxiv.org/abs/2506.14792 — the one-extra-transposed-solve adjoint
+  https://arxiv.org/abs/2506.14792, the one-extra-transposed-solve adjoint
   for iterative kinetic-equation solvers.
 - JAX documentation for ``jax.lax.custom_linear_solve`` and
   ``jax.lax.custom_root``.
@@ -369,7 +369,7 @@ def linear_solve(
     Solves ``matvec(x) = b`` by calling ``solver(matvec, b)``, and registers
     an implicit-function-theorem VJP via :func:`jax.lax.custom_linear_solve`:
     gradients w.r.t. anything ``matvec`` or ``b`` close over cost exactly one
-    additional transposed solve — the solver's internal iterations are never
+    additional transposed solve, the solver's internal iterations are never
     differentiated.
 
     Args:
@@ -455,8 +455,8 @@ def recycled_linear_solve(
 ) -> PyTree:
     """Implicit-differentiation solve that recycles the forward Krylov space.
 
-    Same implicit-function-theorem adjoint as :func:`linear_solve` — one
-    transposed solve, nothing differentiated through the iteration — but the
+    Same implicit-function-theorem adjoint as :func:`linear_solve`, one
+    transposed solve, nothing differentiated through the iteration, but the
     Krylov *recycle space* built during the forward solve is handed to the
     adjoint solve instead of being thrown away. The adjoint system
     ``A^T lambda = xbar`` has the same spectrum as the forward one, so the

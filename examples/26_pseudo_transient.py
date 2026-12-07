@@ -5,6 +5,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Running pseudo-transient continuation on {jax.default_backend()}", flush=True)
+
 jax.config.update("jax_enable_x64", True)
 
 
@@ -35,9 +37,9 @@ solution = sx.adaptive_continuation(
     admissible=lambda x, alpha: (x[0] > 0.0) & (alpha <= 1.0),
 )
 
-print("converged:", solution.converged)
-print("alpha:", solution.alpha)
-print("root:", solution.x)
-print("continuation attempts:", len(solution.steps))
-print("accepted:", sum(step.accepted for step in solution.steps))
-print("rejected:", sum(not step.accepted for step in solution.steps))
+print("converged:", solution.converged, flush=True)
+print("alpha:", solution.alpha, flush=True)
+print("root:", solution.x, flush=True)
+print("continuation attempts:", len(solution.steps), flush=True)
+print("accepted:", sum(step.accepted for step in solution.steps), flush=True)
+print("rejected:", sum(not step.accepted for step in solution.steps), flush=True)

@@ -13,6 +13,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Running the recycled continuation solves on {jax.default_backend()}", flush=True)
+
 jax.config.update("jax_enable_x64", True)
 
 n = 200
@@ -35,9 +37,9 @@ for i in range(6):
 
     tag = "(cold start)" if i == 0 else ""
     print(f"step {i}: cold {int(cold.iterations):3d} iters | "
-          f"recycled {int(warm.iterations):3d} iters {tag}")
+          f"recycled {int(warm.iterations):3d} iters {tag}", flush=True)
     if i > 0:
         cold_total += int(cold.iterations)
         warm_total += int(warm.iterations)
 
-print(f"\nsteps 1-5 totals: cold {cold_total} vs recycled {warm_total} iterations")
+print(f"\nsteps 1-5 totals: cold {cold_total} vs recycled {warm_total} iterations", flush=True)

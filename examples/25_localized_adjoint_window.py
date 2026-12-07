@@ -31,6 +31,7 @@ jax.config.update("jax_enable_x64", True)
 import solvax as sx  # noqa: E402
 
 N, M, KEEP = 60, 3, 2
+COLLISION_RATES = (1.0, 0.05)
 
 
 def make_chain(nu: float):
@@ -50,58 +51,61 @@ def make_chain(nu: float):
     return block_fn
 
 
-def main() -> None:
-    rng = np.random.default_rng(1)
-    rhs = jnp.asarray(rng.standard_normal((KEEP, M)))
-    params = jnp.asarray([0.0, 1.0])
+rng = np.random.default_rng(1)
+rhs = jnp.asarray(rng.standard_normal((KEEP, M)))
+params = jnp.asarray([0.0, 1.0])
 
-    for nu in (1.0, 0.05):
-        block_fn = make_chain(nu)
-        generator = lambda k, bf=block_fn: bf(params, k)  # noqa: E731
+for nu in COLLISION_RATES:
+    print(f"\n=== nu = {nu:g}, backend = {jax.default_backend()} ===", flush=True)
+    block_fn = make_chain(nu)
+    generator = lambda k, bf=block_fn: bf(params, k)  # noqa: E731
 
-        # --- the window, chosen before any differentiated solve -------------
-        rho = np.asarray(sx.localization_profile_fn(generator, N))
-        finite = np.isfinite(rho)
-        crossing = np.flatnonzero(finite & (rho < 1.0))
-        advice = sx.localization_crossover_window(generator, N, KEEP)
-        advised = advice.window  # int; advice.certified is False
+    # --- the window, chosen before any differentiated solve -------------
+    rho = np.asarray(sx.localization_profile_fn(generator, N))
+    finite = np.isfinite(rho)
+    crossing = np.flatnonzero(finite & (rho < 1.0))
+    advice = sx.localization_crossover_window(generator, N, KEEP)
+    advised = advice.window  # int; advice.certified is False
 
-        def loss(p, w, bf=block_fn):
-            y = sx.block_thomas_truncated_fn(
-                bf, N, rhs, KEEP, params=p, adjoint_window=w
-            )
-            return jnp.sum(y**2)
+    def loss(p, w, bf=block_fn):
+        y = sx.block_thomas_truncated_fn(
+            bf, N, rhs, KEEP, params=p, adjoint_window=w
+        )
+        return jnp.sum(y**2)
 
-        exact = jax.grad(lambda p: loss(p, N))(params)  # full window is exact
+    print("Compiling and evaluating the full-window gradient", flush=True)
+    exact = jax.grad(lambda p: loss(p, N))(params).block_until_ready()  # full window is exact
 
-        print(f"\n=== nu = {nu:g} ===")
-        print(f"  first row with rho_k < 1 : {int(crossing[0]) if crossing.size else None}")
-        print(f"  advised adjoint_window   : {advised} "
-              f"(crossover row {advice.crossover_row}, "
-              f"certified={advice.certified})")
+    print(f"  first row with rho_k < 1 : {int(crossing[0]) if crossing.size else None}", flush=True)
+    print(f"  advised adjoint_window   : {advised} "
+          f"(crossover row {advice.crossover_row}, "
+          f"certified={advice.certified})", flush=True)
 
-        # --- the source cotangent does not move with the window -------------
-        base = None
-        for w in (0, advised):
-            gb = jax.grad(lambda b, w=w, bf=block_fn: jnp.sum(
-                sx.block_thomas_truncated_fn(
-                    bf, N, b, KEEP, params=params, adjoint_window=w
-                ) ** 2
-            ))(rhs)
-            base = gb if base is None else base
-            drift = float(jnp.max(jnp.abs(gb - base)))
-            print(f"  source cotangent drift at w={w:<3}: {drift:.2e}  (exact at every window)")
+    print("Full-window gradient complete", flush=True)
 
-        # --- the parameter gradient converges ------------------------------
-        print(f"  {'w':>4}  {'relative gradient error':>24}")
-        for w in sorted({0, 2, 4, 8, advised, min(advised + 8, N - KEEP)}):
-            if KEEP + w > N:
-                continue
-            got = jax.grad(lambda p, w=w: loss(p, w))(params)
-            err = float(jnp.linalg.norm(got - exact) / jnp.linalg.norm(exact))
-            mark = "  <- advised" if w == advised else ""
-            print(f"  {w:>4}  {err:>24.3e}{mark}")
+    # --- the source cotangent does not move with the window -------------
+    base = None
+    for w in (0, advised):
+        print(f"Evaluating the source cotangent at w={w}", flush=True)
+        gb = jax.grad(lambda b, w=w, bf=block_fn: jnp.sum(
+            sx.block_thomas_truncated_fn(
+                bf, N, b, KEEP, params=params, adjoint_window=w
+            ) ** 2
+        ))(rhs)
+        base = gb if base is None else base
+        drift = float(jnp.max(jnp.abs(gb - base)))
+        print(
+            f"  source cotangent drift at w={w:<3}: {drift:.2e}  (exact at every window)",
+            flush=True,
+        )
 
-
-if __name__ == "__main__":
-    main()
+    # --- the parameter gradient converges ------------------------------
+    print(f"  {'w':>4}  {'relative gradient error':>24}", flush=True)
+    for w in sorted({0, 2, 4, 8, advised, min(advised + 8, N - KEEP)}):
+        if KEEP + w > N:
+            continue
+        print(f"Evaluating the parameter gradient at w={w}", flush=True)
+        got = jax.grad(lambda p, w=w: loss(p, w))(params)
+        err = float(jnp.linalg.norm(got - exact) / jnp.linalg.norm(exact))
+        mark = "  <- advised" if w == advised else ""
+        print(f"  {w:>4}  {err:>24.3e}{mark}", flush=True)

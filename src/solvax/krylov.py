@@ -23,8 +23,8 @@ FGMRES(m) cycle on the deflated operator ``(I - C C^H) A``, giving
 
 so the cycle correction is ``dx = Z_m y - U B_m y`` with
 ``A dx = V_{m+1} Hbar_m y`` orthogonal to ``C``. In this v0.1 the recycle
-space is updated with *one* direction per cycle — the cycle's own optimal
-correction ``(dx, A dx)``, normalized and inserted FIFO — rather than the
+space is updated with *one* direction per cycle (the cycle's own optimal
+correction ``(dx, A dx)``, normalized and inserted FIFO) rather than the
 harmonic Ritz vectors of GCRO-DR. This is a deliberate simplification: it
 keeps the update O(nk) and shape-static, and it retains the directions
 that restarting would otherwise discard, but it deflates slowly-converging
@@ -38,15 +38,15 @@ References
 - Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM
   (2003), sections 6.3-6.5 and 9.4 (GMRES, restarting, FGMRES).
 - R. B. Morgan, "GMRES with deflated restarting", SIAM J. Sci. Comput. 24,
-  20 (2002) — GMRES-DR.
+  20 (2002), GMRES-DR.
 - M. L. Parks, E. de Sturler, G. Mackey, D. D. Johnson & S. Maiti,
   "Recycling Krylov subspaces for sequences of linear systems", SIAM J.
-  Sci. Comput. 28, 1651 (2006) — GCRO-DR, recycling across a sequence.
+  Sci. Comput. 28, 1651 (2006), GCRO-DR, recycling across a sequence.
 - E. de Sturler, "Truncation strategies for optimal Krylov subspace
-  methods", SIAM J. Numer. Anal. 36, 864 (1999) — GCROT.
+  methods", SIAM J. Numer. Anal. 36, 864 (1999), GCROT.
 - L. Giraud, J. Langou, M. Rozloznik & J. van den Eshof, "Rounding error
   analysis of the classical Gram-Schmidt orthogonalization process",
-  Numer. Math. 101, 87 (2005) — CGS2 stability.
+  Numer. Math. 101, 87 (2005), CGS2 stability.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ class KrylovSolution(NamedTuple):
             Unfilled columns are zero.
         recycle_drift: for a warm-started :func:`gcrot`, the mean principal-
             angle sine between the incoming recycle image space and its
-            re-established span under the *current* operator — a direct
+            re-established span under the *current* operator, a direct
             measure of how far the operator has drifted since the pair was
             built (0 for an unchanged operator, up to 1 for an orthogonal
             rotation). ``0.0`` on a cold start, ``None`` for :func:`gmres`.
@@ -450,8 +450,8 @@ def _orthonormalize_recycle(
     Given any consistent pair ``(C_new, U_new)`` with ``A U_new = C_new``,
     the QR factorization ``C_new = Q R`` gives the equivalent pair
     ``(Q, U_new R^{-1})`` spanning the same space with an orthonormal image
-    basis. Numerically rank-deficient columns — zero padding from a short
-    solve, or duplicated directions — are masked out and sorted to the back
+    basis. Numerically rank-deficient columns (zero padding from a short
+    solve, or duplicated directions) are masked out and sorted to the back
     so FIFO insertion refills them first.
 
     Args:
@@ -488,8 +488,8 @@ def _harmonic_recycle(
     r"""Rebuild the recycle pair from the smallest harmonic Ritz pairs.
 
     This is the deflated restart of GCRO-DR (Parks et al. 2006, section 3).
-    Over the *augmented* space ``W = [U, Z]`` — the recycled directions
-    together with the cycle's preconditioned Krylov basis — the two stored
+    Over the *augmented* space ``W = [U, Z]``, the recycled directions
+    together with the cycle's preconditioned Krylov basis, the two stored
     relations ``A U = C`` and ``A Z = C B + V_{m+1} Hbar`` combine into
 
         A W = Y Gbar,   Y = [C, V_{m+1}],
@@ -504,7 +504,7 @@ def _harmonic_recycle(
         (Gbar^H Gbar)^{-1} Gbar^H (Y^H W) g = mu g,   mu = 1 / theta,
 
     keeping the ``k`` largest ``|mu|``. Those approximate the eigenvalues
-    nearest the origin — exactly the ones that make a restarted method
+    nearest the origin, exactly the ones that make a restarted method
     stall, and what the FIFO update reaches only indirectly. Augmenting
     with ``U`` is what lets the space *accumulate* across cycles instead of
     being rebuilt from a Krylov space that the deflation has already
@@ -888,7 +888,7 @@ def _gmres_impl(
 
     The iteration is structure-preserving: scalars, arrays of any rank, and
     arbitrary pytrees are all iterated in their own layout, so a
-    multidimensional state — species, speed, pitch, and two angles, say —
+    multidimensional state (species, speed, pitch, and two angles, say)
     never has to be raveled and unraveled around each operator application.
     Flat ``(n,)`` arrays take a dedicated matrix path.
 
@@ -900,7 +900,7 @@ def _gmres_impl(
         x0: initial guess (defaults to zeros).
         precond: right preconditioner ``v -> M^{-1} v`` (defaults to the
             identity). May be flexible, i.e. nonlinear or changing between
-            inner steps — the update uses the stored preconditioned
+            inner steps. The update uses the stored preconditioned
             vectors.
         inner_product: optional ``(left, right) -> scalar`` product used for
             PyTree Arnoldi projections and norms. Defaults to the Euclidean
@@ -991,26 +991,26 @@ def _gcrot_impl(
     continuation): pass ``solution.recycle`` of one solve as ``recycle=``
     of the next. On warm start ``A U`` is recomputed for the current
     operator and the pair is re-orthonormalized by thin QR (rank-deficient
-    columns — e.g. zero padding from a short previous solve — are dropped),
+    columns (e.g. zero padding from a short previous solve) are dropped),
     so a stale pair is always consistent, merely less effective.
 
     Two strategies decide *what* the recycle space keeps:
 
-    - ``"fifo"`` (default) inserts one direction per cycle — the cycle's own
-      optimal correction, normalized — into fixed-shape ``(n, k)`` storage.
+    - ``"fifo"`` (default) inserts one direction per cycle, the cycle's own
+      optimal correction, normalized, into fixed-shape ``(n, k)`` storage.
       It is cheap, O(nk), and retains what restarting would otherwise throw
       away, but it deflates slowly-converging eigenmodes only indirectly.
     - ``"harmonic"`` is deflated restarting (GCRO-DR, Parks et al. 2006):
       each cycle recomputes the pair from the ``k`` harmonic Ritz pairs of
       smallest magnitude, which approximate the eigenvalues nearest the
-      origin — the ones that actually stall a restarted method. The
+      origin, the ones that actually stall a restarted method. The
       eigenproblem is ``m x m`` dense and the new pair is reconstructed from
       the Arnoldi relation, so no extra operator applications are needed.
       Because the eigenproblem is posed over the current cycle's Krylov
       space rather than over the space augmented by ``U``, the previously
       recycled directions influence it only through the deflated operator.
       This strategy calls :func:`jax.numpy.linalg.eig`, which JAX implements
-      on CPU, and is not intended to be differentiated through — take
+      on CPU, and is not intended to be differentiated through, take
       gradients with :func:`solvax.implicit.linear_solve`, which needs no
       derivative of the solver.
 
@@ -1019,7 +1019,7 @@ def _gcrot_impl(
     layout, so a multidimensional state needs no ravel/unravel around each
     application. The recycle pair itself is stored as flat ``(n, k)``
     columns, since it is a *basis*, not a state. Multi-leaf pytrees are not
-    supported here — use :func:`gmres`, which is pytree-native.
+    supported here, use :func:`gmres`, which is pytree-native.
 
     Args:
         matvec: the operator ``v -> A v``, on arrays shaped like ``b``.

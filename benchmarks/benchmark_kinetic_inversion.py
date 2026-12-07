@@ -5,7 +5,7 @@ system whose block index is a velocity-space mode, forced and observed only in
 the lowest moments but coupled upward through streaming, so the whole ladder
 participates in every solve. The inverse problem recovers a collisionality
 profile ``nu_k = nu0 (1 + a t)``, ``t = k / n_blocks``, from the observed
-moments under four independent forcings, by damped Newton on the misfit — the
+moments under four independent forcings, by damped Newton on the misfit, the
 gradient *and* the 2x2 Hessian both flow through
 ``block_thomas_truncated(adjoint_window=w)``.
 
@@ -15,11 +15,11 @@ Three records come out:
    profile, and a finite-difference validation of the adjoint gradient.
 2. **Identifiability**: the eigenvalues of the extended (nu0, a, b) misfit
    Hessian, showing the quadratic coefficient is practically unidentifiable
-   from truncated low-moment observations — its sensitivity decays with mode
+   from truncated low-moment observations, its sensitivity decays with mode
    number like the block-inverse decay bound itself. The machinery that makes
    the inversion cheap also diagnoses what the data can and cannot determine.
 3. **Memory**: compiled reverse-mode scratch versus the mode count for three
-   paths — the naive tape, the array-band bounded adjoint (removes the solve
+   paths, the naive tape, the array-band bounded adjoint (removes the solve
    tape; the O(N m^2) band arrays remain), and the generated-block bounded
    adjoint (``block_thomas_truncated_fn(params=...)``), which materializes no
    band arrays in either direction and is flat in the mode count.

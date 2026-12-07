@@ -130,6 +130,8 @@ def main() -> None:
         return
     rows = []
     for chunk, checkpoint, backend in CONFIGS:
+        print(f"Benchmarking {backend} chunk={chunk} checkpoint={checkpoint}",
+              file=sys.stderr, flush=True)
         cmd = [
             sys.executable,
             __file__,

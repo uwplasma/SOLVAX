@@ -15,6 +15,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Solving the cyclic tridiagonal system on {jax.default_backend()}", flush=True)
+
 jax.config.update("jax_enable_x64", True)
 
 n, n_fields = 64, 3
@@ -26,7 +28,7 @@ upper = jnp.asarray(rng.standard_normal(n))  # upper[-1] is the bottom-left corn
 rhs = jnp.asarray(rng.standard_normal((n, n_fields)))
 
 x = sx.cyclic_tridiagonal_solve(lower, diag, upper, rhs)
-print("solution shape:", x.shape)
+print("solution shape:", x.shape, flush=True)
 
 # Dense periodic reference including both corner couplings.
 dense = (np.diag(np.asarray(diag))
@@ -35,13 +37,17 @@ dense = (np.diag(np.asarray(diag))
 dense[0, -1] = float(lower[0])
 dense[-1, 0] = float(upper[-1])
 reference = np.linalg.solve(dense, np.asarray(rhs))
-print("matches dense periodic solve:", bool(np.allclose(np.asarray(x), reference, atol=1e-10)))
+print(
+    "matches dense periodic solve:",
+    bool(np.allclose(np.asarray(x), reference, atol=1e-10)),
+    flush=True,
+)
 
 # Same fused/Thomas backend selection as the non-periodic solve.
 x_thomas = sx.cyclic_tridiagonal_solve(lower, diag, upper, rhs, method="thomas")
 x_lax = sx.cyclic_tridiagonal_solve(lower, diag, upper, rhs, method="lax")
-print("thomas vs lax (max abs diff):", float(jnp.max(jnp.abs(x_thomas - x_lax))))
+print("thomas vs lax (max abs diff):", float(jnp.max(jnp.abs(x_thomas - x_lax))), flush=True)
 
 # Differentiable through the coefficients.
 g = jax.grad(lambda d: jnp.sum(sx.cyclic_tridiagonal_solve(lower, d, upper, rhs) ** 2))(diag)
-print("gradient norm w.r.t. diagonal:", float(jnp.linalg.norm(g)))
+print("gradient norm w.r.t. diagonal:", float(jnp.linalg.norm(g)), flush=True)

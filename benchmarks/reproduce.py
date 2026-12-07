@@ -3,7 +3,7 @@
 ``python -m benchmarks.reproduce`` regenerates all measurement JSONs in
 ``benchmarks/results/`` from the current environment, after (a) writing a
 hardware/software manifest and (b) validating the timer against a known
-reference interval — so a third party can reproduce every documented number,
+reference interval, so a third party can reproduce every documented number,
 and trust the clock it was measured with, without contacting the authors.
 
 ``--quick`` runs reduced problem sizes (minutes, CI-friendly) into a scratch
@@ -13,6 +13,7 @@ the committed records are produced by the default full mode.
 
 from __future__ import annotations
 
+import sys
 import argparse
 import json
 import platform
@@ -53,7 +54,7 @@ def validate_timer(interval_s: float = 0.1, tolerance: float = 0.25) -> dict[str
     """Check ``perf_counter`` against a known sleep; raise if the clock lies.
 
     A quarter-relative tolerance absorbs scheduler jitter while still catching
-    a broken or misscaled timer — the failure mode that silently corrupts
+    a broken or misscaled timer, the failure mode that silently corrupts
     every wall-time table.
     """
     start = time.perf_counter()
@@ -97,6 +98,7 @@ def run_all(quick: bool) -> int:
 
     failures = 0
     for name, job in jobs.items():
+        print(f"Running {name}", file=sys.stderr, flush=True)
         start = time.perf_counter()
         try:
             record = job()

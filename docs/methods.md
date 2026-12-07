@@ -73,10 +73,10 @@ below the count of entries in the densest row.
 
 The pattern passed in must be a superset of the operator's nonzeros. An entry
 outside it is not merely missed: it lands in a row where another column of the
-same group also contributes, and the two are summed. That failure is silent —
-the recovered matrix factors successfully and answers a different question — so
-`verify_products` compares the recovered matrix against the operator on random
-vectors, and callers assembling an operator they did not write should use it.
+same group also contributes, and the two are summed. The recovered matrix can
+factor successfully even when it represents a different operator.
+`verify_products` compares the recovered matrix with the operator on random
+vectors. Use it when recovering a matrix from an external operator.
 
 For an operator whose unknowns can be ordered into blocks that couple only to
 their neighbours, `block_tridiagonal_from_products` does the same with the

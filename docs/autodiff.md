@@ -82,7 +82,7 @@ compile times were measured in the same study and are not recorded in this repos
 
 The implementation passes all 44 autodiff tests on CPU and GPU, including complex
 real-linear states, exact segments, partial tails, clamping and nonzero bounds.
-Two SPECTRAX tests additionally compare complex plasma gradients and streamed
+Two SPECTRAX tests compare complex plasma gradients and streamed
 window objectives against taped and fixed-budget references. SPECTRAX's
 [PR #42](https://github.com/uwplasma/SPECTRAX/pull/42) contains the plasma model,
 independent derivative checks and broader memory/optimization study.
@@ -212,7 +212,7 @@ Chunking has two interchangeable implementations, selected with `backend=`:
 
 The native backend is the default and always available. It is built only on
 `jax.vmap` and `jax.lax.map`, so it places **no constraint on which JAX version
-a downstream code may use** — a deliberate policy for a library that other
+a downstream code may use**, a deliberate policy for a library that other
 solvers depend on.
 
 The optional backend wraps
@@ -263,7 +263,7 @@ sx.chunk_map(f, xs, chunk_size=8, backend="adv",
 On a 256-term outer-product sum that is a
 **16.4x** reduction in compiled temporary memory on that problem and machine,
 with the two results agreeing to floating-point tolerance (1.5e-05 in float32;
-they are not bit-identical, since the reduction is associated differently). See `examples/26_chunked_jacobian_backends.py` for
+they are not bit-identical, since the reduction is associated differently). See `examples/27_chunked_jacobian_backends.py` for
 a runnable version.
 
 ## Numerical equivalence

@@ -422,7 +422,7 @@ def test_exponential_mode_breakdown_does_not_certify_zero_vectors():
 @pytest.mark.parametrize("tolerance", [1e-4, 1e-7, 1e-10])
 @pytest.mark.parametrize("family", ["skew", "nonnormal", "damped"])
 def test_chebyshev_action_independent_values_and_input_norm_bound(family, tolerance):
-    """Bound a full numerical range, not just eigenvalues or scalar Ritz probes."""
+    """Bound the full numerical range."""
     from scipy.linalg import expm
     from scipy.sparse import csc_matrix
     from scipy.sparse.linalg import expm_multiply
