@@ -26,7 +26,10 @@ x = sx.lu_solve_banded(factors, rhs)
 r = sx.banded_matvec(bands, 2, 1, x) - rhs
 ```
 
-`rhs` may be `(n,)` or `(n, n_rhs)`.
+`rhs` may be `(n,)` or `(n, n_rhs)`. Use `lu_solve_banded(factors, rhs, trans="T")`
+for $A^T x=b$ or `trans="H"` for $A^H x=b$ with the same factors.
+With row equilibration, $DA=LU$ and the transpose solve applies $D$ after
+the two triangular substitutions.
 
 ## Doolittle factorization in band storage
 

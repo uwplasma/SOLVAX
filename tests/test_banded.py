@@ -102,6 +102,51 @@ def test_complex_factors_promote_real_rhs():
     assert np.allclose(np.asarray(solution), expected, atol=1e-12)
 
 
+@pytest.mark.parametrize("n,kl,ku", [(1, 0, 0), (2, 0, 1), (2, 1, 0), (16, 2, 3)])
+@pytest.mark.parametrize("equilibrate", [False, True])
+def test_transpose_solve_matches_dense(n, kl, ku, equilibrate):
+    bands, rhs, dense = make_banded(n, kl, ku, n_rhs=3)
+    factors = lu_factor_banded(bands, kl, ku, equilibrate=equilibrate)
+    assert int(factors.n_clamped) == 0
+    if equilibrate and n > 1:
+        assert np.ptp(np.asarray(factors.row_scale)) > 0
+
+    expected = np.linalg.solve(dense.T, np.asarray(rhs))
+    solve = jax.jit(lambda f, b: lu_solve_banded(f, b, trans="T"))
+    np.testing.assert_allclose(solve(factors, rhs), expected, rtol=1e-12, atol=1e-12)
+    vectors = jax.jit(jax.vmap(solve, in_axes=(None, 1), out_axes=1))
+    np.testing.assert_allclose(vectors(factors, rhs), expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("complex_system", [False, True])
+def test_transpose_solve_matches_jax_pullback(complex_system):
+    kl, ku = 2, 1
+    bands, rhs, dense = make_banded(12, kl, ku, n_rhs=2, seed=11)
+    if complex_system:
+        imaginary_bands, imaginary_rhs, imaginary_dense = make_banded(12, kl, ku, 2, seed=12)
+        bands = bands + 0.3j * imaginary_bands
+        rhs = rhs + 0.3j * imaginary_rhs
+        dense = dense + 0.3j * imaginary_dense
+
+    factors = lu_factor_banded(bands, kl, ku)
+    _, tangent = jax.jvp(lambda b: lu_solve_banded(factors, b), (rhs,), (2 * rhs,))
+    np.testing.assert_allclose(tangent, np.linalg.solve(dense, 2 * rhs), atol=1e-12)
+
+    _, pullback = jax.vjp(lambda b: lu_solve_banded(factors, b), rhs)
+    for mode, matrix in [("T", dense.T), ("H", dense.conj().T)]:
+        x = lu_solve_banded(factors, rhs, trans=mode)
+        np.testing.assert_allclose(x, np.linalg.solve(matrix, rhs), atol=1e-12)
+        if mode == "T":
+            # JAX's linear transpose uses the bilinear complex pairing.
+            np.testing.assert_allclose(x, pullback(rhs)[0], atol=1e-12)
+
+
+def test_banded_solve_rejects_invalid_transpose_mode():
+    bands, rhs, _ = make_banded(2, 0, 1)
+    with pytest.raises(ValueError, match="trans must be"):
+        lu_solve_banded(lu_factor_banded(bands, 0, 1), rhs, trans="C")
+
+
 def test_tiny_pivot_clamped():
     n = 8
     bands, rhs, dense = make_banded(n, 1, 1, seed=3)
