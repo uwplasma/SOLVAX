@@ -19,7 +19,6 @@ from __future__ import annotations
 import sys
 import argparse
 import json
-import time
 
 import jax
 import jax.numpy as jnp
@@ -28,6 +27,7 @@ from jax.scipy.sparse.linalg import cg as jax_cg
 from jax.scipy.sparse.linalg import gmres as jax_gmres
 
 from benchmarks.problems import FAMILIES, Problem
+from benchmarks.timing import timed_jax
 from solvax import __version__, gmres, jacobi, pcg
 
 jax.config.update("jax_enable_x64", True)
@@ -49,19 +49,6 @@ def _relative_residual(problem: Problem, x: jax.Array) -> float:
     return float(
         jnp.linalg.norm(problem.matvec(x) - problem.rhs) / jnp.linalg.norm(problem.rhs)
     )
-
-
-def _timed(fn, *args) -> tuple[jax.Array, float]:
-    compiled = jax.jit(fn)
-    result = compiled(*args)
-    jax.block_until_ready(result)
-    times = []
-    for _ in range(5):
-        start = time.perf_counter()
-        result = compiled(*args)
-        jax.block_until_ready(result)
-        times.append(time.perf_counter() - start)
-    return result, float(np.median(times) * 1e3)
 
 
 def _solve_case(problem: Problem) -> dict[str, object]:
@@ -87,8 +74,8 @@ def _solve_case(problem: Problem) -> dict[str, object]:
                 tol=TOL, maxiter=max_steps, solve_method="batched",
             )[0]
 
-    solution, solvax_ms = _timed(solvax_solve, problem.rhs)
-    baseline_x, baseline_ms = _timed(baseline_solve, problem.rhs)
+    solution, solvax_ms = timed_jax(solvax_solve, problem.rhs)
+    baseline_x, baseline_ms = timed_jax(baseline_solve, problem.rhs)
     return {
         "family": problem.name,
         "params": problem.params,
