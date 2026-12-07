@@ -397,6 +397,27 @@ def test_fast_diagonal_poisson_converges_at_second_order_to_a_manufactured_solut
     assert 3.3 < coarse / fine < 4.7
 
 
+@pytest.mark.parametrize("kind", ["periodic", "neumann"])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_fast_diagonal_preserves_a_constant_axis(kind, dtype):
+    widths = _widths((5, 24), seed=19)
+    op = sx.fast_diagonal(widths, ("dirichlet", kind), shift=2.0)
+    rhs = jnp.broadcast_to(jnp.arange(1, 6, dtype=dtype)[:, None], (5, 24))
+    for result in (op.matvec(rhs), op.solve(rhs)):
+        np.testing.assert_array_equal(result, jnp.broadcast_to(result[:, :1], rhs.shape))
+
+    poisson = sx.fast_diagonal(widths[1:], (kind,))
+    ones = jnp.ones(24, dtype)
+    np.testing.assert_array_equal(poisson.matvec(ones), jnp.zeros_like(ones))
+    np.testing.assert_array_equal(poisson.solve(ones), jnp.zeros_like(ones))
+
+
+def test_periodic_solve_keeps_large_opposite_slices_finite():
+    op = sx.fast_diagonal([np.ones(2)], ("periodic",), shift=2.0)
+    rhs = jnp.array([-1e308, 1e308])
+    np.testing.assert_allclose(op.solve(rhs), rhs / 6.0, rtol=1e-14)
+
+
 def test_singular_fast_diagonal_is_the_pseudo_inverse_with_zero_mean():
     widths = _widths((5, 4), seed=3)
     fd = sx.fast_diagonal(widths, ("periodic", "neumann"))
