@@ -225,7 +225,7 @@ def _band_substitute(
     offdiag: jax.Array, rhs: jax.Array, diag: jax.Array | None = None, *, reverse: bool = False
 ) -> jax.Array:
     """Triangular solve with row-aligned off-diagonals, nearest first."""
-    bw = offdiag.shape[0]
+    bw = offdiag.shape[1]
     if bw == 0:
         return rhs if diag is None else rhs / diag[:, None]
 
@@ -244,7 +244,7 @@ def _band_substitute(
         return window, x_i
 
     initial = jnp.zeros((bw, rhs.shape[1]), rhs.dtype)
-    _, x = jax.lax.scan(step, initial, (offdiag.T, rhs, diag), reverse=reverse)
+    _, x = jax.lax.scan(step, initial, (offdiag, rhs, diag), reverse=reverse)
     return x
 
 
@@ -267,24 +267,33 @@ def lu_solve_banded(factors: BandedLUFactors, b: jax.Array, *, trans: str = "N")
     b = jnp.asarray(b)
     vector = b.ndim == 1
     bb = (b[:, None] if vector else b).astype(jnp.result_type(b, l_bands, u_bands))
-    u_offdiag = u_bands[:-1][::-1]  # nearest superdiagonal first
-    diag = u_bands[-1]
+    kl, ku = l_bands.shape[0], u_bands.shape[0] - 1
 
     if trans == "N":
         # Align the packed columns with the rows traversed by substitution.
-        if l_bands.shape[0]:
-            l_bands = jnp.stack([_shift_rows(row, -t) for t, row in enumerate(l_bands, 1)])
-        if u_offdiag.shape[0]:
-            u_offdiag = jnp.stack([_shift_rows(row, t) for t, row in enumerate(u_offdiag, 1)])
-        y = _band_substitute(l_bands, bb * row_scale[:, None])
-        x = _band_substitute(u_offdiag, y, diag, reverse=True)
+        bb = bb * row_scale[:, None]
+        if kl > 0:
+            lcoef = jnp.stack(
+                [_shift_rows(l_bands[t - 1], -t) for t in range(1, kl + 1)], axis=1
+            )
+            y = _band_substitute(lcoef, bb)
+        else:
+            y = bb
+        diag = u_bands[ku]
+        if ku > 0:
+            ucoef = jnp.stack(
+                [_shift_rows(u_bands[ku - t], t) for t in range(1, ku + 1)], axis=1
+            )
+            x = _band_substitute(ucoef, y, diag, reverse=True)
+        else:
+            x = y / diag[:, None]
     else:
         if trans == "H":
-            l_bands, u_offdiag, diag = l_bands.conj(), u_offdiag.conj(), diag.conj()
+            l_bands, u_bands = l_bands.conj(), u_bands.conj()
         # D A = L U, so solve U^T then L^T, and apply D last.
         # The packed columns already align with rows of the transposed factors.
-        y = _band_substitute(u_offdiag, bb, diag)
-        x = _band_substitute(l_bands, y, reverse=True) * row_scale[:, None]
+        y = _band_substitute(u_bands[:ku][::-1].T, bb, u_bands[ku])
+        x = _band_substitute(l_bands.T, y, reverse=True) * row_scale[:, None]
 
     return x[:, 0] if vector else x
 
