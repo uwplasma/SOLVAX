@@ -250,7 +250,7 @@ Intel Xeon W-2295 with one BLAS thread and other jobs on the host:
 
 All three agree to $3 \times 10^{-15}$. Timings are best-of-three on a shared
 machine and indicate ratios, not device speeds.
-`benchmarks/results/operator-couplings-cpu-x64-m777.json` and `-m165.json`
+`benchmarks/results/operator-couplings-cpu-x64-m777.json` and `benchmarks/results/operator-couplings-cpu-x64-m165.json`
 record the software versions and source commit.
 
 ## Checkpoint one generated solve
@@ -550,7 +550,7 @@ $N=80$, $K=3$, `rtol=1e-6`, where the certified windows run from 5 to the full
 
 | buckets | retained rows | vs. uniform |
 |---|---:|---:|
-| 1 (uniform) | 1920 | — |
+| 1 (uniform) | 1920 | n/a |
 | 2 | 1170 | 39.1% |
 | 3 | 1015 | 47.1% |
 | 4 | 935 | 51.3% |

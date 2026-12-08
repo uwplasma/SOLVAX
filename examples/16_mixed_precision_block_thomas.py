@@ -15,7 +15,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Comparing mixed-precision block Thomas solves on {jax.default_backend()}", flush=True)
+print(f"Comparing mixed-precision block Thomas solves on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -31,4 +31,4 @@ x_ref = sx.block_thomas(lower, diag, upper, rhs)  # full float64 reference
 for steps in (0, 1, 2):
     x = sx.mixed_precision_block_thomas(lower, diag, upper, rhs, refine_steps=steps)
     err = float(jnp.max(jnp.abs(x - x_ref)))
-    print(f"refine_steps={steps}: max |mixed - float64| = {err:.2e}", flush=True)
+    print(f"refine_steps={steps}: max |mixed - float64| = {err:.2e}")

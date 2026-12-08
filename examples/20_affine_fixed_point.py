@@ -16,7 +16,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Running the affine fixed-point GMRES solve on {jax.default_backend()}", flush=True)
+print(f"Running the affine fixed-point GMRES solve on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -43,14 +43,14 @@ solution = sx.affine_fixed_point_gmres(
 
 reference = np.linalg.solve(np.eye(n) - np.asarray(matrix), np.asarray(offset))
 matches = np.allclose(np.asarray(solution.x), reference, atol=1e-8)
-print("converged:", bool(solution.converged), flush=True)
-print("GMRES iterations:", int(solution.iterations), flush=True)
-print("residual norm:", float(solution.residual_norm), flush=True)
-print("matches dense (I - L) solve:", bool(matches), flush=True)
+print("converged:", bool(solution.converged))
+print("GMRES iterations:", int(solution.iterations))
+print("residual norm:", float(solution.residual_norm))
+print("matches dense (I - L) solve:", bool(matches))
 
 # Contrast: 200 plain fixed-point sweeps barely move at this spectral radius.
 picard = jnp.zeros(n)
 for _ in range(200):
     picard = coupling_map(picard)
 picard_residual = float(jnp.linalg.norm(coupling_map(picard) - picard))
-print("picard residual after 200 sweeps:", picard_residual, flush=True)
+print("picard residual after 200 sweeps:", picard_residual)

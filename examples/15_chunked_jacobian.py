@@ -17,7 +17,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Comparing the chunked Jacobian routes on {jax.default_backend()}", flush=True)
+print(f"Comparing the chunked Jacobian routes on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -37,10 +37,10 @@ J_ref = jax.jacrev(residual)(theta)
 for chunk in (None, 8, "auto"):
     J = sx.chunked_jacrev(residual, chunk_size=chunk)(theta)
     match = bool(jnp.allclose(J, J_ref, atol=1e-10))
-    print(f"chunk={str(chunk):>4}: shape={J.shape}  matches jax.jacrev={match}", flush=True)
+    print(f"chunk={str(chunk):>4}: shape={J.shape}  matches jax.jacrev={match}")
 
-print("auto chunk width for", n_res, "rows:", sx.auto_chunk_size(n_res), flush=True)
+print("auto chunk width for", n_res, "rows:", sx.auto_chunk_size(n_res))
 
 # chunked_jacobian(mode="auto") picks forward/reverse by shape; all agree.
 J_auto = sx.chunked_jacobian(residual, mode="auto", chunk_size="auto")(theta)
-print("mode='auto' matches jax:", bool(jnp.allclose(J_auto, J_ref, atol=1e-10)), flush=True)
+print("mode='auto' matches jax:", bool(jnp.allclose(J_auto, J_ref, atol=1e-10)))

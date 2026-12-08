@@ -16,7 +16,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Factoring the block tridiagonal operator on {jax.default_backend()}", flush=True)
+print(f"Factoring the block tridiagonal operator on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -43,7 +43,7 @@ pert = sx.MatrixFreeOperator(lambda v: 1e-3 * u * (u @ v), shape=A.shape)
 full = sx.SumOperator((A, pert))
 sol = sx.gmres(full, jnp.ones(n), precond=sx.coarse_operator(a_inv), rtol=1e-10)
 print(f"Sum(block-tridiag + matrix-free): iters={int(sol.iterations)} "
-      f"converged={bool(sol.converged)}", flush=True)
+      f"converged={bool(sol.converged)}")
 
 # BorderedOperator [[A, B], [C, 0]] preconditioned by the projected Schur solve.
 p = 2
@@ -53,4 +53,4 @@ K = sx.BorderedOperator(A, B_cols, C_rows)
 kkt_precond = sx.schur_projected_precond(a_inv, B_cols, C_rows)
 sol_k = sx.gmres(K, jnp.ones(n + p), precond=kkt_precond, rtol=1e-10)
 print(f"bordered KKT (Schur precond)    : iters={int(sol_k.iterations)} "
-      f"converged={bool(sol_k.converged)}", flush=True)
+      f"converged={bool(sol_k.converged)}")

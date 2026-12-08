@@ -15,7 +15,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Running mixed-precision iterative refinement on {jax.default_backend()}", flush=True)
+print(f"Running mixed-precision iterative refinement on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -37,13 +37,13 @@ def approx_solve(r):
 
 
 x, residual_norms = sx.iterative_refinement(matvec, b, approx_solve, iterations=3)
-print("residual norm after each sweep:", flush=True)
+print("residual norm after each sweep:")
 for i, r in enumerate(np.asarray(residual_norms)):
-    print(f"  sweep {i}: {r:.3e}", flush=True)
+    print(f"  sweep {i}: {r:.3e}")
 
 # `mixed_precision` runs any preconditioner in low precision inside FGMRES,
 # which tolerates the inexactness while accumulating the residual in float64.
 pc = sx.mixed_precision(sx.jacobi(jnp.diag(A)), dtype=jnp.float32)
 sol = sx.gmres(matvec, b, precond=pc, rtol=1e-10)
 print(f"\nmixed-precision-preconditioned GMRES: converged={bool(sol.converged)} "
-      f"iters={int(sol.iterations)}", flush=True)
+      f"iters={int(sol.iterations)}")

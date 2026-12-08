@@ -16,7 +16,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Comparing GMRES with and without p-multigrid on {jax.default_backend()}", flush=True)
+print(f"Comparing GMRES with and without p-multigrid on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -70,9 +70,7 @@ plain = sx.gmres(matvec_f, b, **opts)
 mg = sx.gmres(matvec_f, b, precond=precond, **opts)
 print(
     f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}",
-    flush=True,
 )
 print(
     f"V-cycle           : iters={int(mg.iterations):3d} converged={bool(mg.converged)}",
-    flush=True,
 )

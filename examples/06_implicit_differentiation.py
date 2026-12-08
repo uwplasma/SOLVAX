@@ -14,7 +14,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Differentiating the implicit solve on {jax.default_backend()}", flush=True)
+print(f"Differentiating the implicit solve on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -38,7 +38,7 @@ def energy(theta):
 g = jax.grad(energy)(0.5)
 eps = 1e-6
 fd = (energy(0.5 + eps) - energy(0.5 - eps)) / (2 * eps)
-print(f"linear_solve: grad = {float(g):+.6f}   finite-diff = {float(fd):+.6f}", flush=True)
+print(f"linear_solve: grad = {float(g):+.6f}   finite-diff = {float(fd):+.6f}")
 
 
 # --- root_solve: differentiate the root of f(x, theta) = 0 (here x = atanh). ---
@@ -58,4 +58,4 @@ def root(theta):
 theta0 = 0.3
 g2 = jax.grad(root)(theta0)
 analytic = 1.0 / (1.0 - theta0**2)  # d/dtheta atanh(theta)
-print(f"root_solve:   grad = {float(g2):+.6f}   analytic    = {analytic:+.6f}", flush=True)
+print(f"root_solve:   grad = {float(g2):+.6f}   analytic    = {analytic:+.6f}")
