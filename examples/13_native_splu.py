@@ -14,7 +14,7 @@ import scipy.sparse as sp
 
 import solvax as sx
 
-print("Running the SciPy SuperLU factorization", flush=True)
+print("Running the SciPy SuperLU factorization")
 
 n = 500
 rng = np.random.default_rng(0)
@@ -25,12 +25,11 @@ b = rng.standard_normal(n)
 lu = sx.SpluFactorization(A)
 x1 = lu.solve(b)
 x2 = lu.solve(2.0 * b)
-print(f"reused factorization residual: {np.linalg.norm(A @ np.asarray(x1) - b):.2e}", flush=True)
+print(f"reused factorization residual: {np.linalg.norm(A @ np.asarray(x1) - b):.2e}")
 print(
     f"linearity check (x2 == 2 x1) : {np.allclose(np.asarray(x2), 2.0 * np.asarray(x1))}",
-    flush=True,
 )
 
 # One-shot convenience wrapper.
 x = sx.splu_solve(A, b)
-print(f"one-shot solve residual      : {np.linalg.norm(A @ np.asarray(x) - b):.2e}", flush=True)
+print(f"one-shot solve residual      : {np.linalg.norm(A @ np.asarray(x) - b):.2e}")

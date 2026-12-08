@@ -15,7 +15,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Comparing GMRES with and without line smoothing on {jax.default_backend()}", flush=True)
+print(f"Comparing GMRES with and without line smoothing on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -74,7 +74,6 @@ plain = sx.gmres(matvec, b, **opts)
 smoothed = sx.gmres(matvec, b, precond=smoother, **opts)
 print(
     f"no preconditioner    : iters={int(plain.iterations):3d} converged={bool(plain.converged)}",
-    flush=True,
 )
 print(f"line smoother (x, y) : iters={int(smoothed.iterations):3d} "
-      f"converged={bool(smoothed.converged)}", flush=True)
+      f"converged={bool(smoothed.converged)}")

@@ -18,7 +18,7 @@ float64; counts identical on 2/4/8 devices).
 
 | case | primal | adjoint | ratio |
 |---|---|---|---|
-| batched tridiagonal (batch axis sharded) | 0 | 0 | — |
+| batched tridiagonal (batch axis sharded) | 0 | 0 | n/a |
 | PCG | 3 | 6 | 2.0 |
 | PCG `single_reduction=True` | 2 | 4 | 2.0 |
 | FGMRES via `linear_solve` | 6 | 12 | 2.0 |

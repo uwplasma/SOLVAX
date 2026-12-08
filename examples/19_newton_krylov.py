@@ -21,7 +21,7 @@ import jax.numpy as jnp
 
 import solvax as sx
 
-print(f"Running the Newton–Krylov solve on {jax.default_backend()}", flush=True)
+print(f"Running the Newton–Krylov solve on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -54,12 +54,12 @@ solution = sx.newton_krylov(
     linear_rtol=1e-3,
 )
 
-print("nonlinear converged:", bool(solution.converged), flush=True)
-print("linear converged:", bool(solution.linear_converged), flush=True)
-print("Newton iterations:", int(solution.newton_iterations), flush=True)
-print("total GMRES iterations:", int(solution.linear_iterations), flush=True)
-print("residual norm:", float(solution.residual_norm), flush=True)
-print("true residual check:", float(jnp.linalg.norm(residual(solution.x))), flush=True)
+print("nonlinear converged:", bool(solution.converged))
+print("linear converged:", bool(solution.linear_converged))
+print("Newton iterations:", int(solution.newton_iterations))
+print("total GMRES iterations:", int(solution.linear_iterations))
+print("residual norm:", float(solution.residual_norm))
+print("true residual check:", float(jnp.linalg.norm(residual(solution.x))))
 
 if not (bool(solution.converged) and bool(solution.linear_converged)):
     raise RuntimeError("The forward root is not certified")
@@ -107,7 +107,7 @@ errors = jnp.asarray([
     for step in (0.1, 0.05, 0.025, 0.0125, 0.00625)
 ])
 orders = jnp.log2(errors[:-1] / errors[1:])
-print("re-solved Taylor orders:", orders, flush=True)
+print("re-solved Taylor orders:", orders)
 assert bool(jnp.all((orders > 1.9) & (orders < 2.1)))
 
 target = mean_state(jnp.asarray(2.0))
@@ -119,7 +119,7 @@ for _ in range(4):
         raise RuntimeError("Rejected nonfinite or singular calibration step")
     amplitude = amplitude - (value - target) / slope
 final_error = float(jnp.abs(mean_state(amplitude) - target))
-print("calibrated amplitude:", float(amplitude), flush=True)
-print("mean-state error before/after:", initial_error, final_error, flush=True)
+print("calibrated amplitude:", float(amplitude))
+print("mean-state error before/after:", initial_error, final_error)
 assert final_error < 1e-8 * initial_error
 assert abs(float(amplitude) - 2.0) < 1e-8

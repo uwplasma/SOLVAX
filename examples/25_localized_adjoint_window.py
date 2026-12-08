@@ -56,7 +56,7 @@ rhs = jnp.asarray(rng.standard_normal((KEEP, M)))
 params = jnp.asarray([0.0, 1.0])
 
 for nu in COLLISION_RATES:
-    print(f"\n=== nu = {nu:g}, backend = {jax.default_backend()} ===", flush=True)
+    print(f"\n=== nu = {nu:g}, backend = {jax.default_backend()} ===")
     block_fn = make_chain(nu)
     generator = lambda k, bf=block_fn: bf(params, k)  # noqa: E731
 
@@ -73,20 +73,20 @@ for nu in COLLISION_RATES:
         )
         return jnp.sum(y**2)
 
-    print("Compiling and evaluating the full-window gradient", flush=True)
+    print("Compiling and evaluating the full-window gradient")
     exact = jax.grad(lambda p: loss(p, N))(params).block_until_ready()  # full window is exact
 
-    print(f"  first row with rho_k < 1 : {int(crossing[0]) if crossing.size else None}", flush=True)
+    print(f"  first row with rho_k < 1 : {int(crossing[0]) if crossing.size else None}")
     print(f"  advised adjoint_window   : {advised} "
           f"(crossover row {advice.crossover_row}, "
-          f"certified={advice.certified})", flush=True)
+          f"certified={advice.certified})")
 
-    print("Full-window gradient complete", flush=True)
+    print("Full-window gradient complete")
 
     # --- the source cotangent does not move with the window -------------
     base = None
     for w in (0, advised):
-        print(f"Evaluating the source cotangent at w={w}", flush=True)
+        print(f"Evaluating the source cotangent at w={w}")
         gb = jax.grad(lambda b, w=w, bf=block_fn: jnp.sum(
             sx.block_thomas_truncated_fn(
                 bf, N, b, KEEP, params=params, adjoint_window=w
@@ -96,16 +96,15 @@ for nu in COLLISION_RATES:
         drift = float(jnp.max(jnp.abs(gb - base)))
         print(
             f"  source cotangent drift at w={w:<3}: {drift:.2e}  (exact at every window)",
-            flush=True,
         )
 
     # --- the parameter gradient converges ------------------------------
-    print(f"  {'w':>4}  {'relative gradient error':>24}", flush=True)
+    print(f"  {'w':>4}  {'relative gradient error':>24}")
     for w in sorted({0, 2, 4, 8, advised, min(advised + 8, N - KEEP)}):
         if KEEP + w > N:
             continue
-        print(f"Evaluating the parameter gradient at w={w}", flush=True)
+        print(f"Evaluating the parameter gradient at w={w}")
         got = jax.grad(lambda p, w=w: loss(p, w))(params)
         err = float(jnp.linalg.norm(got - exact) / jnp.linalg.norm(exact))
         mark = "  <- advised" if w == advised else ""
-        print(f"  {w:>4}  {err:>24.3e}{mark}", flush=True)
+        print(f"  {w:>4}  {err:>24.3e}{mark}")

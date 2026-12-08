@@ -14,7 +14,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Comparing the Jacobi preconditioners on {jax.default_backend()}", flush=True)
+print(f"Comparing the Jacobi preconditioners on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -46,13 +46,10 @@ block = sx.gmres(matvec, b, precond=sx.block_jacobi(blocks), **opts)
 
 print(
     f"no preconditioner : iters={int(plain.iterations):3d} converged={bool(plain.converged)}",
-    flush=True,
 )
 print(
     f"point Jacobi      : iters={int(point.iterations):3d} converged={bool(point.converged)}",
-    flush=True,
 )
 print(
     f"block Jacobi      : iters={int(block.iterations):3d} converged={bool(block.converged)}",
-    flush=True,
 )

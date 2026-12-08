@@ -16,7 +16,7 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Solving the tridiagonal system on {jax.default_backend()}", flush=True)
+print(f"Solving the tridiagonal system on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -30,7 +30,7 @@ rhs = jnp.asarray(rng.standard_normal((n, n_cols, n_fields)))
 
 # One call solves n_cols * n_fields independent systems; backend per platform.
 x = sx.tridiagonal_solve(lower, diag, upper, rhs)
-print("solution shape:", x.shape, flush=True)
+print("solution shape:", x.shape)
 
 # Verify one column / field against a dense solve.
 c, f = 5, 1
@@ -41,14 +41,13 @@ x_ref = np.linalg.solve(A, np.asarray(rhs)[:, c, f])
 print(
     "matches dense reference:",
     np.allclose(np.asarray(x)[:, c, f], x_ref, atol=1e-10),
-    flush=True,
 )
 
 # The Thomas path is bitwise reproducible; the fused path agrees to roundoff.
 x_thomas = sx.tridiagonal_solve(lower, diag, upper, rhs, method="thomas")
 x_lax = sx.tridiagonal_solve(lower, diag, upper, rhs, method="lax")
-print("thomas vs lax (max abs diff):", float(jnp.max(jnp.abs(x_thomas - x_lax))), flush=True)
+print("thomas vs lax (max abs diff):", float(jnp.max(jnp.abs(x_thomas - x_lax))))
 
 # Fully differentiable — e.g. through a preconditioner application.
 g = jax.grad(lambda d: jnp.sum(sx.tridiagonal_solve(lower, d, upper, rhs) ** 2))(diag)
-print("gradient norm w.r.t. diagonal:", float(jnp.linalg.norm(g)), flush=True)
+print("gradient norm w.r.t. diagonal:", float(jnp.linalg.norm(g)))

@@ -23,14 +23,14 @@ import numpy as np
 
 import solvax as sx
 
-print(f"Running multigrid refinement cases on {jax.default_backend()}", flush=True)
-
-jax.config.update("jax_enable_x64", True)
-
 DIFFUSION = (1.0e-3, 1.0e-2)  # weak diffusion; axis 0 is dominated by advection
 SPEED = -200.0  # advection along axis 0, against the increasing-index sweep
 REACTION = 1.0
 NY = 16  # the axis that is never coarsened
+
+print(f"Running multigrid refinement cases on {jax.default_backend()}")
+
+jax.config.update("jax_enable_x64", True)
 
 
 def discretize(shape):
@@ -68,7 +68,7 @@ def exact_inverse(matvec, shape):
     return lambda b: (inverse @ b.reshape(-1)).reshape(shape)
 
 
-print(f"{'grid':>12}  {'levels':>6}  {'rate/cycle':>10}  {'GMRES+MG':>8}  {'GMRES':>6}", flush=True)
+print(f"{'grid':>12}  {'levels':>6}  {'rate/cycle':>10}  {'GMRES+MG':>8}  {'GMRES':>6}")
 for nx in (32, 64, 128, 256):
     shape = (nx, NY)
 
@@ -105,7 +105,6 @@ for nx in (32, 64, 128, 256):
     print(
         f"{str(shape):>12}  {len(hierarchy.levels):>6}  {rate:>10.4f}  "
         f"{int(accelerated.iterations):>8}  {plain_iters:>6}",
-        flush=True,
     )
 
 # Why the ordering matters: measure the smoothing factor of the same line
@@ -115,10 +114,10 @@ _, bands = discretize(shape)
 matvec, _ = discretize(shape)
 wind = jnp.full(shape, SPEED)
 key = jax.random.PRNGKey(0)
-print("\nsmoothing factor of one line sweep (semicoarsening axis 0):", flush=True)
+print("\nsmoothing factor of one line sweep (semicoarsening axis 0):")
 for order in ("upwind", "forward"):
     smooth = sx.upwind_smoother(wind, *bands, axis=0, order=order, periodic=True)
     factor = sx.smoothing_factor(
         smooth, matvec, shape, key=key, coarsen=(True, False), steps=120
     )
-    print(f"  {order:>8}: mu = {float(factor):.4f}", flush=True)
+    print(f"  {order:>8}: mu = {float(factor):.4f}")

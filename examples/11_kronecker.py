@@ -16,7 +16,7 @@ from jax.scipy.linalg import lu_factor
 
 import solvax as sx
 
-print(f"Building and testing the Kronecker preconditioner on {jax.default_backend()}", flush=True)
+print(f"Building and testing the Kronecker preconditioner on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -32,7 +32,6 @@ v = jnp.asarray(rng.standard_normal(na * nb))
 print(
     "KroneckerOperator matvec matches jnp.kron:",
     bool(jnp.allclose(op(v), K @ v, atol=1e-10)),
-    flush=True,
 )
 
 # Recover the factors and build the inverse preconditioner.
@@ -42,4 +41,4 @@ precond = sx.kronecker_nkp(lu_factor(A_fac), lu_factor(B_fac))
 # The preconditioned operator is ~ identity, so GMRES converges almost instantly.
 sol = sx.gmres(lambda x: K @ x, v, precond=precond, rtol=1e-10)
 print(f"Kronecker-preconditioned GMRES: iters={int(sol.iterations)} "
-      f"converged={bool(sol.converged)}", flush=True)
+      f"converged={bool(sol.converged)}")
