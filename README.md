@@ -70,6 +70,150 @@ phi = sx.solve_periodic_poisson(rho, spacing=(grid[1], grid[1]))
 Each routine returns either an array or a named result with convergence
 fields; the reference below lists them.
 
+## What it does
+
+<p align="center">
+  <img src="docs/_static/readme_recycling.webp" alt="Krylov iterations per parameter step, cold GMRES against recycled GCROT" width="32%">
+  <img src="docs/_static/readme_bounded_adjoint.webp" alt="Backward memory against number of blocks, taped against bounded-window adjoint" width="32%">
+  <img src="docs/_static/readme_mixed_precision.webp" alt="Relative gradient error with and without float64 refinement" width="32%">
+</p>
+
+- **Recycling (left).** On a 200-unknown operator that changes a little at each
+  of 10 steps, recycled GCROT reuses its deflation space, so primal and adjoint
+  solves drop from 32 to about 3 iterations. Cold GMRES stays at 32.
+- **Bounded adjoint (middle).** With a 4-block window, the reverse-mode memory of
+  a block-tridiagonal solve grows about 8 bytes per block, against about 780 for
+  a taped elimination.
+- **Mixed precision (right).** A float32 factorization with float64 iterative
+  refinement gives gradients at float64 round-off (about 3e-16) instead of 1e-7,
+  across diagonal dominance from 6 down to 1.2.
+
+Records: `benchmarks/results/gpu/recycling.json`, `benchmarks/results/bounded_adjoint.json` (CPU) and
+`benchmarks/results/gpu/mixed_precision_adjoint.json`. `python benchmarks/plot_readme_figures.py` redraws the figures.
+
+## Differentiate a certified eigenmode without taping its solver
+
+Applications often need a mode shape as well as its eigenvalue, but recording
+hundreds of Krylov or timestepper iterations makes reverse-mode optimization
+slow and memory hungry. `eigenpair_reverse` leaves mode finding to the
+application and differentiates only the converged simple eigenpair:
+
+```python
+import jax
+import jax.numpy as jnp
+import solvax as sx
+
+jax.config.update("jax_enable_x64", True)
+
+initial_mode = jnp.ones(2, dtype=jnp.complex128)
+parameters = jnp.asarray(0.0)
+
+def build(parameters):
+    matrix = jnp.asarray(
+        [[0.5 + 0.3 * parameters + 0.2j, 0.0],
+         [parameters, -1.0 + 3.0j]],
+        dtype=jnp.complex128,
+    )
+    return lambda vector: matrix @ vector
+
+def primal_solver(parameters, _apply, _start):
+    # A real application injects its residual-certified matrix-free solver.
+    eigenvalue = 0.5 + 0.3 * parameters + 0.2j
+    eigenvector = jnp.asarray(
+        [1.0, parameters / (eigenvalue + 1.0 - 3.0j)],
+        dtype=jnp.complex128,
+    )
+    return eigenvalue, eigenvector
+
+def left_solver(_parameters, _apply, _start, _eigenvalue):
+    return jnp.asarray([1.0, 0.0], dtype=jnp.complex128)
+
+def objective(parameters):
+    eigenvalue, eigenvector = sx.eigenpair_reverse(
+        parameters,
+        build,
+        initial_mode,
+        primal_solver=primal_solver,
+        left_solver=left_solver,
+    )
+    normalized = eigenvector / jnp.linalg.norm(eigenvector)
+    return jnp.real(eigenvalue) + 0.1 * jnp.real(normalized[1])
+
+gradient = jax.grad(objective)(parameters)
+```
+
+For `leftᴴ right = 1`, the eigenvalue rule is
+`dλ = leftᴴ (dA) right`; eigenvector observables use one bordered
+reduced-resolvent solve. This is independent of state layout and primal
+algorithm, avoids differentiating the eigensolver iteration, and rejects
+nearly defective eigenpairs through an explicit condition-number gate
+(`condition_limit`, default `1e8`). That
+gate reads the pair you supply, so it is bounded by your own solver's accuracy:
+near an exceptional point the solver degrades first, and the vectors it returns
+can make the condition number look acceptable when it is not. Treat a value
+within an order of magnitude of the limit as unconfirmed.
+
+## What's in the box
+
+| Module | Contents |
+|---|---|
+| `solvax.operators` | Matrix-free, sum, Kronecker, block-tridiagonal and bordered operators, plus dense-border and fully matrix-free Schur preconditioners |
+| `solvax.precond` | Jacobi/block-Jacobi, coarse-operator LU, Galerkin-deflation coarse correction, symmetric additive and alternating-direction line composition, V-/W-/F-cycle multigrid over explicit or semicoarsened rediscretized hierarchies, nearest-Kronecker, mixed-precision wrappers |
+| `solvax.transfer` | Separable per-axis restriction/prolongation (full weighting, linear, injection) with periodic, dirichlet and reflective closures, exact variational adjointness, and semicoarsening plans |
+| `solvax.smoothers` | Point/block Jacobi, batched tridiagonal line and exact banded plane relaxation, upwind-ordered sweeps for streaming operators, and a measured smoothing factor |
+| `solvax.direct` | Block-tridiagonal Schur elimination (block Thomas): full, factor/solve split, selected-head (truncated-storage) mode, exact-window localized adjoint, per-row localization profile and window advisor |
+| `solvax.banded` | Non-pivoted banded LU with row equilibration + static pivoting; periodic variant via the Woodbury capacitance trick |
+| `solvax.tridiagonal` | Batched scalar tridiagonal solve (reproducible Thomas / fused cuSPARSE backend) and periodic (cyclic) systems via a Sherman--Morrison correction |
+| `solvax.elliptic` | N-D fully periodic Poisson inversion and periodic-by-bounded Fourier--Helmholtz solves, with reusable spectral symbols for timestep loops |
+| `solvax.krylov` | Flexible restarted GMRES (CGS2 + Givens) over arrays, scalars and arbitrary pytrees with optional custom inner products, and GCROT Krylov subspace recycling with FIFO or harmonic-Ritz (GCRO-DR) deflated restarting |
+| `solvax.propagator` | Residual-certified RK4 and nested exponential-Arnoldi eigenmode extraction without materializing the operator |
+| `solvax.eigen` | `generalized_eigenpairs`: targeted shift-invert eigenpairs of Hermitian block-tridiagonal pencils `F y = λ G y` with first-order implicit derivatives; and solver-independent implicit reverse derivatives for externally certified eigenpairs, including eigenvector observables and exceptional-point guards |
+| `solvax.pcg` | Matrix-free pytree PCG with preconditioning, fixed-shape residual history, and explicit convergence/breakdown status |
+| `solvax.fixed_point` | Plain and Aitken fixed-point loops, bounded-memory (condition-filtered) Anderson, and matrix-free affine fixed-point FGMRES |
+| `solvax.implicit` | Matrix-free `newton_krylov` (JFNK) plus implicit-function-theorem `linear_solve` and `root_solve`; gradients cost one extra (transposed) solve |
+| `solvax.nonlinear` | Pseudo-transient JFNK with Eisenstat--Walker forcing and hard admissibility backtracking, adaptive branch continuation, and pseudo-arclength bordered correction |
+| `solvax.autodiff` | Exact checkpointed recurrences plus bounded-memory chunked forward/reverse Jacobians with automatic sizing |
+| `solvax.refine` | Mixed-precision iterative refinement (float32 factor, float64 residuals) |
+| `solvax.native` / `native_eigen` | Host-side SuperLU and sparse shift-invert eigenpairs; eager primals compose with implicit eigenpair AD |
+| `solvax.sparse_direct` / `equilibration` / `compression` | Host SuperLU/MUMPS factors behind `jax.pure_callback`, sparse equilibration before factoring, and sparse-matrix recovery from products with a known pattern |
+| `solvax.separable` | Fast-diagonalization inverses and the variable-coefficient flux-form operator |
+| `solvax.randomized` | Randomized Nyström preconditioning for SPD systems |
+| `solvax.least_squares` | Matrix-free nonlinear least squares with implicit stationarity derivatives |
+| `solvax.ode` | Embedded explicit Runge-Kutta steps and a PI step-size controller |
+| `solvax.splines` | Cubic interpolating splines in Hermite form |
+| `solvax.special` | Carlson elliptic integrals, Bessel J0 and J1, the plasma dispersion function |
+| `solvax.fields` | Magnetic field of a volume current density by batched Biot-Savart sums |
+| `solvax.parallel` | Explicit sharding helpers for independent numerical batches |
+
+Complex-valued GMRES/GCROT, tridiagonal solves, and fixed-point acceleration
+use Hermitian inner products and real-valued safeguards. GCROT takes one array
+of any rank; GMRES also takes multi-leaf pytrees.
+
+```python
+# Preconditioned, recycled Krylov across a parameter scan:
+sol = sx.gcrot(matvec, b, precond=coarse_inverse, m=50, k=10)
+sol2 = sx.gcrot(matvec2, b2, precond=coarse_inverse, recycle=sol.recycle)
+
+# Matrix-free Newton-Krylov (JFNK): Jacobian-vector products via jax.linearize,
+# each correction solved by FGMRES over an array or structured pytree state.
+root = sx.newton_krylov(residual_fn, x0, precond=approx_inverse, rtol=1e-8)
+
+# Globalized root continuation with a pseudo-time metric and hard bounds.
+root = sx.pseudo_transient_continuation(
+    residual_fn, x0, mass=lambda state, value: value,
+    admissible=lambda x: jnp.all(jnp.isfinite(x)),
+)
+
+# Weakly contractive affine coupling map G(x) = L x + c, solved as (I - L) x = c:
+fixed = sx.affine_fixed_point_gmres(coupling_map, x0, restart=20)
+
+# Periodic (cyclic) scalar tridiagonal line, corners in sub[0] and sup[-1]:
+x_line = sx.cyclic_tridiagonal_solve(sub, dia, sup, line_rhs)
+
+# Differentiable solve wrapping any solver:
+x = sx.linear_solve(matvec, b, solver=lambda mv, rhs: sx.gmres(mv, rhs).x)
+```
+
 ## Function reference
 
 Every public name of `solvax`, grouped by area. Each heading links to its API
