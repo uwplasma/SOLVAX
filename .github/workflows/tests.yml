@@ -176,7 +176,9 @@ jobs:
         run: |
           # One variable sets every thread count. Three self-hosted runners share a
           # 10-core Mac, so a job gets 3 threads there; set the repository variable
-          # CI_THREADS to change it without editing the workflows.
+          # CI_THREADS to change it without editing the workflows. This job runs
+          # pytest-xdist with that many workers, so each process gets one thread
+          # and the job as a whole uses about CI_THREADS cores.
           if [ -n "$CI_THREADS_OVERRIDE" ]; then
             n="$CI_THREADS_OVERRIDE"
           elif [ "$RUNNER_OS" = "macOS" ]; then
@@ -186,11 +188,11 @@ jobs:
           fi
           {
             echo "CI_THREADS=$n"
-            echo "OMP_NUM_THREADS=$n"
-            echo "OPENBLAS_NUM_THREADS=$n"
-            echo "MKL_NUM_THREADS=$n"
-            echo "VECLIB_MAXIMUM_THREADS=$n"
-            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=$n"
+            echo "OMP_NUM_THREADS=1"
+            echo "OPENBLAS_NUM_THREADS=1"
+            echo "MKL_NUM_THREADS=1"
+            echo "VECLIB_MAXIMUM_THREADS=1"
+            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
           } >> "$GITHUB_ENV"
         if: needs.changes.outputs.code != 'false'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -317,7 +319,9 @@ jobs:
         run: |
           # One variable sets every thread count. Three self-hosted runners share a
           # 10-core Mac, so a job gets 3 threads there; set the repository variable
-          # CI_THREADS to change it without editing the workflows.
+          # CI_THREADS to change it without editing the workflows. This job runs
+          # pytest-xdist with that many workers, so each process gets one thread
+          # and the job as a whole uses about CI_THREADS cores.
           if [ -n "$CI_THREADS_OVERRIDE" ]; then
             n="$CI_THREADS_OVERRIDE"
           elif [ "$RUNNER_OS" = "macOS" ]; then
@@ -327,11 +331,11 @@ jobs:
           fi
           {
             echo "CI_THREADS=$n"
-            echo "OMP_NUM_THREADS=$n"
-            echo "OPENBLAS_NUM_THREADS=$n"
-            echo "MKL_NUM_THREADS=$n"
-            echo "VECLIB_MAXIMUM_THREADS=$n"
-            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=$n"
+            echo "OMP_NUM_THREADS=1"
+            echo "OPENBLAS_NUM_THREADS=1"
+            echo "MKL_NUM_THREADS=1"
+            echo "VECLIB_MAXIMUM_THREADS=1"
+            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
           } >> "$GITHUB_ENV"
         if: needs.changes.outputs.code != 'false'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
