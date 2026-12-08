@@ -1,8 +1,8 @@
 """Solve a kinetic-style block-tridiagonal system with truncated storage.
 
 Spectral discretizations of kinetic equations (e.g. a Legendre expansion in
-pitch angle) couple only neighbouring modes l-1, l, l+1, giving a
-block-tridiagonal system whose right-hand side lives in the lowest few modes
+pitch angle) couple only neighbouring modes l-1, l, l+1. The resulting
+block-tridiagonal system has a right-hand side that lives in the lowest few modes
 and whose observables (density, flow, pressure moments) touch only those same
 modes. `block_thomas_truncated_fn` exploits both facts and generates each block
 from compact coefficients: memory O(K m^2) independent of the number of modes.
@@ -14,6 +14,8 @@ import jax
 import jax.numpy as jnp
 
 import solvax as sx
+
+print(f"Running the truncated and full block Thomas solves on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 

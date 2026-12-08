@@ -15,6 +15,10 @@ import numpy as np
 
 import solvax as sx
 
+print(
+    f"Comparing PCG with and without Nyström preconditioning on {jax.default_backend()}",
+)
+
 jax.config.update("jax_enable_x64", True)
 
 n, rank, mu = 400, 60, 1e-2
@@ -30,8 +34,12 @@ def system(v):
 plain = sx.pcg(system, b, rtol=1e-10, max_steps=1000)
 precond = sx.nystrom_preconditioner(lambda v: A @ v, n, rank, jax.random.PRNGKey(0), mu=mu)
 fast = sx.pcg(system, b, precond=precond, rtol=1e-10, max_steps=1000)
-print(f"plain PCG:    {int(plain.iterations)} iterations, converged={bool(plain.converged)}")
-print(f"nystrom PCG:  {int(fast.iterations)} iterations, converged={bool(fast.converged)}")
+print(
+    f"plain PCG:    {int(plain.iterations)} iterations, converged={bool(plain.converged)}",
+)
+print(
+    f"nystrom PCG:  {int(fast.iterations)} iterations, converged={bool(fast.converged)}",
+)
 
 # Differentiable end to end: gradient through sketch, eigenfactors, and solve.
 def loss(scale):

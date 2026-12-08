@@ -2,7 +2,7 @@
 
 `block_thomas_factor` runs the downward Schur sweep once; `block_thomas_solve`
 then applies it to any right-hand side, and with `transpose=True` solves the
-*transposed* system A^T x = b from the *same* factors — exactly the pairing
+*transposed* system A^T x = b from the *same* factors, exactly the pairing
 implicit differentiation needs (one elimination covers the forward and the
 adjoint solve).
 
@@ -18,6 +18,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Factoring the block tridiagonal system on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -44,7 +46,10 @@ def fwd(v):
 
 
 (x_adj_ref,) = jax.linear_transpose(fwd, rhs)(rhs)
-print("adjoint matches jax.linear_transpose:", bool(jnp.allclose(x_adj, x_adj_ref, atol=1e-10)))
+print(
+    "adjoint matches jax.linear_transpose:",
+    bool(jnp.allclose(x_adj, x_adj_ref, atol=1e-10)),
+)
 
 # The convenience wrapper factors + solves in one call.
 x_oneshot = sx.block_thomas(lower, diag, upper, rhs)
@@ -57,7 +62,10 @@ normalized = sx.block_thomas_factor(lower, diag, upper, normalized=True)
 x_norm = sx.block_thomas_solve(normalized, rhs)
 x_norm_adj = sx.block_thomas_solve(normalized, rhs, transpose=True)
 print("normalized solve matches stored:", bool(jnp.allclose(x_norm, x, atol=1e-12)))
-print("normalized transpose matches stored:", bool(jnp.allclose(x_norm_adj, x_adj, atol=1e-12)))
+print(
+    "normalized transpose matches stored:",
+    bool(jnp.allclose(x_norm_adj, x_adj, atol=1e-12)),
+)
 
 
 # Same reuse, a third of the state: with generated rows, the off-diagonal bands

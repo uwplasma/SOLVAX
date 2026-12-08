@@ -913,6 +913,74 @@ def test_root_solve_tangent_of_a_pytree_unknown():
         np.testing.assert_allclose(jnp.concatenate([dx["a"][None], dx["b"]]), ref, rtol=1e-9)
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("dense_limit", [2, 0])
+def test_root_solve_tangent_of_a_mixed_real_complex_pytree(dense_limit):
+    # In the real coordinates (a, Re(z), Im(z)), F(x, p) = A x - p c.
+    # The off-diagonal entries couple the real and complex leaves.
+    a = np.array([[4.0, 1.0, -2.0], [2.0, 5.0, 3.0], [1.0, -1.0, 4.0]])
+    c = np.array([1.0, -2.0, 3.0])
+    exact = np.linalg.solve(a, c)
+
+    def pack(t):
+        z = t["b"][0]
+        return jnp.stack([t["a"], z.real, z.imag])
+
+    def unpack(v):
+        return {"a": v[0], "b": v[1:2] + 1j * v[2:3]}
+
+    def root(p):
+        return root_solve(
+            lambda t: unpack(a @ pack(t) - p * c),
+            unpack(jnp.zeros(3)),
+            lambda *_: unpack(p * exact),
+            dense_limit=dense_limit,
+        )
+
+    p = jnp.asarray(0.7)
+    x, dx = jax.jit(lambda q: jax.jvp(root, (q,), (1.0,)))(p)
+    assert dx["a"].shape == () and dx["a"].dtype == jnp.float64
+    assert dx["b"].shape == (1,) and dx["b"].dtype == jnp.complex128
+    np.testing.assert_allclose(pack(x), p * exact, rtol=1e-12)
+    np.testing.assert_allclose(pack(dx), exact, rtol=1e-10)
+    grad = jax.jit(jax.grad(lambda q: jnp.sum(pack(root(q)) ** 2)))(p)
+    np.testing.assert_allclose(grad, 2 * p * np.dot(exact, exact), rtol=1e-10)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("explicit_transpose", [True, False])
+def test_root_solve_preconditioned_tangent_of_a_pytree(explicit_transpose):
+    # F(a, b) = (2a + b - p, 3b - p). The exact inverse and its transpose
+    # each make GMRES converge in one iteration.
+    def inverse(v):
+        a, (b,) = v
+        return (a - b / 3) / 2, (b / 3,)
+
+    def transpose(v):
+        a, (b,) = v
+        return a / 2, ((b - a / 2) / 3,)
+
+    def root(p):
+        def residual(v):
+            a, (b,) = v
+            return 2 * a + b - p, (3 * b - p,)
+
+        return root_solve(
+            residual,
+            (jnp.zeros(()), (jnp.zeros(()),)),
+            lambda *_: (p / 3, (p / 3,)),
+            tangent_precond=(inverse, transpose if explicit_transpose else None),
+            tangent_restart=1,
+            tangent_max_restarts=1,
+        )
+
+    p = jnp.asarray(0.7)
+    dx, (dy,) = jax.jit(lambda q: jax.jvp(root, (q,), (1.0,))[1])(p)
+    np.testing.assert_allclose((dx, dy), (1 / 3, 1 / 3), rtol=1e-12)
+    grad = jax.jit(jax.grad(lambda q: root(q)[0]))(p)
+    np.testing.assert_allclose(grad, 1 / 3, rtol=1e-12)
+
+
 def test_root_solve_krylov_tangent_under_vmap_and_jit():
     p = jnp.array([[1.0, 2.0, 3.0], [0.5, 0.7, 0.9]])
 

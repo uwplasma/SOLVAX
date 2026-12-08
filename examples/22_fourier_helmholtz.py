@@ -15,6 +15,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Solving the Fourier Helmholtz equation on {jax.default_backend()}")
+
 jax.config.update("jax_enable_x64", True)
 
 nx, nz = 64, 128
@@ -46,7 +48,10 @@ applied = diag.T * phi_hat
 applied = applied.at[1:, :].add(lower.T[1:, :] * phi_hat[:-1, :])
 applied = applied.at[:-1, :].add(upper.T[:-1, :] * phi_hat[1:, :])
 rho_hat = jnp.fft.rfft(rho * rhs_scale[:, None], axis=-1)
-print("operator round trip matches rhs:", bool(jnp.allclose(applied, rho_hat, atol=1e-9)))
+print(
+    "operator round trip matches rhs:",
+    bool(jnp.allclose(applied, rho_hat, atol=1e-9)),
+)
 
 # jit + reuse across right-hand sides (the per-timestep pattern).
 solve = jax.jit(lambda r: sx.solve_fourier_helmholtz(r, operator=operator))

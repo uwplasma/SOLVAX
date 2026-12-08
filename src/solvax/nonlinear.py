@@ -960,8 +960,8 @@ def pseudo_arclength_corrector(
 
     ``mass(state, vector)`` and ``precond(state, rhs, dtau)`` act on the
     complete bordered ``(x, alpha)`` state.  A ``parameterized_precond`` also
-    receives the dynamic tangent and predictor, allowing repeated correctors
-    to reuse one compiled executable.  Provide at most one preconditioner.
+    receives the dynamic tangent and predictor so repeated corrections can
+    reuse one compiled executable.  Provide at most one preconditioner.
 
     Args:
         residual_fn: residual ``F(x, alpha)``; a static ``jit`` argument.

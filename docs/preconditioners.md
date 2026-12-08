@@ -177,10 +177,10 @@ restrict, prolong = sx.grid_transfer(
 )
 ```
 
-Three closures are available per axis — `"periodic"` ($n_f$ even, coarse point
+Three closures are available per axis, `"periodic"` ($n_f$ even, coarse point
 $i$ at fine point $2i$), `"dirichlet"` ($n_f$ odd, interior unknowns only,
 coarse point $i$ at fine point $2i+1$), and `"reflective"` (cell-centered with
-a mirror closure) — with `"full_weighting"` or `"injection"` restriction and
+a mirror closure), with `"full_weighting"` or `"injection"` restriction and
 `"linear"` or `"injection"` prolongation. The default pair satisfies the
 variational relation
 
@@ -191,8 +191,8 @@ $$
 exactly over the $d$ coarsened axes, and arrays may carry extra trailing field
 axes, which ride along untouched.
 
-Semicoarsening — coarsening only the axes along which the operator is strongly
-coupled — is what makes multigrid work for anisotropic and convection-dominated
+Semicoarsening (coarsening only the axes along which the operator is strongly
+coupled) is what makes multigrid work for anisotropic and convection-dominated
 operators. Under full coarsening those problems leave error components that no
 local relaxation can damp, because they are inexpensive for the operator yet
 invisible to the coarse grid {cite}`trottenberg2001`. `coarsening_plan` handles
@@ -200,8 +200,8 @@ the bookkeeping, stopping each axis as its parity or minimum size runs out
 while the others continue.
 
 `semicoarsening_hierarchy` assembles a complete level list. Coarse operators
-are obtained by **rediscretization** — rebuilding the same discrete physics on
-each coarse grid — rather than by the Galerkin product $RAP$: it is cheaper and
+are obtained by **rediscretization** (rebuilding the same discrete physics on
+each coarse grid) rather than by the Galerkin product $RAP$: it is cheaper and
 it keeps every coarse operator in the structured (tridiagonal, banded) form the
 smoothers need.
 
@@ -225,7 +225,7 @@ coarsest level's condition number {cite}`trottenberg2001`. `dense_coarse_solve`
 supplies one without asking for an assembled matrix: it probes the same
 matrix-free operator with unit vectors, factors the result once with a dense
 LU, and closes over the factors. Coarsest grids are tiny by construction, so
-the cubic cost is irrelevant — and when semicoarsening has left leading axes
+the cubic cost is irrelevant, and when semicoarsening has left leading axes
 the operator does not couple (per species, per energy, per wavenumber),
 `batch_dims=k` probes and factors one small block per index instead of the
 whole level.
@@ -271,14 +271,14 @@ smoother on the same interval.
 
 For a streaming operator the sweep *order* is what matters: relaxation must
 visit points downstream, otherwise the error is simply transported back in
-{cite}`brandt1993`. `upwind_smoother` expresses that ordering pointwise —
-keeping only the coupling to the upstream neighbour makes the swept operator
+{cite}`brandt1993`. `upwind_smoother` expresses that ordering pointwise.
+Keeping only the coupling to the upstream neighbour makes the swept operator
 triangular in the flow direction, so a single batched tridiagonal solve
 performs the whole ordered sweep with no sequential grid loop.
 
 Measure, do not guess. `smoothing_factor` estimates Brandt's smoothing factor
-{cite}`brandt1977` — the asymptotic error reduction restricted to the modes the
-coarsening cannot represent — by power iteration on the Fourier-projected error
+{cite}`brandt1977`, the asymptotic error reduction restricted to the modes the
+coarsening cannot represent, by power iteration on the Fourier-projected error
 propagation operator:
 
 ```python
@@ -309,7 +309,7 @@ solution = sx.pcg(lambda v: matvec(v) + mu * v, b, precond=precond)
 ```
 
 The sketch key is explicit, so construction is deterministic, jit-able, and
-differentiable through both the sketch and the eigenfactors — gradients flow
+differentiable through both the sketch and the eigenfactors, gradients flow
 through the preconditioner exactly like every other SOLVAX component. On a
 decaying-spectrum SPD operator with a flat tail the test suite pins at least a
 2x PCG iteration reduction; the target regime is fast spectral decay ahead of
@@ -323,7 +323,7 @@ bits, so the sketch can arrive with ~5e-04 relative error unless the operator
 pins its own contractions with `precision=jax.lax.Precision.HIGHEST`. The
 stabilizing shift is floored at the rounding actually measured on the core, so
 a low-precision sketch costs approximation quality rather than producing a NaN
-factorization — but it does cost it, and eigenvalues below that error level are
+factorization, but it does cost it, and eigenvalues below that error level are
 not resolvable. Pin the operator when the retained spectrum matters.
 
 ### Choosing the rank
@@ -352,7 +352,7 @@ the growth cannot happen inside one traced computation. Build the
 preconditioner when the operator changes, not inside a hot loop; each
 individual build is pure JAX and the result is traceable as usual. On a
 spectrum decaying geometrically the loop stops at rank 16; on a flat one it
-grows to the cap and returns that rank, which is the honest report — no rank
+grows to the cap and returns that rank, which is the honest report, no rank
 preconditions a flat spectrum, and the caller learns that rather than paying
 for a sketch that cannot help.
 
@@ -459,7 +459,7 @@ Measure:
 - setup/factorization time;
 - application time per iteration;
 - memory and compilation cost;
-- robustness across the full parameter regime.
+- convergence across the full parameter regime.
 
 A preconditioner that halves iterations but costs ten operator applications per
 use is not an improvement. Benchmark complete solves, including setup reuse.

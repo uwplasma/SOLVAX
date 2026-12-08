@@ -14,6 +14,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Factoring the banded matrix on {jax.default_backend()}")
+
 jax.config.update("jax_enable_x64", True)
 
 n, lower_bw, upper_bw = 128, 2, 1  # matrix size and sub/super bandwidths

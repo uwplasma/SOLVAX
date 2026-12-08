@@ -161,7 +161,7 @@ def kinetic_block_tridiagonal(n_blocks: int, block_size: int, coupling: float = 
     """Streaming+collision block-tridiagonal bands ``(lower, diag, upper, rhs)``.
 
     Dense diagonal blocks (collision-like, diagonally dominant) with
-    nearest-neighbor streaming coupling of strength ``coupling`` — the
+    nearest-neighbor streaming coupling of strength ``coupling``, the
     spectral-kinetic structure SOLVAX's block-Thomas family targets. Returns
     band arrays for the ``block_thomas*`` and truncated/mixed-precision paths.
     """

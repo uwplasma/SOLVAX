@@ -2,8 +2,8 @@
 
 A complete factorization chooses its pivots from the matrix it is given, so a
 matrix whose rows span many orders of magnitude makes it choose badly. Sparse
-direct solvers therefore scale first, and the ones that do not — static-pivoting
-factorizations in particular — perturb the pivots they cannot use and return a
+direct solvers therefore scale first, and the ones that do not, static-pivoting
+factorizations in particular. Perturb the pivots they cannot use and return a
 factorization of a different matrix.
 
 Ruiz's algorithm scales rows and columns alternately by the square root of their

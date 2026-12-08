@@ -16,6 +16,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Factoring the block tridiagonal operator on {jax.default_backend()}")
+
 jax.config.update("jax_enable_x64", True)
 
 n_blocks, m = 20, 4

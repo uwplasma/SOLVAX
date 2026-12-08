@@ -6,7 +6,7 @@ rules make this work and are enforced by tests:
 
 - **No flattening.** Pytree Krylov (GMRES, PCG) builds its basis leaf by leaf
   and never concatenates operands, so each leaf keeps its own sharding through
-  the whole solve — solutions come back with the input's sharding.
+  the whole solve. Solutions come back with the input's sharding.
 - **Static shapes, pure collectives.** All communication a solve performs is
   whatever XLA emits for its inner products; there are no host round-trips.
 
@@ -43,7 +43,16 @@ stays sharded. No collective is needed when the local program does not add
 one. The test records zero collectives and checks the local batch size on an
 eight-device mesh.
 
-A `custom_linear_solve` in the local program needs `check_vma=False`.
+`shard_batch` turns JAX's varying-axis check (`check_vma`) off by default.
+The check types every value by the mesh axes it varies over and rejects
+correct batch programs: a `custom_linear_solve` whose right-hand side is not
+mapped while its operator is, a loop whose carry starts from a constant (in
+`fixed_work` solves, on JAX 0.6, or in the caller's own loops), and reverse- or
+forward-mode derivatives with respect to a replicated value the local program
+closes over, such as an operator coefficient shared by every case. With the
+check off the results are the same and no collective is inserted. On JAX 0.7 and
+later the iterative solvers pass the check when every case maps its own
+right-hand side, so `check_vma=True` can type-check a local program of your own.
 `sx.chunk_map(fun, xs, chunk_size=k, mesh=mesh, checkpoint=True)` does the same
 for per-item functions with any batch length: it pads an uneven tail by
 repeating the last item, evaluates those padded items, and trims their
@@ -145,7 +154,7 @@ mesh:
 | PCG, `single_reduction=True` | 2 | 4 |
 | FGMRES via `linear_solve` | 6 | 12 |
 
-Counts are independent of the device count — communication *volume* scales,
+Counts are independent of the device count, communication *volume* scales,
 the number of synchronization points does not.
 
 ## The adjoint stays in the primal's communication class
@@ -156,7 +165,7 @@ transposed solve), never a different communication pattern. Embarrassingly
 parallel structured solves (batched tridiagonal lines sharded across columns)
 are collective-free and *stay collective-free under* `jax.grad`, because the
 adjoint of a columnwise solve is columnwise too. Deviations would indicate a
-flattening or an unintended resharding — the tests fail on any such
+flattening or an unintended resharding, the tests fail on any such
 regression.
 
 Two measurement notes, learned the honest way: differentiate a *nonlinear*
@@ -168,7 +177,7 @@ replicated).
 ## Reductions per iteration
 
 `pcg(single_reduction=True)` rewrites the CG recurrence so the three inner
-products of an iteration batch into one fused all-reduce — the measured 3→2
+products of an iteration batch into one fused all-reduce, the measured 3→2
 collective reduction above, preserved at 6→4 through the adjoint. On
 high-latency meshes this halves the number of synchronization points per
 iteration at identical arithmetic.
@@ -177,7 +186,7 @@ One honest caveat, pinned by the version-gated test: the rewrite is
 *algebraically* single-reduction, but whether the compiled module realizes the
 fusion depends on the XLA partitioner. JAX 0.7 and later fuse; 0.4.38 to 0.6.2
 do not (7 collectives against 6), where the rewrite neither helps nor hurts.
-Collective counts are a property of the algorithm *and* the compiler — which is
+Collective counts are a property of the algorithm *and* the compiler, which is
 exactly why they are measured, not asserted from the algebra.
 
 ## Scope

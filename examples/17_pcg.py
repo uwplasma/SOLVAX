@@ -5,6 +5,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Running preconditioned conjugate gradients on {jax.default_backend()}")
+
 diagonal = {"velocity": jnp.array([2.0, 5.0]), "potential": jnp.array([10.0])}
 rhs = {"velocity": jnp.array([1.0, -2.0]), "potential": jnp.array([3.0])}
 

@@ -13,6 +13,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Running the recycled continuation solves on {jax.default_backend()}")
+
 jax.config.update("jax_enable_x64", True)
 
 n = 200

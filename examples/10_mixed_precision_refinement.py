@@ -15,6 +15,8 @@ import numpy as np
 
 import solvax as sx
 
+print(f"Running mixed-precision iterative refinement on {jax.default_backend()}")
+
 jax.config.update("jax_enable_x64", True)
 
 n = 200

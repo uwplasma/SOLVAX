@@ -21,6 +21,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Running the Newton–Krylov solve on {jax.default_backend()}")
+
 jax.config.update("jax_enable_x64", True)
 
 n = 128

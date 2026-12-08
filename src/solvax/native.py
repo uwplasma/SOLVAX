@@ -4,14 +4,14 @@ A thin, *non-differentiable* escape hatch to battle-tested sparse LU
 (SuperLU, through :func:`scipy.sparse.linalg.splu`) for general sparse
 systems that fall outside the structured solvers in ``solvax.direct``. The
 factorization and triangular solves run on the host CPU, entirely outside
-the JAX trace machinery — these functions must **not** be called under
+the JAX trace machinery. These functions must **not** be called under
 ``jit``, ``vmap``, or ``grad``. A guard raises a clear :class:`RuntimeError`
 if a traced value is passed; if you need staging, wrap the call in
 :func:`jax.pure_callback` yourself, and for gradients combine with
 ``solvax.implicit.linear_solve`` outside jit.
 
 SciPy is an optional dependency, imported lazily; install it with
-``pip install solvax[native]``. MUMPS is selected explicitly and additionally
+``pip install solvax[native]``. Select MUMPS explicitly. It also
 requires PyMUMPS plus compatible MUMPS and MPI libraries, or the sequential
 ``python-mumps`` wheels (``pip install solvax[mumps-wheel]``, no MPI).
 
@@ -221,7 +221,7 @@ def _import_mumps(dtype: np.dtype):
     try:
         from mpi4py import MPI
     except ImportError as err:
-        raise ImportError("PyMUMPS requires mpi4py") from err
+        raise ImportError("PyMUMPS requires mpi4py; install it with `pip install mpi4py`.") from err
     context_names = {
         np.dtype(np.float32): "SMumpsContext",
         np.dtype(np.float64): "DMumpsContext",
@@ -406,7 +406,7 @@ class SpluFactorization:
         if not sparse.issparse(matrix):
             raise TypeError(
                 "SpluFactorization expects a scipy sparse matrix, got "
-                f"{type(matrix).__name__}"
+                f"{type(matrix).__name__}; convert it with scipy.sparse.csc_matrix(matrix)"
             )
         if backend not in {"superlu", "mumps"}:
             raise ValueError("backend must be 'superlu' or 'mumps'")

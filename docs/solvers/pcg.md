@@ -68,6 +68,9 @@ sx.pcg(
     atol=0.0,
     max_steps=500,
     single_reduction=False,
+    inner_product=None,
+    norm=None,
+    flexible=False,
 )
 ```
 
@@ -79,12 +82,30 @@ sx.pcg(
 - `single_reduction`: use the algebraically equivalent single-reduction PCG
   recurrence. XLA can combine its independent scalar products into one tuple
   all-reduce, improving strong scaling at the cost of two extra work vectors.
+- `inner_product`: `(left, right) -> scalar` used for every product, as in
+  `gmres`; `matvec` and `precond` must be self-adjoint in it.
+- `norm`: `r -> scalar` for $\lVert b\rVert$, the stopping test and the reported
+  residuals; defaults to the norm of `inner_product`.
+- `flexible`: Polak–Ribière coefficient
+  $\beta_k=\max(0,(r_{k+1}-r_k)^Hz_{k+1})/r_k^Hz_k$ for a preconditioner that
+  changes between iterations {cite}`notay2000`.
 
 The single-reduction recurrence follows the same rearrangement exposed by
 PETSc's `KSPCGUseSingleReduction`. It retains the unpreconditioned residual norm
 and stopping contract of the classical implementation. Because finite-precision
 recurrences can drift differently, it is opt-in and should be qualified on the
 target operator before production use.
+
+Inside `shard_map` every leaf is a local shard, so the default product is a
+partial sum and the iteration is not CG. Pass
+`inner_product=sx.axis_inner_product(axis)` (or any product that returns the
+global value on every shard); `pcg_linear_solve` uses it in both solves, and
+`symmetric=True` lets the adjoint solve apply `matvec` rather than its traced
+transpose. A preconditioner that is itself an iterative solve, or one applied
+in lower precision, is not a fixed linear map: with the standard coefficient
+the directions lose $A$-conjugacy and the iteration can stall, while
+`flexible=True` keeps converging (an inner CG to `rtol=0.5` on a 32 x 32
+Laplacian: no convergence in 300 steps against 14–32).
 
 ## Outputs and statuses
 
@@ -137,6 +158,13 @@ The transpose/adjoint solve may use independent tolerances, maximum steps, and
 preconditioner. For a Hermitian operator and symmetric preconditioner, the
 primal preconditioner is normally reusable. Gradient accuracy is limited by
 both primal and transpose residuals.
+
+`x0` carries no derivative: the implicit rule never reads it. With
+`nan_on_failure=True`, `x` is NaN where its solve did not converge, and so are
+its tangents and cotangents where theirs did not. Apply such a mask through this
+flag, not from the returned diagnostics: `jax.lax.custom_linear_solve` batches
+its auxiliary outputs under `jax.vmap` even when no input is batched, so `x`
+masked by them outside the solve is batched under `jax.jacfwd`, which refuses it.
 
 ## Comparison with GMRES
 

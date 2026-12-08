@@ -1,7 +1,7 @@
 """Memory-chunked Jacobian: the jac_chunk_size knob for large residuals.
 
 `jax.jacfwd` / `jax.jacrev` evaluate every directional derivative in one vmap,
-replicating the intermediate program state across the full Jacobian width — an
+replicating the intermediate program state across the full Jacobian width, an
 easy way to run out of accelerator memory. The chunked builders split the basis
 into blocks of `chunk_size` and walk them with `jax.lax.map`, so peak memory
 scales with the chunk instead of the whole Jacobian, at a modest time cost. The
@@ -16,6 +16,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Comparing the chunked Jacobian routes on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 

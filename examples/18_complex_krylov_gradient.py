@@ -13,6 +13,8 @@ import jax.numpy as jnp
 
 import solvax as sx
 
+print(f"Differentiating the complex Krylov solve on {jax.default_backend()}")
+
 jax.config.update("jax_enable_x64", True)
 
 base = jnp.asarray(

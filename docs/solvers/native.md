@@ -103,10 +103,10 @@ bridge inside a jitted outer function.
 
 ## When to use it
 
-- a general sparse CPU system needs robust pivoted LU;
+- a general sparse CPU system needs pivoted LU;
 - factorization reuse is important;
 - the solve is outside optimization/adjoint traces;
-- a structured JAX solver is unavailable or insufficiently robust.
+- a structured JAX solver is unavailable or does not converge.
 
 ## Comparison with JAX-native methods
 
@@ -121,7 +121,7 @@ bridge inside a jitted outer function.
 Sparse LU fill-in can dominate memory even when the input matrix is sparse.
 For large PDEs, a matrix-free Krylov method with a structured preconditioner may
 scale better. For small-to-moderate difficult CPU systems, SuperLU is often the
-more robust engineering choice.
+more reliable choice.
 
 ## Sparse shift-invert eigenpairs
 

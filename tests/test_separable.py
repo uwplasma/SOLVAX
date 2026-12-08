@@ -237,6 +237,29 @@ def test_unconverged_solve_is_nan_with_nan_derivatives_in_every_input():
     assert bool(info.converged) and all(np.isfinite(np.asarray(g)).all() for g in grads)
 
 
+@pytest.mark.parametrize("kinds", [("dirichlet", "dirichlet"), ("periodic", "neumann")])
+def test_forward_mode_jacobian_and_hessian_match_reverse_mode(kinds):
+    # jax.jacfwd and jax.hessian used to refuse the solve: custom_linear_solve batches its
+    # auxiliary outputs under vmap, and the solution was masked by them outside the solve.
+    shift = 0.0 if "dirichlet" not in kinds else 0.5
+    widths, kinds, k, s, c = _problem((5, 4), kinds, shift=shift)
+    volumes = _volumes(widths)
+    raw = np.random.default_rng(13).standard_normal((5, 4))
+    rhs = raw - raw.sum() / volumes.sum() * volumes if shift == 0.0 else raw
+    op = sx.flux_form_operator(widths, kinds, k, s, c)
+
+    def f(p, max_steps=200):
+        x, _ = op.with_coefficients(conductivity=p[0] * k).solve(p[1] * rhs, max_steps=max_steps)
+        return jnp.sum(jnp.sin(x))
+
+    p = jnp.array([1.5, 0.8])
+    reverse = jax.jacrev(f)(p)
+    assert np.allclose(jax.jacfwd(f)(p), reverse, rtol=1e-9, atol=0.0)
+    assert np.allclose(jax.hessian(f)(p), jax.jacrev(jax.jacrev(f))(p), rtol=1e-8, atol=0.0)
+    # an unconverged solve is still NaN, and so is its forward-mode Jacobian
+    assert np.isnan(f(p, 1)) and np.isnan(jax.jacfwd(lambda q: f(q, 1))(p)).all()
+
+
 def test_invalid_coefficients_fail_closed():
     widths, kinds, k, s, c = _problem((5, 5), ("dirichlet", "neumann"))
     op = sx.flux_form_operator(widths, kinds, k, s, c)
@@ -372,6 +395,27 @@ def test_fast_diagonal_poisson_converges_at_second_order_to_a_manufactured_solut
 
     coarse, fine = error(12), error(24)
     assert 3.3 < coarse / fine < 4.7
+
+
+@pytest.mark.parametrize("kind", ["periodic", "neumann"])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_fast_diagonal_preserves_a_constant_axis(kind, dtype):
+    widths = _widths((5, 24), seed=19)
+    op = sx.fast_diagonal(widths, ("dirichlet", kind), shift=2.0)
+    rhs = jnp.broadcast_to(jnp.arange(1, 6, dtype=dtype)[:, None], (5, 24))
+    for result in (op.matvec(rhs), op.solve(rhs)):
+        np.testing.assert_array_equal(result, jnp.broadcast_to(result[:, :1], rhs.shape))
+
+    poisson = sx.fast_diagonal(widths[1:], (kind,))
+    ones = jnp.ones(24, dtype)
+    np.testing.assert_array_equal(poisson.matvec(ones), jnp.zeros_like(ones))
+    np.testing.assert_array_equal(poisson.solve(ones), jnp.zeros_like(ones))
+
+
+def test_periodic_solve_keeps_large_opposite_slices_finite():
+    op = sx.fast_diagonal([np.ones(2)], ("periodic",), shift=2.0)
+    rhs = jnp.array([-1e308, 1e308])
+    np.testing.assert_allclose(op.solve(rhs), rhs / 6.0, rtol=1e-14)
 
 
 def test_singular_fast_diagonal_is_the_pseudo_inverse_with_zero_mean():
@@ -855,3 +899,36 @@ def test_schur_singular_pressure_reports_a_net_source_and_rejects_bad_shifts():
     rhs = jnp.asarray(np.random.default_rng(33).standard_normal((5, 4)))
     q, info = bad.solve_exact(rhs - rhs.mean(), gradient, divergence, helmholtz)
     assert not bool(info.converged)
+
+
+class _OtherOrders:
+    """``jax.numpy`` with ``sum`` added left to right and ``abs`` reversing its argument: the
+    compatibility test's two sums reduced in opposite orders, as a GPU may reduce them."""
+
+    def __getattr__(self, name):
+        return getattr(jnp, name)
+
+    @staticmethod
+    def sum(x):
+        return functools.reduce(lambda a, b: a + b, list(jnp.ravel(x)))
+
+    @staticmethod
+    def abs(x):
+        return jnp.flip(jnp.abs(x))
+
+
+def test_defect_rtol_of_one_holds_for_any_reduction_order(monkeypatch):
+    # r = (e, e, e, 1), e = 2^-53: left to right |sum r| = 1 + 2^-51, reversed sum |r| = 1, so
+    # |sum r| <= 1.0 sum |r| failed and a converged solve came back NaN (an A100 did this).
+    e = 2.0**-53
+    op = sx.flux_form_operator([np.full(4, 0.25)], [("neumann", "neumann")], 1.0, 0.0, 1.0)
+    rhs = jnp.array([e, e, e, 1.0])
+    monkeypatch.setattr(sx.separable, "jnp", _OtherOrders())
+    for sign in (1.0, -1.0):
+        x, info = op.solve(sign * rhs, defect_rtol=1.0)
+        assert bool(info.converged) and np.isfinite(x).all()
+    # below one the test is a test: a one-signed source is a net source, refused
+    x, info = op.solve(rhs, defect_rtol=0.5)
+    assert not bool(info.converged) and np.isnan(x).all() and float(info.defect) > 0.0
+    x, info = op.solve(rhs.at[0].set(jnp.nan), defect_rtol=1.0)
+    assert not bool(info.converged) and np.isnan(x).all()

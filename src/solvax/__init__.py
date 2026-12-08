@@ -7,6 +7,9 @@ with JAX transformations; derivative entry points state whether they use a
 taped, implicit, checkpointed, localized, or reverse-only rule.
 """
 
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
 from solvax.autodiff import (
     auto_chunk_size,
     checkpointed_fori_loop,
@@ -77,6 +80,7 @@ from solvax.elliptic import (
     solve_periodic_poisson_spectral,
 )
 from solvax.equilibration import Equilibration, equilibrate
+from solvax.fields import volume_biot_savart
 from solvax.fixed_point import (
     FixedPointSolution,
     affine_fixed_point_gmres,
@@ -142,15 +146,6 @@ from solvax.ode import (
     error_norm,
     step_factor,
 )
-from solvax.operators import (
-    BlockTridiagonalOperator,
-    BorderedOperator,
-    KroneckerOperator,
-    MatrixFreeOperator,
-    SumOperator,
-    schur_complement_precond,
-    schur_projected_precond,
-)
 from solvax.parallel import (
     available_cpus,
     available_memory,
@@ -159,26 +154,6 @@ from solvax.parallel import (
     shard_batch,
 )
 from solvax.pcg import PCGDiagnostics, PCGSolution, pcg, pcg_linear_solve, status_name
-from solvax.precond import (
-    MultigridHierarchy,
-    MultigridLevel,
-    additive_preconditioner,
-    additive_tridiagonal_line_preconditioner,
-    alfven_block,
-    block_jacobi,
-    coarse_operator,
-    dense_coarse_solve,
-    galerkin_deflation,
-    jacobi,
-    kronecker_nkp,
-    line_smoother,
-    low_rank_corrected,
-    mixed_precision,
-    multigrid,
-    nearest_kronecker,
-    p_multigrid,
-    semicoarsening_hierarchy,
-)
 from solvax.propagator import (
     AdaptiveEigenSolution,
     ChebyshevActionPlan,
@@ -199,15 +174,6 @@ from solvax.randomized import (
     nystrom_preconditioner_adaptive,
 )
 from solvax.refine import as_low_precision, iterative_refinement
-from solvax.separable import (
-    FastDiagonal,
-    FastDiagonalSchur,
-    FluxFormOperator,
-    SpdSolveInfo,
-    fast_diagonal,
-    fast_diagonal_schur,
-    flux_form_operator,
-)
 from solvax.smoothers import (
     alternating_smoother,
     block_jacobi_smoother,
@@ -255,16 +221,6 @@ from solvax.splines import (
     piecewise_cubic_evaluate,
     tensor_spline_coefficients,
 )
-from solvax.transfer import (
-    CoarseningPlan,
-    coarse_axis_size,
-    coarse_grid_shape,
-    coarsenable,
-    coarsening_plan,
-    grid_transfer,
-    prolongation_matrix,
-    restriction_matrix,
-)
 from solvax.tridiagonal import (
     TridiagonalFactors,
     TridiagonalSolveDiagnostics,
@@ -277,7 +233,75 @@ from solvax.tridiagonal import (
     tridiagonal_solve_factored_checked,
 )
 
-__version__ = "0.39.1"
+if TYPE_CHECKING:  # loaded on first use by __getattr__ below
+    from solvax.operators import (
+        BlockTridiagonalOperator,
+        BorderedOperator,
+        KroneckerOperator,
+        MatrixFreeOperator,
+        SumOperator,
+        schur_complement_precond,
+        schur_projected_precond,
+    )
+    from solvax.precond import (
+        MultigridHierarchy,
+        MultigridLevel,
+        additive_preconditioner,
+        additive_tridiagonal_line_preconditioner,
+        alfven_block,
+        block_jacobi,
+        coarse_operator,
+        dense_coarse_solve,
+        galerkin_deflation,
+        jacobi,
+        kronecker_nkp,
+        line_smoother,
+        low_rank_corrected,
+        mixed_precision,
+        multigrid,
+        nearest_kronecker,
+        p_multigrid,
+        semicoarsening_hierarchy,
+    )
+    from solvax.separable import (
+        FastDiagonal,
+        FastDiagonalSchur,
+        FluxFormOperator,
+        SpdSolveInfo,
+        fast_diagonal,
+        fast_diagonal_schur,
+        flux_form_operator,
+    )
+    from solvax.transfer import (
+        CoarseningPlan,
+        coarse_axis_size,
+        coarse_grid_shape,
+        coarsenable,
+        coarsening_plan,
+        grid_transfer,
+        prolongation_matrix,
+        restriction_matrix,
+    )
+
+_LAZY_MODULES = ("operators", "precond", "separable", "transfer")
+
+
+def __getattr__(name: str) -> Any:
+    """Import the equinox-backed submodules on first use; ``import solvax`` skips equinox."""
+    if name in __all__ or name in _LAZY_MODULES:
+        for module in map(import_module, ("solvax." + m for m in _LAZY_MODULES)):
+            if hasattr(module, name):
+                globals()[name] = getattr(module, name)
+        if name in globals():
+            return globals()[name]
+    raise AttributeError(f"module 'solvax' has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__) | set(_LAZY_MODULES))
+
+
+__version__ = "0.40.0"
 
 if (0, 5) <= __import__("jax").__version_info__[:3] < (0, 8, 2):
     __import__("warnings").warn(
@@ -500,6 +524,7 @@ __all__ = [
     "ellipk",
     "faddeeva",
     "plasma_dispersion",
+    "volume_biot_savart",
     "sparse_operator_matrix",
     "block_tridiagonal_from_products",
     "column_groups",

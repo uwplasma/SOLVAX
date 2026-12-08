@@ -4,7 +4,7 @@ SOLVAX provides restarted flexible GMRES for general matrix-free systems and a
 GCROT-style extension for sequences of related systems. Both use right
 preconditioning, and both preserve the operand's layout: a state of any rank is
 handed to the operator in its own shape, never raveled and unraveled around
-each application. GMRES additionally supports arbitrary matching JAX pytrees;
+each application. GMRES supports arbitrary matching JAX pytrees;
 GCROT takes a single array (its recycle pair, being a basis rather than a
 state, is stored as flat `(n, k)` columns).
 
@@ -142,7 +142,7 @@ $$
 
 so the harmonic Ritz condition $AWg-\theta Wg\perp\operatorname{range}(AW)$
 becomes the small dense problem $\bar G^H\bar Gg=\theta\bar G^HY^HWg$, solved
-for $\mu=1/\theta$ and truncated to the $k$ largest $|\mu|$ — the eigenvalues
+for $\mu=1/\theta$ and truncated to the $k$ largest $|\mu|$, the eigenvalues
 nearest the origin, which are what make a restarted method stall. The new pair
 is reconstructed as $U_{\text{new}}=WG$ and $C_{\text{new}}=Y\bar GG=AU_{\text{new}}$,
 so deflated restarting needs no extra operator applications
@@ -154,7 +154,7 @@ On a spectrum with a handful of eigenvalues decades below the bulk, the test
 suite pins `"harmonic"` at under three quarters of the FIFO matvec count
 (measured 42 against 90, with unpreconditioned GMRES not converging at all).
 The small eigenproblem uses `jnp.linalg.eig`, which JAX implements on CPU;
-`"harmonic"` is not intended to be differentiated through — take gradients
+`"harmonic"` is not intended to be differentiated through, take gradients
 with `linear_solve` or `recycled_linear_solve`, which need no derivative of
 the solver.
 
@@ -184,7 +184,7 @@ unused columns.
 
 A gradient-based optimization loop solves *two* slowly varying families: the
 primal ``A(theta_j) x = b`` and the adjoint ``A(theta_j)^T lam = g``. Each is
-its own sequence — carry one recycle pair per direction:
+its own sequence, carry one recycle pair per direction:
 
 ```python
 primal = sx.gcrot(matvec, b, m=30, k=10, recycle=primal_pair)
@@ -197,12 +197,12 @@ sine between the incoming recycle image space and its re-established span
 under the current operator. It is zero for an unchanged operator, and grows
 *linearly* with the operator step ``||A(theta_{j+1}) - A(theta_j)||`` (a
 Davis–Kahan subspace-rotation effect), so it tells the caller directly whether
-the optimizer's step size keeps the recycled space useful — small drift and
+the optimizer's step size keeps the recycled space useful, small drift and
 falling iteration counts, or drift near one and a pair no better than a cold
 start. On the continuation family in `benchmarks/benchmark_recycling.py`, both
 carried pairs collapse the per-step iterations from 32 to 2–3 within four
 steps (a 3.3× total matvec reduction over ten steps) at measured drift
-~1e-3 per step, while per-step cold GCROT shows no gain at all — the carrying
+~1e-3 per step, while per-step cold GCROT shows no gain at all, the carrying
 is the mechanism, not the deflation itself.
 
 ### When to drop the pair
@@ -223,9 +223,9 @@ at the same parameter:
 | 0.73 | 449 / 432 | reuse costs 4% |
 | 0.87 | neither converges | operator is the problem |
 
-Two things that settles. Reuse pays over almost the whole range — a pair whose
+Two things that settles. Reuse pays over almost the whole range, a pair whose
 subspace has rotated by a third of a right angle on average still beats
-starting cold — so a conservative threshold throws away most of the benefit.
+starting cold, so a conservative threshold throws away most of the benefit.
 And the downside is mild: keeping an obviously stale pair cost four percent,
 not a factor. Hence the advisory value of 0.6, and hence the advice not to
 agonize below it:

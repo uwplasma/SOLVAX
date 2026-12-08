@@ -2,7 +2,7 @@
 
 `linear_solve` and `root_solve` wrap any black-box solver (Krylov, Newton, ...)
 and register the implicit-function-theorem VJP, so `jax.grad` flows through the
-converged answer without differentiating the solver's iterations — the adjoint
+converged answer without differentiating the solver's iterations, the adjoint
 is one transposed / tangent solve, independent of the iteration count.
 
 Expected runtime: a few seconds on a laptop CPU.
@@ -13,6 +13,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Differentiating the implicit solve on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 

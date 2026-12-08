@@ -18,7 +18,7 @@ Record: `benchmarks/results/bounded_adjoint.json` (m=4, keep_lowest=2, window
 
 XLA compiled `temp_size_in_bytes` for `jax.grad` of a loss through the
 truncated solve. The plain tape grows linearly with the block count `N`; the
-windowed custom VJP is flat — the differentiated solve becomes block-count
+windowed custom VJP is flat. The differentiated solve becomes block-count
 independent, like the forward solve.
 
 | N | naive tape | `adjoint_window=4` | ratio |

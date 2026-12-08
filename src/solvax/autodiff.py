@@ -24,8 +24,8 @@ Chunked Jacobians
 The dense Jacobian of ``f : R^n -> R^m`` is assembled column by column
 (forward mode: one JVP against each input basis vector) or row by row
 (reverse mode: one VJP against each output basis vector). Evaluating all
-``n`` (or ``m``) directional derivatives in a single :func:`jax.vmap` — what
-:func:`jax.jacfwd` / :func:`jax.jacrev` do — replicates the intermediate
+``n`` (or ``m``) directional derivatives in a single :func:`jax.vmap`, what
+:func:`jax.jacfwd` / :func:`jax.jacrev` do, replicates the intermediate
 program state that many times at once, so peak memory grows with the full
 Jacobian width. **Chunking** trades that peak for a modest slowdown: the basis
 is split into blocks of ``chunk_size``, each block is vmapped, and the blocks
@@ -48,7 +48,7 @@ and remain jit/vmap/grad-transparent.
 Contract: ``fun`` maps one array argument (selected by ``argnums``; arbitrary
 shape, flattened internally) to one array output (arbitrary shape). The
 returned Jacobian follows the JAX convention ``output_shape + input_shape``.
-Pytree inputs/outputs are out of scope — ravel them (e.g. with
+Pytree inputs/outputs are out of scope, ravel them (e.g. with
 :func:`jax.flatten_util.ravel_pytree`) before calling.
 
 Backends
@@ -152,7 +152,10 @@ def _resolve_backend(backend: Backend | None) -> str:
     if name == "auto":
         return available_backends()[0]
     if name not in ("native", "adv"):
-        raise ValueError(f"unknown chunking backend {name!r}; expected 'native', 'adv', or 'auto'")
+        source = f" (from the environment variable {_ENV_VAR})" if backend is None else ""
+        raise ValueError(
+            f"unknown chunking backend {name!r}{source}; expected 'native', 'adv', or 'auto'"
+        )
     return name
 
 
@@ -257,7 +260,7 @@ def chunk_map(
 
     - ``chunk_size is None``: one ``jax.vmap`` over all ``len(xs)`` slices
       (maximum parallelism, maximum memory).
-    - ``chunk_size = k``: ``jax.lax.map(fun, xs, batch_size=k)`` — the leading
+    - ``chunk_size = k``: ``jax.lax.map(fun, xs, batch_size=k)``, the leading
       axis is processed ``k`` slices at a time (vmapped within a chunk,
       scanned across chunks), so peak memory scales with ``k`` instead of
       ``len(xs)``. A nondivisible tail is traced separately at its remainder
@@ -349,7 +352,7 @@ def auto_chunk_size(
           chunk = floor(memory_fraction * budget / (output_size *
           element_bytes)),
 
-      clamped to ``[1, dim]`` — DESC's "largest that fits" semantics.
+      clamped to ``[1, dim]``, DESC's "largest that fits" semantics.
     - **Automatic heuristic** (no explicit budget): return the
       square-root-balanced
       width ``ceil(sqrt(dim))``, where the peak memory ``~ chunk`` and the
@@ -411,7 +414,7 @@ def chunked_jacfwd(
     """Forward-mode Jacobian assembled in column chunks.
 
     A drop-in for :func:`jax.jacfwd` (single array argument, single array
-    output) whose columns — one JVP per input basis vector — are evaluated
+    output) whose columns (one JVP per input basis vector) are evaluated
     ``chunk_size`` at a time, bounding peak memory. Forward mode is the
     efficient choice when the input is smaller than the output (tall
     Jacobian).
@@ -471,7 +474,7 @@ def chunked_jacrev(
     """Reverse-mode Jacobian assembled in row chunks.
 
     A drop-in for :func:`jax.jacrev` (single array argument, single array
-    output) whose rows — one VJP per output basis vector — are evaluated
+    output) whose rows (one VJP per output basis vector) are evaluated
     ``chunk_size`` at a time, bounding peak memory. Reverse mode is the
     efficient choice when the output is smaller than the input (wide
     Jacobian), e.g. a scalar-ish residual of a large parameter vector.
@@ -537,7 +540,7 @@ def chunked_jacobian(
         fun: function of one array argument returning an array.
         argnums: index of the argument to differentiate.
         mode: ``"rev"`` (default, mirrors :func:`jax.jacobian`), ``"fwd"``, or
-            ``"auto"`` — pick forward mode when the input has no more elements
+            ``"auto"``. Pick forward mode when the input has no more elements
             than the output (fewer basis vectors), reverse otherwise.
         chunk_size: forwarded to the chosen builder.
         backend: forwarded to the chosen builder (see :func:`chunked_jacfwd`).

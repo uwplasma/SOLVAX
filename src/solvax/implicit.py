@@ -17,10 +17,10 @@ Likewise, for a root ``x*`` of ``f(x, theta) = 0``,
 
 which requires one linear solve against the Jacobian of ``f`` at the root.
 In both cases the forward solver is treated as a black box: it may iterate
-to arbitrary tolerance, use stopping criteria, restarts, preconditioning —
-none of that is differentiated. The adjoint costs exactly one additional
-(transposed / tangent) solve, independent of how many iterations the
-forward solve took.
+to arbitrary tolerance, use stopping criteria, restarts, preconditioning.
+The derivative uses the converged state and one additional solve
+(transposed for reverse mode and tangent for forward mode). Its solve count
+is independent of the forward iteration count.
 
 These wrappers are thin layers over :func:`jax.lax.custom_linear_solve` and
 :func:`jax.lax.custom_root`, specialised to the "bring your own solver"
@@ -34,7 +34,7 @@ References
 - M. Blondel et al., *Efficient and Modular Implicit Differentiation*,
   NeurIPS 2022, https://arxiv.org/abs/2105.15183.
 - C. S. Skene & K. J. Burns, *Fast adjoints for kinetic solvers*,
-  https://arxiv.org/abs/2506.14792 — the one-extra-transposed-solve adjoint
+  https://arxiv.org/abs/2506.14792, the one-extra-transposed-solve adjoint
   for iterative kinetic-equation solvers.
 - JAX documentation for ``jax.lax.custom_linear_solve`` and
   ``jax.lax.custom_root``.
@@ -244,7 +244,7 @@ def newton_krylov(
                     adaptive_forcing,
                 )
             else:
-                current_forcing = jnp.asarray(linear_rtol, residual_norm.dtype)
+                current_forcing = jnp.full_like(residual_norm, linear_rtol, residual_norm.dtype)
 
             linear_solution = gmres(
                 jvp,
@@ -261,7 +261,8 @@ def newton_krylov(
                 next_x = jax.tree.map(
                     lambda value, step: value + step, x, linear_solution.x
                 )
-                taken, stop = jnp.int32(1), jnp.array(False)
+                taken = jnp.ones_like(residual_norm, jnp.int32)
+                stop = jnp.zeros_like(residual_norm, bool)
             else:
 
                 def trial(theta):
@@ -279,10 +280,11 @@ def newton_krylov(
                     theta, eta = 0.5 * theta, 1 - 0.5 * (1 - eta)
                     return theta, eta, k + 1, norm(residual_fn(trial(theta)))
 
-                one = jnp.ones((), residual_norm.dtype)
+                one = jnp.ones_like(residual_norm, residual_norm.dtype)
                 theta, eta, _, trial_norm = jax.lax.while_loop(
                     failing, halve,
-                    (one, current_forcing, jnp.int32(0), norm(residual_fn(trial(one)))),
+                    (one, current_forcing, jnp.zeros_like(one, jnp.int32),
+                     norm(residual_fn(trial(one)))),
                 )
                 ok = trial_norm <= (1 - armijo * (1 - eta)) * residual_norm
                 next_x = jax.tree.map(
@@ -307,7 +309,7 @@ def newton_krylov(
                 newton_iterations,
                 linear_iterations,
                 linear_converged,
-                jnp.array(True),
+                jnp.ones_like(residual_norm, bool),
             )
 
         return jax.lax.cond(update, update_fn, finish_fn, operand=None)
@@ -319,10 +321,10 @@ def newton_krylov(
     initial = (
         x0,
         residual_norm0,
-        jnp.asarray(linear_rtol, residual_norm0.dtype),
-        jnp.int32(0),
-        jnp.int32(0),
-        jnp.array(True),
+        jnp.full_like(residual_norm0, linear_rtol, residual_norm0.dtype),
+        jnp.zeros_like(residual_norm0, jnp.int32),
+        jnp.zeros_like(residual_norm0, jnp.int32),
+        jnp.ones_like(residual_norm0, bool),
         finished0,
     )
     if fixed_work:
@@ -367,7 +369,7 @@ def linear_solve(
     Solves ``matvec(x) = b`` by calling ``solver(matvec, b)``, and registers
     an implicit-function-theorem VJP via :func:`jax.lax.custom_linear_solve`:
     gradients w.r.t. anything ``matvec`` or ``b`` close over cost exactly one
-    additional transposed solve — the solver's internal iterations are never
+    additional transposed solve, the solver's internal iterations are never
     differentiated.
 
     Args:
@@ -453,8 +455,8 @@ def recycled_linear_solve(
 ) -> PyTree:
     """Implicit-differentiation solve that recycles the forward Krylov space.
 
-    Same implicit-function-theorem adjoint as :func:`linear_solve` — one
-    transposed solve, nothing differentiated through the iteration — but the
+    Same implicit-function-theorem adjoint as :func:`linear_solve`, one
+    transposed solve, nothing differentiated through the iteration, but the
     Krylov *recycle space* built during the forward solve is handed to the
     adjoint solve instead of being thrown away. The adjoint system
     ``A^T lambda = xbar`` has the same spectrum as the forward one, so the
@@ -527,16 +529,47 @@ def _default_tangent_solve(
     ``M_T=None`` with a given ``M`` uses ``jax.linear_transpose(M)``. A
     complex vector is solved as the real system of twice the size, so ``g``
     (and ``M``) need only be real-linear (a residual with ``conj`` is
-    handled); a complex scalar uses the division and requires a holomorphic
-    residual.
+    handled). A mixed real and complex pytree adds imaginary coordinates
+    only for complex leaves. A complex scalar uses the division and
+    requires a holomorphic residual.
     """
     options = dict(rtol=rtol, restart=restart, max_restarts=max_restarts)
     if jax.tree.structure(y).num_nodes != 1:
         # A pytree of unknowns: solve on the flat vector.
-        flat, unravel = ravel_pytree(y)
+        leaves = jax.tree.leaves(y)
+        complex_leaves = [jnp.iscomplexobj(leaf) for leaf in leaves]
+        if any(complex_leaves) and not all(complex_leaves):
+            # Dtype promotion would introduce a zero imaginary row and column
+            # for each real entry, making the dense tangent system singular.
+            def split(tree):
+                return jax.tree.map(
+                    lambda leaf: (leaf.real, leaf.imag) if jnp.iscomplexobj(leaf) else leaf,
+                    tree,
+                )
+
+            flat, unravel_real = ravel_pytree(split(y))
+
+            def unravel(u):
+                return jax.tree.map(
+                    lambda leaf, parts: (
+                        parts[0] + 1j * parts[1] if jnp.iscomplexobj(leaf) else parts
+                    ),
+                    y, unravel_real(u),
+                )
+
+            def ravel(tree):
+                return ravel_pytree(split(tree))[0]
+
+            if sum(leaf.size for leaf in leaves) <= dense_limit:
+                dense_limit = flat.size
+        else:
+            flat, unravel = ravel_pytree(y)
+
+            def ravel(tree):
+                return ravel_pytree(tree)[0]
 
         def ravelled(fn: Callable | None) -> Callable | None:
-            return None if fn is None else lambda u: ravel_pytree(fn(unravel(u)))[0]
+            return None if fn is None else lambda u: ravel(fn(unravel(u)))
 
         pair = None if precond is None else tuple(map(ravelled, precond))
         x = _default_tangent_solve(ravelled(g), flat, dense_limit, precond=pair, **options)
@@ -597,7 +630,7 @@ def _default_tangent_solve(
 
 def root_solve(
     f: Callable,
-    x0: jax.Array,
+    x0: PyTree,
     solver: Callable,
     *,
     tangent_solve: Callable | None = None,
@@ -641,8 +674,8 @@ def root_solve(
             cheaper on a well-conditioned Jacobian but returns NaN on a hard one (even a non-normal
             Jacobian of condition 1e2), where the remedy is
             ``dense_limit=n``, ``tangent_precond`` or a ``tangent_solve``. Complex
-            vector roots may be non-holomorphic (``conj`` in ``f``): they
-            are solved as the real system of size ``2n``. Complex scalar
+            vector and pytree roots may be non-holomorphic (``conj`` in ``f``):
+            each complex entry contributes two real coordinates. Complex scalar
             roots require a holomorphic ``f``.
         dense_limit: largest number of unknowns for which the default
             tangent forms the dense ``n x n`` Jacobian (static). Ignored
@@ -654,10 +687,11 @@ def root_solve(
             ``x_root -> (M, M_T)`` called once with the root, so a
             preconditioner built from the root costs no second solve.
             ``M_T=None`` takes ``jax.linear_transpose`` of ``M``, which
-            must then be linear. ``M`` acts on arrays shaped like ``x``;
-            for a complex ``x`` it must be real-linear and ``M_T`` is its
-            adjoint (conjugate transpose), since the tangent is the real
-            ``2n`` system. Exclusive with ``tangent_solve``.
+            must then be linear. Both callables take and return the same
+            structure and leaf shapes as the root. For complex entries,
+            ``M`` must be real-linear and ``M_T`` is its adjoint in the real
+            coordinates (the conjugate transpose for complex-linear maps).
+            Exclusive with ``tangent_solve``.
         tangent_rtol: GMRES relative residual of the default tangent.
         tangent_restart: GMRES cycle (default ``min(50, size)``).
         tangent_max_restarts: GMRES cycles before the tangent is NaN.

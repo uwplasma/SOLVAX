@@ -13,6 +13,7 @@ stored-band route. Timings are indicative only on a shared machine.
 
 from __future__ import annotations
 
+import sys
 import argparse
 import json
 import os
@@ -156,6 +157,7 @@ def run_operator_couplings_benchmark(T=21, Z=37, n=16, batch=2, reps=3):
         routes[store] = (jax.jit(factor), (diag, xs), jax.vmap(block_thomas_solve_ops))
     reference = None
     for name, (factor, factor_args, solve) in routes.items():
+        print(f"Benchmarking operator couplings with {name}", file=sys.stderr, flush=True)
         factors = _sync(factor(*factor_args))
         jit_solve = jax.jit(solve)
         solution = _sync(jit_solve(factors, rhs))

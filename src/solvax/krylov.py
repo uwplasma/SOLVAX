@@ -23,8 +23,8 @@ FGMRES(m) cycle on the deflated operator ``(I - C C^H) A``, giving
 
 so the cycle correction is ``dx = Z_m y - U B_m y`` with
 ``A dx = V_{m+1} Hbar_m y`` orthogonal to ``C``. In this v0.1 the recycle
-space is updated with *one* direction per cycle — the cycle's own optimal
-correction ``(dx, A dx)``, normalized and inserted FIFO — rather than the
+space is updated with *one* direction per cycle (the cycle's own optimal
+correction ``(dx, A dx)``, normalized and inserted FIFO) rather than the
 harmonic Ritz vectors of GCRO-DR. This is a deliberate simplification: it
 keeps the update O(nk) and shape-static, and it retains the directions
 that restarting would otherwise discard, but it deflates slowly-converging
@@ -38,15 +38,15 @@ References
 - Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM
   (2003), sections 6.3-6.5 and 9.4 (GMRES, restarting, FGMRES).
 - R. B. Morgan, "GMRES with deflated restarting", SIAM J. Sci. Comput. 24,
-  20 (2002) — GMRES-DR.
+  20 (2002), GMRES-DR.
 - M. L. Parks, E. de Sturler, G. Mackey, D. D. Johnson & S. Maiti,
   "Recycling Krylov subspaces for sequences of linear systems", SIAM J.
-  Sci. Comput. 28, 1651 (2006) — GCRO-DR, recycling across a sequence.
+  Sci. Comput. 28, 1651 (2006), GCRO-DR, recycling across a sequence.
 - E. de Sturler, "Truncation strategies for optimal Krylov subspace
-  methods", SIAM J. Numer. Anal. 36, 864 (1999) — GCROT.
+  methods", SIAM J. Numer. Anal. 36, 864 (1999), GCROT.
 - L. Giraud, J. Langou, M. Rozloznik & J. van den Eshof, "Rounding error
   analysis of the classical Gram-Schmidt orthogonalization process",
-  Numer. Math. 101, 87 (2005) — CGS2 stability.
+  Numer. Math. 101, 87 (2005), CGS2 stability.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ class KrylovSolution(NamedTuple):
             Unfilled columns are zero.
         recycle_drift: for a warm-started :func:`gcrot`, the mean principal-
             angle sine between the incoming recycle image space and its
-            re-established span under the *current* operator — a direct
+            re-established span under the *current* operator, a direct
             measure of how far the operator has drifted since the pair was
             built (0 for an unchanged operator, up to 1 for an orthogonal
             rotation). ``0.0`` on a cold start, ``None`` for :func:`gmres`.
@@ -198,7 +198,7 @@ def _array_norm(value: jax.Array) -> jax.Array:
 
 
 def _tree_basis(value: PyTree, size: int) -> PyTree:
-    return jax.tree.map(lambda x: jnp.zeros((size, *x.shape), x.dtype), value)
+    return jax.tree.map(lambda x: jnp.zeros_like(x, x.dtype, shape=(size, *x.shape)), value)
 
 
 def _tree_basis_dot(
@@ -272,7 +272,7 @@ def _filled_cgs(V: jax.Array, w: jax.Array, rows: jax.Array):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
         return lax.dynamic_update_slice_in_dim(h, jnp.conj(block) @ w, i * c, 0)
 
-    h = lax.fori_loop(0, chunks, project, jnp.zeros((V.shape[0],), w.dtype))
+    h = lax.fori_loop(0, chunks, project, jnp.zeros_like(w, w.dtype, shape=(V.shape[0],)))
 
     def subtract(i, w):
         block = lax.dynamic_slice_in_dim(V, i * c, c)
@@ -348,13 +348,14 @@ def _fgmres_cycle(
     # the basis is padded to whole chunks (rows past m stay zero).
     partial = not fixed_work and m + 1 > 2 * _ORTHO_CHUNK
     rows = -(-(m + 1) // _ORTHO_CHUNK) * _ORTHO_CHUNK if partial else m + 1
-    V = jnp.zeros((rows, n), dtype).at[0].set(r0 / beta_safe)
-    Z = jnp.zeros((m if store_z else 0, n), dtype)
-    H = jnp.zeros((m + 1, m), dtype)  # Hessenberg (Arnoldi relation)
-    R = jnp.zeros((m, m), dtype)  # Givens-rotated triangular factor
-    B = jnp.zeros((k, m), dtype)
-    Q = jnp.eye(m + 1, dtype=dtype)
-    g = jnp.zeros((m + 1,), dtype).at[0].set(beta)
+    zeros = functools.partial(jnp.zeros_like, r0, dtype)  # typed like r0 inside shard_map
+    V = zeros(shape=(rows, n)).at[0].set(r0 / beta_safe)
+    Z = zeros(shape=(m if store_z else 0, n))
+    H = zeros(shape=(m + 1, m))  # Hessenberg (Arnoldi relation)
+    R = zeros(shape=(m, m))  # Givens-rotated triangular factor
+    B = zeros(shape=(k, m))
+    Q = zeros(shape=(m + 1, m + 1)) + jnp.eye(m + 1, dtype=dtype)
+    g = zeros(shape=(m + 1,)).at[0].set(beta)
 
     def cond_fun(state):
         j, _, _, _, _, _, _, _, res_est = state
@@ -405,7 +406,7 @@ def _fgmres_cycle(
         Q = Q.at[j].set(c_j * Qj + s_j * Qj1).at[j + 1].set(-jnp.conj(s_j) * Qj + c_j * Qj1)
         return (j + 1, V, Z, H, R, B, Q, g, res_est)
 
-    init = (jnp.int32(0), V, Z, H, R, B, Q, g, beta)
+    init = (jnp.zeros_like(beta, jnp.int32), V, Z, H, R, B, Q, g, beta)
     if fixed_work:
         def scan_body(carry, index):
             used_count, V, Z, H, R, B, Q, g, res_est = carry
@@ -449,8 +450,8 @@ def _orthonormalize_recycle(
     Given any consistent pair ``(C_new, U_new)`` with ``A U_new = C_new``,
     the QR factorization ``C_new = Q R`` gives the equivalent pair
     ``(Q, U_new R^{-1})`` spanning the same space with an orthonormal image
-    basis. Numerically rank-deficient columns — zero padding from a short
-    solve, or duplicated directions — are masked out and sorted to the back
+    basis. Numerically rank-deficient columns (zero padding from a short
+    solve, or duplicated directions) are masked out and sorted to the back
     so FIFO insertion refills them first.
 
     Args:
@@ -487,8 +488,8 @@ def _harmonic_recycle(
     r"""Rebuild the recycle pair from the smallest harmonic Ritz pairs.
 
     This is the deflated restart of GCRO-DR (Parks et al. 2006, section 3).
-    Over the *augmented* space ``W = [U, Z]`` — the recycled directions
-    together with the cycle's preconditioned Krylov basis — the two stored
+    Over the *augmented* space ``W = [U, Z]``, the recycled directions
+    together with the cycle's preconditioned Krylov basis, the two stored
     relations ``A U = C`` and ``A Z = C B + V_{m+1} Hbar`` combine into
 
         A W = Y Gbar,   Y = [C, V_{m+1}],
@@ -503,7 +504,7 @@ def _harmonic_recycle(
         (Gbar^H Gbar)^{-1} Gbar^H (Y^H W) g = mu g,   mu = 1 / theta,
 
     keeping the ``k`` largest ``|mu|``. Those approximate the eigenvalues
-    nearest the origin — exactly the ones that make a restarted method
+    nearest the origin, exactly the ones that make a restarted method
     stall, and what the FIFO update reaches only indirectly. Augmenting
     with ``U`` is what lets the space *accumulate* across cycles instead of
     being rebuilt from a Krylov space that the deflation has already
@@ -669,8 +670,8 @@ def _restarted(
         x0,
         r0,
         _array_norm(r0),
-        jnp.int32(0),
-        jnp.int32(0),
+        jnp.zeros_like(r0, jnp.int32, shape=()),
+        jnp.zeros_like(r0, jnp.int32, shape=()),
         C,
         U,
         fill,
@@ -709,11 +710,11 @@ def _pytree_fgmres_cycle(
     basis = _tree_basis_set(
         basis, jnp.int32(0), jax.tree.map(lambda x: x / beta_safe, residual)
     )
-    triangular = jnp.zeros((restart, restart), dtype)
-    real_dtype = jnp.real(jnp.zeros((), dtype)).dtype
-    cosines = jnp.zeros((restart,), real_dtype)
-    sines = jnp.zeros((restart,), dtype)
-    rotated_rhs = jnp.zeros((restart + 1,), dtype).at[0].set(beta)
+    zeros = functools.partial(jnp.zeros_like, beta, dtype)  # typed like beta in shard_map
+    triangular = zeros(shape=(restart, restart))
+    cosines = jnp.zeros_like(beta, jnp.real(beta).dtype, shape=(restart,))
+    sines = zeros(shape=(restart,))
+    rotated_rhs = zeros(shape=(restart + 1,)).at[0].set(beta)
 
     def cond_fun(state):
         index, _, _, _, _, _, _, residual_estimate = state
@@ -770,7 +771,7 @@ def _pytree_fgmres_cycle(
         )
 
     initial = (
-        jnp.int32(0),
+        jnp.zeros_like(beta, jnp.int32),
         basis,
         preconditioned,
         triangular,
@@ -847,10 +848,9 @@ def _pytree_gmres(
         return (x, residual, _tree_norm(residual, inner_product),
                 iterations + used, cycles + 1)
 
-    initial = (
-        x0, residual, _tree_norm(residual, inner_product),
-        jnp.int32(0), jnp.int32(0),
-    )
+    residual_norm = _tree_norm(residual, inner_product)
+    count = jnp.zeros_like(residual_norm, jnp.int32)
+    initial = (x0, residual, residual_norm, count, count)
     if fixed_work:
         def scan_body(state, _):
             active = state[2] > tolerance
@@ -888,7 +888,7 @@ def _gmres_impl(
 
     The iteration is structure-preserving: scalars, arrays of any rank, and
     arbitrary pytrees are all iterated in their own layout, so a
-    multidimensional state — species, speed, pitch, and two angles, say —
+    multidimensional state (species, speed, pitch, and two angles, say)
     never has to be raveled and unraveled around each operator application.
     Flat ``(n,)`` arrays take a dedicated matrix path.
 
@@ -900,7 +900,7 @@ def _gmres_impl(
         x0: initial guess (defaults to zeros).
         precond: right preconditioner ``v -> M^{-1} v`` (defaults to the
             identity). May be flexible, i.e. nonlinear or changing between
-            inner steps — the update uses the stored preconditioned
+            inner steps. The update uses the stored preconditioned
             vectors.
         inner_product: optional ``(left, right) -> scalar`` product used for
             PyTree Arnoldi projections and norms. Defaults to the Euclidean
@@ -991,26 +991,26 @@ def _gcrot_impl(
     continuation): pass ``solution.recycle`` of one solve as ``recycle=``
     of the next. On warm start ``A U`` is recomputed for the current
     operator and the pair is re-orthonormalized by thin QR (rank-deficient
-    columns — e.g. zero padding from a short previous solve — are dropped),
+    columns (e.g. zero padding from a short previous solve) are dropped),
     so a stale pair is always consistent, merely less effective.
 
     Two strategies decide *what* the recycle space keeps:
 
-    - ``"fifo"`` (default) inserts one direction per cycle — the cycle's own
-      optimal correction, normalized — into fixed-shape ``(n, k)`` storage.
+    - ``"fifo"`` (default) inserts one direction per cycle, the cycle's own
+      optimal correction, normalized, into fixed-shape ``(n, k)`` storage.
       It is cheap, O(nk), and retains what restarting would otherwise throw
       away, but it deflates slowly-converging eigenmodes only indirectly.
     - ``"harmonic"`` is deflated restarting (GCRO-DR, Parks et al. 2006):
       each cycle recomputes the pair from the ``k`` harmonic Ritz pairs of
       smallest magnitude, which approximate the eigenvalues nearest the
-      origin — the ones that actually stall a restarted method. The
+      origin, the ones that actually stall a restarted method. The
       eigenproblem is ``m x m`` dense and the new pair is reconstructed from
       the Arnoldi relation, so no extra operator applications are needed.
       Because the eigenproblem is posed over the current cycle's Krylov
       space rather than over the space augmented by ``U``, the previously
       recycled directions influence it only through the deflated operator.
       This strategy calls :func:`jax.numpy.linalg.eig`, which JAX implements
-      on CPU, and is not intended to be differentiated through — take
+      on CPU, and is not intended to be differentiated through, take
       gradients with :func:`solvax.implicit.linear_solve`, which needs no
       derivative of the solver.
 
@@ -1019,7 +1019,7 @@ def _gcrot_impl(
     layout, so a multidimensional state needs no ravel/unravel around each
     application. The recycle pair itself is stored as flat ``(n, k)``
     columns, since it is a *basis*, not a state. Multi-leaf pytrees are not
-    supported here — use :func:`gmres`, which is pytree-native.
+    supported here, use :func:`gmres`, which is pytree-native.
 
     Args:
         matvec: the operator ``v -> A v``, on arrays shaped like ``b``.
@@ -1076,10 +1076,9 @@ def _gcrot_impl(
     tol = jnp.maximum(atol, rtol * _array_norm(b))
 
     if recycle is None:
-        C = jnp.zeros((n, k), dtype)
-        U = jnp.zeros((n, k), dtype)
-        fill = jnp.int32(0)
-        drift = jnp.asarray(0.0, jnp.real(jnp.zeros((), dtype)).dtype)
+        C = U = jnp.zeros_like(b, dtype, shape=(n, k))
+        fill = jnp.zeros_like(b, jnp.int32, shape=())
+        drift = jnp.zeros_like(b, jnp.real(b).dtype, shape=())
     else:
         C_in, U_in = recycle
         if C_in.shape != (n, k) or U_in.shape != (n, k):

@@ -1,7 +1,7 @@
 """Batched tridiagonal solve: Thomas on CPU, cuSPARSE on GPU, many columns at once.
 
 `tridiagonal_solve` puts the system on the leading axis and solves every
-trailing column (and stacked field) simultaneously — the layout that maps a
+trailing column (and stacked field) simultaneously, the layout that maps a
 stack of independent tridiagonal systems onto the vendor batched kernel without
 an outer vmap. `method="auto"` picks the bit-reproducible Thomas sweep when the
 code lowers for CPU and the fused `jax.lax.linalg` (cuSPARSE) kernel on a GPU.
@@ -15,6 +15,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import solvax as sx
+
+print(f"Solving the tridiagonal system on {jax.default_backend()}")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -36,7 +38,10 @@ A = (np.diag(np.asarray(diag)[:, c])
      + np.diag(np.asarray(upper)[:-1, c], 1)
      + np.diag(np.asarray(lower)[1:, c], -1))
 x_ref = np.linalg.solve(A, np.asarray(rhs)[:, c, f])
-print("matches dense reference:", np.allclose(np.asarray(x)[:, c, f], x_ref, atol=1e-10))
+print(
+    "matches dense reference:",
+    np.allclose(np.asarray(x)[:, c, f], x_ref, atol=1e-10),
+)
 
 # The Thomas path is bitwise reproducible; the fused path agrees to roundoff.
 x_thomas = sx.tridiagonal_solve(lower, diag, upper, rhs, method="thomas")

@@ -80,7 +80,7 @@ def test_splu_solve_raises_under_jit():
 
 def test_rejects_dense_input():
     _, b = make_sparse_system(seed=5)
-    with pytest.raises(TypeError, match="scipy sparse"):
+    with pytest.raises(TypeError, match=r"scipy sparse.*csc_matrix"):
         splu_solve(np.eye(b.shape[0]), b)
 
 
@@ -365,6 +365,10 @@ def test_mumps_import_selects_only_requested_context(monkeypatch):
 def test_mumps_import_error_is_actionable(monkeypatch):
     monkeypatch.setitem(sys.modules, "mumps", None)
     with pytest.raises(ImportError, match=r"pip install solvax\[mumps\]"):
+        native_module._import_mumps(np.dtype(np.float64))
+    monkeypatch.setitem(sys.modules, "mumps", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "mpi4py", None)
+    with pytest.raises(ImportError, match="pip install mpi4py"):
         native_module._import_mumps(np.dtype(np.float64))
 
 

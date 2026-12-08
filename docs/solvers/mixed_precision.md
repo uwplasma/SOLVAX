@@ -96,7 +96,7 @@ A^T\lambda=\bar x
 $$
 
 by the *same* refinement, reusing the already-computed low-precision factors
-through the transposed triangular solves — zero additional factorizations. The
+through the transposed triangular solves, zero additional factorizations. The
 gradients are then $\bar b=\lambda$ and the band outer products
 $\bar A=-\lambda x^T$ restricted to the band, all in working precision.
 
@@ -141,7 +141,7 @@ still be positive definite in the arithmetic actually used.
 Mixed precision changes arithmetic cost, not the underlying mathematical
 preconditioner. Increasing Krylov work can handle conditioning that defeats
 refinement, while equilibration or nondimensionalization can make refinement
-viable. Full float64 factorization remains the robust reference.
+viable. Full float64 factorization remains the reference.
 
 ## API summary
 
