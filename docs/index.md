@@ -12,10 +12,6 @@
 :class: only-dark
 ```
 
-% Provenance of the favicon docs/_static/solvax_mark.png: the block-tridiagonal
-% mark of the official SOLVAX logo (the same artwork as solvax_logo.png), added
-% with the logo in #138 and used only as the documentation favicon.
-
 **Differentiable structured solvers, preconditioners, and matrix-free methods
 for JAX.**
 
