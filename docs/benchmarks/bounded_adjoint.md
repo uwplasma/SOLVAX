@@ -18,18 +18,18 @@ Record: `benchmarks/results/bounded_adjoint.json` (m=4, keep_lowest=2, window
 
 XLA compiled `temp_size_in_bytes` for `jax.grad` of a loss through the
 truncated solve. The plain tape grows linearly with the block count `N`; the
-windowed custom VJP is flat. The differentiated solve becomes block-count
-independent, like the forward solve.
+windowed custom VJP is nearly flat: it adds about 8 bytes per block, against
+about 780 bytes per block for the tape.
 
 | N | naive tape | `adjoint_window=4` | ratio |
 |---|---|---|---|
-| 16 | 16.3 KiB | 8.7 KiB | 1.9× |
-| 32 | 28.5 KiB | 8.7 KiB | 3.3× |
-| 64 | 53.0 KiB | 8.7 KiB | 6.1× |
-| 128 | 102.0 KiB | 8.7 KiB | 11.7× |
-| 256 | 200.0 KiB | 8.7 KiB | 23.0× |
-| 512 | 396.0 KiB | 8.7 KiB | 45.6× |
-| 1024 | 788.0 KiB | 8.7 KiB | 90.7× |
+| 16 | 16.5 KiB | 8.1 KiB | 2.0× |
+| 32 | 28.8 KiB | 8.3 KiB | 3.5× |
+| 64 | 53.3 KiB | 8.5 KiB | 6.3× |
+| 128 | 102.3 KiB | 9.0 KiB | 11.4× |
+| 256 | 200.3 KiB | 10.0 KiB | 20.0× |
+| 512 | 396.3 KiB | 12.0 KiB | 33.0× |
+| 1024 | 788.3 KiB | 16.0 KiB | 49.3× |
 
 ## Band-gradient error vs window
 
@@ -39,11 +39,11 @@ converges geometrically at the proved $O(\rho^{2w})$ rate
 
 | window `w` | relative error |
 |---|---|
-| 0 | 2.08e-3 |
-| 2 | 3.14e-8 |
-| 4 | 7.91e-14 |
-| 6 | 2.46e-16 |
-| 8 | 2.46e-16 |
+| 0 | 1.40e-3 |
+| 2 | 9.67e-9 |
+| 4 | 6.69e-15 |
+| 6 | < 1e-16 (float64 floor) |
+| 8 | < 1e-16 (float64 floor) |
 
 ## On GPU
 
