@@ -203,7 +203,10 @@ start. On the continuation family in `benchmarks/benchmark_recycling.py`, both
 carried pairs collapse the per-step iterations from 32 to 2–3 within four
 steps (a 3.3× total matvec reduction over ten steps) at measured drift
 ~1e-3 per step, while per-step cold GCROT shows no gain at all, the carrying
-is the mechanism, not the deflation itself.
+is the mechanism, not the deflation itself. The record is
+`benchmarks/results/gpu/recycling.json` (`n=200`, `m=30`, `k=10`,
+`rtol=1e-10`): ten cold FGMRES solves take 320 iterations, against 97 for the
+recycled primal solves and 98 for the recycled adjoint solves.
 
 ### When to drop the pair
 
