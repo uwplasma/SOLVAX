@@ -37,6 +37,7 @@ from jax.scipy.sparse.linalg import cg as jax_cg
 from jax.scipy.sparse.linalg import gmres as jax_gmres
 
 from benchmarks.problems import FAMILIES, Problem
+from benchmarks.timing import timed_jax
 from solvax import __version__, gmres, linear_solve, pcg, pcg_linear_solve
 
 jax.config.update("jax_enable_x64", True)
@@ -70,19 +71,6 @@ def _relative_residual(problem: Problem, x) -> float:
     )
 
 
-def _timed_jax(fn, *args):
-    compiled = jax.jit(fn)
-    result = compiled(*args)
-    jax.block_until_ready(result)
-    times = []
-    for _ in range(5):
-        start = time.perf_counter()
-        result = compiled(*args)
-        jax.block_until_ready(result)
-        times.append(time.perf_counter() - start)
-    return result, float(np.median(times) * 1e3)
-
-
 def _timed_host(fn):
     result = fn()
     times = []
@@ -99,12 +87,12 @@ def _max_steps(problem: Problem) -> int:
 
 def _solvax_row(problem: Problem, tol: float) -> dict:
     if problem.spd:
-        solution, ms = _timed_jax(
+        solution, ms = timed_jax(
             lambda rhs: pcg(problem.matvec, rhs, rtol=tol, max_steps=_max_steps(problem)),
             problem.rhs,
         )
     else:
-        solution, ms = _timed_jax(
+        solution, ms = timed_jax(
             lambda rhs: gmres(
                 problem.matvec, rhs, restart=40, rtol=tol,
                 max_restarts=_max_steps(problem) // 40 + 1,
@@ -121,12 +109,12 @@ def _solvax_row(problem: Problem, tol: float) -> dict:
 
 def _jax_scipy_row(problem: Problem, tol: float) -> dict:
     if problem.spd:
-        x, ms = _timed_jax(
+        x, ms = timed_jax(
             lambda rhs: jax_cg(problem.matvec, rhs, tol=tol, maxiter=_max_steps(problem))[0],
             problem.rhs,
         )
     else:
-        x, ms = _timed_jax(
+        x, ms = timed_jax(
             lambda rhs: jax_gmres(
                 problem.matvec, rhs, restart=40, tol=tol,
                 maxiter=_max_steps(problem), solve_method="batched",
@@ -158,7 +146,7 @@ def _lineax_row(problem: Problem, tol: float) -> dict | None:
         solution = lineax.linear_solve(operator, rhs, solver=solver, throw=False)
         return solution.value, solution.stats["num_steps"]
 
-    (x, steps), ms = _timed_jax(solve, problem.rhs)
+    (x, steps), ms = timed_jax(solve, problem.rhs)
     return {
         "solver": "lineax",
         "iterations": int(np.asarray(steps)),
@@ -273,7 +261,7 @@ def _work_precision() -> list[dict]:
                         )
                     return jax.value_and_grad(loss)(rhs)
 
-            (_, grad), ms = _timed_jax(value_and_grad, problem.rhs)
+            (_, grad), ms = timed_jax(value_and_grad, problem.rhs)
             series.append({
                 "family": family, "params": params, "rtol": tol,
                 "solver": "solvax+gradient", "iterations": None, "warm_ms": ms,
