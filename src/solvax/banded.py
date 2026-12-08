@@ -221,60 +221,79 @@ def lu_factor_banded(
     return BandedLUFactors(packed[ku + 1 :], packed[: ku + 1], row_scale, n_clamped)
 
 
-def lu_solve_banded(factors: BandedLUFactors, b: jax.Array) -> jax.Array:
-    """Solve ``A x = b`` using precomputed banded LU factors.
+def _band_substitute(
+    offdiag: jax.Array, rhs: jax.Array, diag: jax.Array | None = None, *, reverse: bool = False
+) -> jax.Array:
+    """Triangular solve with row-aligned off-diagonals, nearest first."""
+    bw = offdiag.shape[1]
+    if bw == 0:
+        return rhs if diag is None else rhs / diag[:, None]
 
-    Forward substitution with the unit-lower multipliers, then backward
-    substitution with the banded upper factor, each as a ``jax.lax.scan``
-    carrying a bandwidth-sized window of the solution.
+    def step(window, inputs):
+        coeffs, rhs_i, diag_i = inputs
+        if reverse:
+            x_i = rhs_i - coeffs @ window
+        else:
+            x_i = rhs_i - coeffs[::-1] @ window
+        if diag_i is not None:
+            x_i = x_i / diag_i
+        if reverse:
+            window = jnp.concatenate([x_i[None], window[:-1]], axis=0)
+        else:
+            window = jnp.concatenate([window[1:], x_i[None]], axis=0)
+        return window, x_i
+
+    initial = jnp.zeros((bw, rhs.shape[1]), rhs.dtype)
+    _, x = jax.lax.scan(step, initial, (offdiag, rhs, diag), reverse=reverse)
+    return x
+
+
+def lu_solve_banded(factors: BandedLUFactors, b: jax.Array, *, trans: str = "N") -> jax.Array:
+    """Solve with the stored banded LU factors using banded substitutions.
 
     Args:
         factors: output of :func:`lu_factor_banded`.
         b: right-hand side, shape ``(n,)`` or ``(n, k)``.
+        trans: static solve mode. Use ``"N"`` for ``A x = b``, ``"T"`` for
+            ``A.T x = b``, or ``"H"`` for ``A.conj().T x = b``.
 
     Returns:
         Solution with the same shape as ``b``.
     """
+    if trans not in {"N", "T", "H"}:
+        raise ValueError("trans must be 'N', 'T', or 'H'")
+
     l_bands, u_bands, row_scale, _ = factors
-    kl = l_bands.shape[0]
-    ku = u_bands.shape[0] - 1
     b = jnp.asarray(b)
     vector = b.ndim == 1
     bb = (b[:, None] if vector else b).astype(jnp.result_type(b, l_bands, u_bands))
-    bb = bb * row_scale[:, None]
+    kl, ku = l_bands.shape[0], u_bands.shape[0] - 1
 
-    # Forward: y[i] = b[i] - sum_t L[i, i - t] y[i - t], L[i, i - t] = l_bands[t - 1, i - t].
-    if kl > 0:
-        lcoef = jnp.stack(
-            [_shift_rows(l_bands[t - 1], -t) for t in range(1, kl + 1)], axis=1
-        )
-
-        def fwd_step(y_win, inputs):  # y_win[s] = y[i - kl + s]
-            coeffs, b_i = inputs
-            y_i = b_i - coeffs[::-1] @ y_win
-            return jnp.concatenate([y_win[1:], y_i[None]], axis=0), y_i
-
-        y0 = jnp.zeros((kl, bb.shape[1]), bb.dtype)
-        _, y = jax.lax.scan(fwd_step, y0, (lcoef, bb))
+    if trans == "N":
+        # Align the packed columns with the rows traversed by substitution.
+        bb = bb * row_scale[:, None]
+        if kl > 0:
+            lcoef = jnp.stack(
+                [_shift_rows(l_bands[t - 1], -t) for t in range(1, kl + 1)], axis=1
+            )
+            y = _band_substitute(lcoef, bb)
+        else:
+            y = bb
+        diag = u_bands[ku]
+        if ku > 0:
+            ucoef = jnp.stack(
+                [_shift_rows(u_bands[ku - t], t) for t in range(1, ku + 1)], axis=1
+            )
+            x = _band_substitute(ucoef, y, diag, reverse=True)
+        else:
+            x = y / diag[:, None]
     else:
-        y = bb
-
-    # Backward: x[i] = (y[i] - sum_t U[i, i + t] x[i + t]) / U[i, i].
-    diag = u_bands[ku]
-    if ku > 0:
-        ucoef = jnp.stack(
-            [_shift_rows(u_bands[ku - t], t) for t in range(1, ku + 1)], axis=1
-        )
-
-        def bwd_step(x_win, inputs):  # x_win[s] = x[i + 1 + s]
-            coeffs, y_i, d_i = inputs
-            x_i = (y_i - coeffs @ x_win) / d_i
-            return jnp.concatenate([x_i[None], x_win[:-1]], axis=0), x_i
-
-        x0 = jnp.zeros((ku, y.shape[1]), y.dtype)
-        _, x = jax.lax.scan(bwd_step, x0, (ucoef, y, diag), reverse=True)
-    else:
-        x = y / diag[:, None]
+        if trans == "H":
+            l_bands, u_bands = l_bands.conj(), u_bands.conj()
+        # D A = L U, so solve U^T then L^T, and apply D last.
+        # The packed columns already align with rows of the transposed factors.
+        y = _band_substitute(u_bands[:ku][::-1].T, bb, u_bands[ku])
+        x = _band_substitute(l_bands.T, y, reverse=True) * row_scale[:, None]
 
     return x[:, 0] if vector else x
 
