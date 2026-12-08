@@ -807,7 +807,15 @@ def test_discrete_laplacian_divides_each_eigenvector_by_its_eigenvalue(method, n
     assert err.max() < 100 * (eig.max() / eig.min()) * np.finfo(float).eps
 
 
-def test_jitted_checked_thomas_preserves_trace_context_and_compiles_once():
+@pytest.mark.parametrize(
+    "platform",
+    [
+        "cpu",
+        # Default platform: on the CUDA runner the Pallas branch is traced.
+        pytest.param(None, marks=pytest.mark.gpu),
+    ],
+)
+def test_jitted_checked_thomas_preserves_trace_context_and_compiles_once(platform):
     """Tracing tridiagonal_solve_checked inside jax.jit must not mutate JAX's trace context."""
     code = r"""
 import logging
@@ -821,8 +829,13 @@ jax.config.update("jax_enable_x64", True)
 jax.config.update("jax_log_compiles", True)
 
 import solvax
+from solvax import tridiagonal
 
 assert "equinox" not in sys.modules
+# Pallas appends keys to the trace context when it loads. It must load with
+# solvax, not during the first traced solve. This holds on every platform.
+if tridiagonal._PALLAS_OK:
+    assert "jax._src.pallas.core" in sys.modules
 assert not xla_bridge.backends_are_initialized()
 
 tc_before = (
@@ -878,11 +891,11 @@ assert n_after_first > n_before_first
 assert n_after_second == n_after_first, compiles[n_after_first:n_after_second]
 assert n_after_early2 == n_after_second, compiles[n_after_second:n_after_early2]
 """
-    env = {
-        **os.environ,
-        "JAX_PLATFORMS": "cpu",
-        "PYTHONPATH": str(Path(solvax.__file__).parents[1]),
-    }
+    env = {**os.environ, "PYTHONPATH": str(Path(solvax.__file__).parents[1])}
+    if platform is None:
+        env.pop("JAX_PLATFORMS", None)
+    else:
+        env["JAX_PLATFORMS"] = platform
     proc = subprocess.run(
         [sys.executable, "-c", code],
         env=env,
