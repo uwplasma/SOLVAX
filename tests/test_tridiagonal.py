@@ -6,8 +6,11 @@ against a dense reference, a hand-written numpy Thomas sweep, and the fused
 ``jax.lax.linalg`` backend.
 """
 
+import os
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -802,3 +805,101 @@ def test_discrete_laplacian_divides_each_eigenvector_by_its_eigenvalue(method, n
     # Forward error of a backward-stable solve: kappa eps per column, with a margin of 100.
     err = np.abs(np.asarray(x) - vectors / eig).max(0) / np.abs(vectors / eig).max(0)
     assert err.max() < 100 * (eig.max() / eig.min()) * np.finfo(float).eps
+
+
+@pytest.mark.parametrize(
+    "platform",
+    [
+        "cpu",
+        # Default platform: on the CUDA runner the Pallas branch is traced.
+        pytest.param(None, marks=pytest.mark.gpu),
+    ],
+)
+def test_jitted_checked_thomas_preserves_trace_context_and_compiles_once(platform):
+    """Tracing tridiagonal_solve_checked inside jax.jit must not mutate JAX's trace context."""
+    code = r"""
+import logging
+import sys
+import jax
+import jax.numpy as jnp
+from jax._src import config as jconfig
+from jax._src import xla_bridge
+
+jax.config.update("jax_enable_x64", True)
+jax.config.update("jax_log_compiles", True)
+
+import solvax
+from solvax import tridiagonal
+
+assert "equinox" not in sys.modules
+# Pallas appends keys to the trace context when it loads. It must load with
+# solvax, not during the first traced solve. This holds on every platform.
+if tridiagonal._PALLAS_OK:
+    assert "jax._src.pallas.core" in sys.modules
+assert not xla_bridge.backends_are_initialized()
+
+tc_before = (
+    tuple(jconfig.trace_context_names())
+    if hasattr(jconfig, "trace_context_names")
+    else None
+)
+
+compiles = []
+class _Counter(logging.Handler):
+    def emit(self, record):
+        msg = record.getMessage()
+        if msg.startswith("Compiling "):
+            compiles.append(msg)
+
+logger = logging.getLogger("jax")
+logger.addHandler(_Counter())
+logger.setLevel(logging.WARNING)
+
+traces = [0, 0]
+
+@jax.jit
+def early(x):
+    traces[0] += 1
+    return x + 1.0
+
+@jax.jit
+def solve_tri(lower, diag, upper, rhs):
+    traces[1] += 1
+    return solvax.tridiagonal_solve_checked(
+        lower, diag, upper, rhs, method="thomas"
+    ).solution
+
+early(jnp.ones(4)).block_until_ready()
+a = jnp.ones((6, 4))
+n_before_first = len(compiles)
+solve_tri(0.1 * a, 2.0 * a, 0.2 * a, a).block_until_ready()
+n_after_first = len(compiles)
+solve_tri(0.1 * a, 2.0 * a, 0.2 * a, a).block_until_ready()
+n_after_second = len(compiles)
+early(jnp.ones(4)).block_until_ready()
+n_after_early2 = len(compiles)
+
+tc_after = (
+    tuple(jconfig.trace_context_names())
+    if hasattr(jconfig, "trace_context_names")
+    else None
+)
+
+assert tc_after == tc_before, (tc_before, tc_after)
+assert traces == [1, 1], traces
+assert n_after_first > n_before_first
+assert n_after_second == n_after_first, compiles[n_after_first:n_after_second]
+assert n_after_early2 == n_after_second, compiles[n_after_second:n_after_early2]
+"""
+    env = {**os.environ, "PYTHONPATH": str(Path(solvax.__file__).parents[1])}
+    if platform is None:
+        env.pop("JAX_PLATFORMS", None)
+    else:
+        env["JAX_PLATFORMS"] = platform
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
