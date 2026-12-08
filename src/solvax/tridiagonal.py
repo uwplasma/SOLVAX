@@ -907,8 +907,8 @@ def _thomas_kernel(l_ref, d_ref, u_ref, r_ref, eps_ref, x_ref, uu_ref, p_ref, *,
 
 def _pallas_thomas(lower, diag, upper, rhs, *, interpret=False):
     """Solve and return pivots with one fused Pallas launch (CUDA branch)."""
-    from jax.experimental import pallas as pl
-    from jax.experimental.pallas import triton as pltriton
+    pl, pltriton = _pallas, _pltriton
+    assert pl is not None and (interpret or pltriton is not None)
     pivot_shape = diag.shape
     if rhs.ndim > diag.ndim:
         expand = (1,) * (rhs.ndim - diag.ndim)
@@ -974,6 +974,17 @@ def _thomas_with_pivots_jvp(primals, tangents):
 
 # jax < 0.6 lowers every platform branch, and Pallas cannot lower for CPU.
 _PALLAS_OK = jax.__version_info__ >= (0, 6, 2)
+_pallas = None
+_pltriton = None
+if _PALLAS_OK:
+    # Load Pallas at module import rather than inside _pallas_thomas: importing
+    # jax._src.pallas.core appends keys to JAX's global trace context, which
+    # mid-trace invalidates earlier JIT entries and compiles the lane twice.
+    try:
+        from jax.experimental import pallas as _pallas
+        from jax.experimental.pallas import triton as _pltriton
+    except ImportError:  # pragma: no cover - JAX build without Pallas/Triton
+        _PALLAS_OK = False
 _THOMAS_WITH_PIVOTS = _pallas_with_pivots if _PALLAS_OK else _scan_with_pivots
 
 
