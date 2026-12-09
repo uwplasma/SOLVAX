@@ -192,7 +192,7 @@ jobs:
             echo "OPENBLAS_NUM_THREADS=1"
             echo "MKL_NUM_THREADS=1"
             echo "VECLIB_MAXIMUM_THREADS=1"
-            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
+            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false"
           } >> "$GITHUB_ENV"
         if: needs.changes.outputs.code != 'false'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -335,7 +335,7 @@ jobs:
             echo "OPENBLAS_NUM_THREADS=1"
             echo "MKL_NUM_THREADS=1"
             echo "VECLIB_MAXIMUM_THREADS=1"
-            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
+            echo "XLA_FLAGS=${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false"
           } >> "$GITHUB_ENV"
         if: needs.changes.outputs.code != 'false'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
