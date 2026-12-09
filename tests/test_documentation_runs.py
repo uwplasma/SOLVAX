@@ -144,6 +144,48 @@ def _python_blocks(text: str) -> list[str]:
     return re.findall(r"```python\n(.*?)```", text, re.S)
 
 
+SHARDING_DOC = ROOT / "docs" / "sharding.md"
+
+# docs/sharding.md shows a mesh, then a `shard_batch` call that reuses it
+# without naming an axis. The preamble supplies the right-hand side, operator,
+# integrator and cases the prose introduces.
+SHARDING_PREAMBLE = """
+import jax
+import jax.numpy as jnp
+import numpy as np
+import solvax as sx
+
+_n = 2 * len(jax.devices())
+b = jnp.linspace(1.0, 2.0, _n)
+_d = jnp.linspace(2.0, 3.0, _n)
+
+
+def matvec(v):
+    return _d * v
+
+
+def time_integrator(local_cases):
+    return local_cases[..., None] * 2.0
+
+
+cases = jnp.ones((_n, 2, 3, 4))
+"""
+
+
+def test_sharding_page_snippets_run_together() -> None:
+    """The mesh snippet and the `shard_batch` snippet run as one program.
+
+    `shard_batch` defaults to the axis name "device", so a mesh built with any
+    other name makes the second snippet raise once a reader copies both.
+    """
+    blocks = _python_blocks(SHARDING_DOC.read_text())[:2]
+    namespace: dict = {}
+    exec(SHARDING_PREAMBLE + "\n" + "\n".join(blocks), namespace)  # noqa: S102
+    assert jnp.allclose(namespace["solution"].x, namespace["b"] / namespace["_d"])
+    assert namespace["result"].shape == (namespace["_n"], 2, 3, 4, 1)
+    assert jnp.allclose(namespace["result"], 2.0)
+
+
 @pytest.mark.slow_examples
 @pytest.mark.parametrize("index", range(len(_python_blocks(README.read_text()))))
 def test_readme_snippet_runs(index: int, tmp_path: Path) -> None:

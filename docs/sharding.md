@@ -13,8 +13,8 @@ rules make this work and are enforced by tests:
 ```python
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 
-mesh = Mesh(np.array(jax.devices()), axis_names=("i",))
-b = jax.device_put(b, NamedSharding(mesh, P("i")))
+mesh = Mesh(np.array(jax.devices()), axis_names=("device",))
+b = jax.device_put(b, NamedSharding(mesh, P("device")))
 solution = jax.jit(lambda rhs: sx.pcg(matvec, rhs, single_reduction=True))(b)
 ```
 
