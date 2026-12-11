@@ -301,7 +301,7 @@ def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__) | set(_LAZY_MODULES))
 
 
-__version__ = "0.41.0"
+__version__ = "0.42.0"
 
 if (0, 5) <= __import__("jax").__version_info__[:3] < (0, 8, 2):
     __import__("warnings").warn(
