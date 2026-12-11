@@ -202,6 +202,27 @@ def test_dopri8_dense_interior_is_exact_through_degree_five_in_the_solution():
     assert errors[0] / errors[1] == pytest.approx(2**6, rel=1e-10)
 
 
+def test_dopri8_dense_preserves_leaf_precision_with_x64_enabled():
+    pair = ode.DOPRI8_7
+    h = 0.125
+    fraction = 0.4
+    initial = (Y0.astype(jnp.float32), Y0.astype(jnp.float64))
+
+    def rhs(t, state):
+        return jax.tree.map(lambda leaf: oscillator(t, leaf), state)
+
+    @jax.jit
+    def sample(state):
+        _, _, stages = erk_step(rhs, 0.0, state, h, pair, stages=True, unroll=False)
+        return erk_dense(pair, state, h, stages, fraction)
+
+    single, double = sample(initial)
+    assert single.dtype == jnp.float32
+    assert double.dtype == jnp.float64
+    np.testing.assert_allclose(single, exact(h * fraction), rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(double, exact(h * fraction), rtol=0.0, atol=3e-11)
+
+
 def test_dense_output_needs_a_tableau_that_has_it():
     _, _, ks = erk_step(oscillator, 0.0, Y0, 0.1, RK4_2, stages=True)
     assert ks.shape == (4, 2)

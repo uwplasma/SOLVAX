@@ -343,15 +343,21 @@ def erk_dense(pair: ERKPair, y: Any, h: Any, ks: Any, s: Any) -> Any:
         The state at ``t + s h``, using the existing stages. The fifth-order
         ``DOPRI8_7`` extension has local error ``O(h^6)`` at interior fractions
         from an exact starting state. At ``s=1`` it reproduces the order-eight
-        Runge-Kutta step to rounding accuracy.
+        Runge-Kutta step to rounding accuracy. Each leaf uses the floating or
+        complex precision promoted from its state, stages, and the step scalars.
     """
     if pair.dense is None:
         raise ValueError("this ERKPair has no dense output")
-    coeffs = jnp.asarray(pair.dense)
-    p = coeffs[:, 0]
-    for column in coeffs[:, 1:].T:  # Horner
-        p = p * s + column
-    return jax.tree.map(lambda y, k: y + h * s * jnp.tensordot(p, k, axes=1), y, ks)
+
+    def evaluate(state, stages):
+        dtype = jnp.result_type(state, stages, h, s, 0.0)
+        coeffs = jnp.asarray(pair.dense, dtype=dtype)
+        p = coeffs[:, 0]
+        for column in coeffs[:, 1:].T:  # Horner
+            p = p * s + column
+        return state + h * s * jnp.tensordot(p, stages, axes=1)
+
+    return jax.tree.map(evaluate, y, ks)
 
 
 def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Array:
