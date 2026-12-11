@@ -248,10 +248,15 @@ def _rolled_stages(f, t, y, h, pair, k1, proj, separate_endpoint):
     n = len(pair.b)
     # the last row of an FSAL pair is b, so its stage is f at the new state
     rows = jnp.asarray([row + (0.0,) * (n - len(row)) for row in pair.a])
-    nodes = jnp.asarray(pair.c)
+    nodes = jnp.asarray(pair.c, dtype=jnp.result_type(h, 0.0))
     first = f(t, y) if k1 is None else k1
-    empty = jax.tree.map(lambda k: jnp.zeros((n, *jnp.shape(k)), jnp.result_type(k)), first)
-    ks = jax.tree.map(lambda e, k: e.at[0].set(k), empty, first)
+
+    def store_first(state, k):
+        # The step size can widen subsequent stage states and their derivatives.
+        dtype = jnp.result_type(state, k, h, 0.0)
+        return jnp.zeros((n, *jnp.shape(k)), dtype).at[0].set(k)
+
+    ks = jax.tree.map(store_first, y, first)
 
     def stage(i, ks):
         def state(y0, k):
@@ -296,6 +301,9 @@ def erk_step(
         unroll: Write the stages one after another (the default). Otherwise trace the stage
             loop body once. The first stage when ``k1`` is absent and the FSAL endpoint when
             ``project`` is provided are traced separately. The stage values agree to rounding.
+            With x64 enabled, pass explicit float32 time and step scalars for a time-dependent
+            float32 solve. Use the unrolled path if ``f`` or ``project`` widens the derivative
+            dtype between stages beyond the promotion from ``y``, ``k1`` and ``h``.
 
     Returns:
         Tuple ``(y_new, err, k_last)``: the state at ``t + h``, the local-error estimate,

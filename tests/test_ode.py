@@ -257,6 +257,37 @@ def test_rolled_stage_loop_matches_the_unrolled_stages(pair):
         np.testing.assert_allclose(got, want, atol=1e-15)
 
 
+@pytest.mark.filterwarnings("error:scatter inputs have incompatible types:FutureWarning")
+@pytest.mark.parametrize("project", [None, lambda y: y * 0.5], ids=["plain", "projected"])
+def test_rolled_stage_loop_promotes_float32_state_with_float64_step(project):
+    y = Y0.astype(jnp.float32)
+    h = jnp.asarray(0.2, dtype=jnp.float64)
+    kwargs = {"project": project, "stages": True}
+    reference = erk_step(oscillator, 0.0, y, h, ode.DOPRI8_7, **kwargs)
+    rolled = jax.jit(
+        lambda state: erk_step(oscillator, 0.0, state, h, ode.DOPRI8_7, unroll=False, **kwargs)
+    )(y)
+    for got, want in zip(rolled, reference, strict=True):
+        assert got.dtype == want.dtype == jnp.float64
+        np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-8)
+
+
+@pytest.mark.filterwarnings("error:scatter inputs have incompatible types:FutureWarning")
+def test_rolled_stage_loop_keeps_explicit_float32_stage_times():
+    t = jnp.asarray(0.0, dtype=jnp.float32)
+    h = jnp.asarray(0.2, dtype=jnp.float32)
+    y = Y0.astype(jnp.float32)
+
+    def rhs(time, state):
+        return (1.0 + time) * oscillator(time, state)
+
+    reference = erk_step(rhs, t, y, h, ode.DOPRI8_7, stages=True)
+    rolled = erk_step(rhs, t, y, h, ode.DOPRI8_7, stages=True, unroll=False)
+    for got, want in zip(rolled, reference, strict=True):
+        assert got.dtype == want.dtype == jnp.float32
+        np.testing.assert_allclose(got, want, rtol=0.0, atol=5e-7)
+
+
 def test_dopri8_rolled_fsal_reuses_unprojected_endpoint_derivative():
     pair = ode.DOPRI8_7
     h = 0.2
