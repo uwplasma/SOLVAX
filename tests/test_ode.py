@@ -12,6 +12,7 @@ from solvax import (
     PAIRS,
     RK4_2,
     PIController,
+    erk_dense,
     erk_integrate,
     erk_step,
     error_norm,
@@ -169,3 +170,144 @@ def test_stage_values_are_stored_on_cpu_only(monkeypatch):
     stored = jax.jit(run)(y)
     monkeypatch.setattr(ode, "_store_on_cpu", lambda k: k)
     np.testing.assert_array_equal(stored, jax.jit(run)(y))
+
+
+def test_dopri8_dense_local_error_scales_as_h6_and_matches_step_endpoints():
+    errors = []
+    for h in (0.5, 0.25):
+        y_new, _, ks = erk_step(oscillator, 0.0, Y0, h, ode.DOPRI8_7, stages=True)
+        np.testing.assert_allclose(erk_dense(ode.DOPRI8_7, Y0, h, ks, 1.0), y_new, atol=1e-14)
+        np.testing.assert_allclose(erk_dense(ode.DOPRI8_7, Y0, h, ks, 0.0), Y0, atol=0)
+        mid = erk_dense(ode.DOPRI8_7, Y0, h, ks, 0.4)
+        errors.append(float(jnp.abs(mid - exact(0.4 * h)).max()))
+    assert np.log2(errors[0] / errors[1]) == pytest.approx(6, abs=0.3)
+    assert errors[1] < 1e-9
+
+
+def test_dopri8_dense_interior_is_exact_through_degree_five_in_the_solution():
+    pair = ode.DOPRI8_7
+    powers = jnp.arange(6)
+    initial = jnp.zeros(6)
+    fraction = 0.4
+    errors = []
+    for h in (1.0, 0.5):
+        _, _, stages = erk_step(
+            lambda t, y: t**powers, 0.0, initial, h, pair, stages=True, unroll=False
+        )
+        want = (fraction * h) ** (powers + 1) / (powers + 1)
+        error = np.abs(erk_dense(pair, initial, h, stages, fraction) - want)
+        np.testing.assert_allclose(error[:5], 0.0, rtol=0.0, atol=1e-14)
+        errors.append(error[5])
+    assert errors[0] > 1e-6
+    assert errors[0] / errors[1] == pytest.approx(2**6, rel=1e-10)
+
+
+def test_dopri8_dense_preserves_leaf_precision_with_x64_enabled():
+    pair = ode.DOPRI8_7
+    h = 0.125
+    fraction = 0.4
+    initial = (Y0.astype(jnp.float32), Y0.astype(jnp.float64))
+
+    def rhs(t, state):
+        return jax.tree.map(lambda leaf: oscillator(t, leaf), state)
+
+    @jax.jit
+    def sample(state):
+        _, _, stages = erk_step(rhs, 0.0, state, h, pair, stages=True, unroll=False)
+        return erk_dense(pair, state, h, stages, fraction)
+
+    single, double = sample(initial)
+    assert single.dtype == jnp.float32
+    assert double.dtype == jnp.float64
+    np.testing.assert_allclose(single, exact(h * fraction), rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(double, exact(h * fraction), rtol=0.0, atol=3e-11)
+
+
+def test_dense_output_needs_a_tableau_that_has_it():
+    _, _, ks = erk_step(oscillator, 0.0, Y0, 0.1, RK4_2, stages=True)
+    assert ks.shape == (4, 2)
+    with pytest.raises(ValueError, match="no dense output"):
+        erk_dense(RK4_2, Y0, 0.1, ks, 0.5)
+
+
+@pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
+def test_rolled_stage_loop_matches_the_unrolled_stages(pair):
+    def f(t, y):
+        return jnp.stack([y[1], -y[0] * (1 + t)])
+
+    y = jnp.array([1.0, 0.3])
+    for got, want in zip(
+        erk_step(f, 0.1, y, 0.3, pair, stages=True, unroll=False),
+        erk_step(f, 0.1, y, 0.3, pair, stages=True),
+        strict=True,
+    ):
+        np.testing.assert_allclose(got, want, atol=1e-15)
+    k1 = f(0.1, y)
+    np.testing.assert_allclose(
+        erk_step(f, 0.1, y, 0.3, pair, k1=k1, unroll=False)[2],
+        erk_step(f, 0.1, y, 0.3, pair, k1=k1)[2],
+        atol=1e-15,
+    )
+    options = {"project": lambda x: x * 0.5, "stages": True}
+    for got, want in zip(
+        erk_step(f, 0.1, y, 0.3, pair, unroll=False, **options),
+        erk_step(f, 0.1, y, 0.3, pair, **options),
+        strict=True,
+    ):
+        np.testing.assert_allclose(got, want, atol=1e-15)
+
+
+@pytest.mark.filterwarnings("error:scatter inputs have incompatible types:FutureWarning")
+@pytest.mark.parametrize("project", [None, lambda y: y * 0.5], ids=["plain", "projected"])
+def test_rolled_stage_loop_promotes_float32_state_with_float64_step(project):
+    y = Y0.astype(jnp.float32)
+    h = jnp.asarray(0.2, dtype=jnp.float64)
+    kwargs = {"project": project, "stages": True}
+    reference = erk_step(oscillator, 0.0, y, h, ode.DOPRI8_7, **kwargs)
+    rolled = jax.jit(
+        lambda state: erk_step(oscillator, 0.0, state, h, ode.DOPRI8_7, unroll=False, **kwargs)
+    )(y)
+    for got, want in zip(rolled, reference, strict=True):
+        assert got.dtype == want.dtype == jnp.float64
+        np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-8)
+
+
+@pytest.mark.filterwarnings("error:scatter inputs have incompatible types:FutureWarning")
+def test_rolled_stage_loop_keeps_explicit_float32_stage_times():
+    t = jnp.asarray(0.0, dtype=jnp.float32)
+    h = jnp.asarray(0.2, dtype=jnp.float32)
+    y = Y0.astype(jnp.float32)
+
+    def rhs(time, state):
+        return (1.0 + time) * oscillator(time, state)
+
+    reference = erk_step(rhs, t, y, h, ode.DOPRI8_7, stages=True)
+    rolled = erk_step(rhs, t, y, h, ode.DOPRI8_7, stages=True, unroll=False)
+    for got, want in zip(rolled, reference, strict=True):
+        assert got.dtype == want.dtype == jnp.float32
+        np.testing.assert_allclose(got, want, rtol=0.0, atol=5e-7)
+
+
+def test_dopri8_rolled_fsal_reuses_unprojected_endpoint_derivative():
+    pair = ode.DOPRI8_7
+    h = 0.2
+
+    def project(y):
+        return y * 0.5
+
+    y_new, _, stages = erk_step(
+        oscillator, 0.0, Y0, h, pair, project=project, stages=True, unroll=False
+    )
+    np.testing.assert_allclose(stages[-1], oscillator(h, y_new), rtol=0.0, atol=1e-15)
+    y_cached, _, _ = erk_step(
+        oscillator, h, y_new, h, pair, k1=stages[-1], project=project, unroll=False
+    )
+    y_fresh, _, _ = erk_step(oscillator, h, y_new, h, pair, project=project, unroll=False)
+    np.testing.assert_allclose(y_cached, y_fresh, rtol=0.0, atol=1e-15)
+    _, _, reference_stages = erk_step(oscillator, 0.0, Y0, h, pair, project=project, stages=True)
+    np.testing.assert_allclose(
+        erk_dense(pair, Y0, h, stages, 0.4),
+        erk_dense(pair, Y0, h, reference_stages, 0.4),
+        rtol=0.0,
+        atol=1e-15,
+    )

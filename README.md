@@ -451,6 +451,7 @@ page, which gives the arguments, return values and result fields.
 | Name | Description |
 |---|---|
 | `erk_step` | One embedded explicit Runge-Kutta step with error estimate. |
+| `erk_dense` | Fifth-order dense output inside a `DOPRI8_7` step, from its stages. |
 | `erk_integrate` | Adaptive explicit Runge-Kutta integration with PI step control. |
 | `error_norm` | Weighted RMS error norm over pytrees. |
 | `step_factor` | Step-size multiplier from current and previous error norms. |

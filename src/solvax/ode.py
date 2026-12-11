@@ -32,6 +32,8 @@ class ERKPair(NamedTuple):
         embedded_order: Order of the embedded solution; sets the controller exponent.
         fsal: True when the last stage is ``f(t + h, y_new)`` and is reused as the next
             step's first stage.
+        dense: Dense-output polynomials for ``erk_dense``, or None: one row per stage of
+            coefficients, highest power first, of ``p_i(s)`` with ``s`` the fraction of the step.
     """
 
     a: tuple[tuple[float, ...], ...]  # strictly lower triangular rows 1..s-1
@@ -41,6 +43,7 @@ class ERKPair(NamedTuple):
     order: int
     embedded_order: int
     fsal: bool  # last stage equals f(y_new): it is the next step's first stage
+    dense: tuple[tuple[float, ...], ...] | None = None
 
 
 #: Classical RK4; the embedded solution is the explicit midpoint rule (stage 2),
@@ -141,6 +144,65 @@ DOPRI8_7 = ERKPair(
     order=8,
     embedded_order=7,
     fsal=True,
+    # Bogacki and Shampine, Comput. Math. Appl. 20 (1990) 15, as in diffrax's ``Dopri8``.
+    dense=(
+        (
+            -6.34483493928604, 22.139650499809406, -30.061056828966645,
+            19.999006933368396, -6.6910181737837595, 1.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ),
+        (
+            -39.61079198522025, 116.44221495503422, -121.49996277313346,
+            52.227353279294555, -7.6142658045872675, 0.0,
+        ),
+        (
+            20.376121380879145, -67.14513188259572, 83.17210046398478,
+            -46.89191641810936, 10.728139263042886, 0.0,
+        ),
+        (
+            7.334709882679536, -16.56722435274965, 9.572450755599366,
+            -0.18908932250105956, 0.5526637063753649, 0.0,
+        ),
+        (
+            32.88017743524592, -89.9916014847245, 87.84060576772056,
+            -35.70759759462221, 4.218656262566515, 0.0,
+        ),
+        (
+            -10.158899052642676, 22.623748964853284, -17.415210777076297,
+            6.273644808324035, -0.6627209125361597, 0.0,
+        ),
+        (
+            -12.540126809878256, 32.23623401673554, -28.590328951479098,
+            10.316088127245076, -1.2636789001135462, 0.0,
+        ),
+        (
+            29.555300148451604, -82.10203154883598, 81.66309505843414,
+            -34.76507698666118, 5.410603789859042, 0.0,
+        ),
+        (
+            -41.79234864243906, 116.26621857911195, -114.93752913770093,
+            47.745797107822554, -7.032137906794574, 0.0,
+        ),
+        (
+            20.300692582210083, -53.90207774663854, 50.255836422617605,
+            -19.008209934160803, 2.3537586759714983, 0.0,
+        ),
+    ),
 )
 
 #: Shipped tableaux by name: ``"rk4_2"``, ``"bs3_2"``, ``"dopri5_4"`` and ``"dopri8_7"``.
@@ -181,6 +243,31 @@ def _store_on_cpu(k: Any) -> Any:
     )
 
 
+def _rolled_stages(f, t, y, h, pair, k1, proj, separate_endpoint):
+    """The stage values stacked along a new first axis, from a loop over the stages."""
+    n = len(pair.b)
+    # the last row of an FSAL pair is b, so its stage is f at the new state
+    rows = jnp.asarray([row + (0.0,) * (n - len(row)) for row in pair.a])
+    nodes = jnp.asarray(pair.c, dtype=jnp.result_type(h, 0.0))
+    first = f(t, y) if k1 is None else k1
+
+    def store_first(state, k):
+        # The step size can widen subsequent stage states and their derivatives.
+        dtype = jnp.result_type(state, k, h, 0.0)
+        return jnp.zeros((n, *jnp.shape(k)), dtype).at[0].set(k)
+
+    ks = jax.tree.map(store_first, y, first)
+
+    def stage(i, ks):
+        def state(y0, k):
+            return y0 + h * jnp.tensordot(rows[i - 1].astype(k.dtype), k, axes=1)
+
+        yi = jax.tree.map(state, y, ks)
+        return jax.tree.map(lambda k, v: k.at[i].set(v), ks, f(t + nodes[i] * h, proj(yi)))
+
+    return jax.lax.fori_loop(1, n - int(separate_endpoint), stage, ks)
+
+
 def erk_step(
     f: Callable[[Any, Any], Any],
     t: Any,
@@ -189,13 +276,17 @@ def erk_step(
     pair: ERKPair,
     k1: Any | None = None,
     project: Callable[[Any], Any] | None = None,
+    stages: bool = False,
+    unroll: bool = True,
 ) -> tuple[Any, Any, Any]:
     """One embedded explicit RK step.
 
-    Returns ``(y_new, err, k_last)``. ``err`` is the embedded local-error
-    estimate with the structure of ``y``. ``k_last`` is ``f(t + h, y_new)`` for
-    an FSAL pair (pass it back as ``k1``) and the last stage otherwise.
-    ``project`` is applied to every stage state, never to ``y_new``.
+    Returns ``(y_new, err, k_last)``, or with ``stages`` ``(y_new, err, ks)`` where ``ks``
+    stacks every stage (the input of ``erk_dense``) and ``ks[-1]`` is ``k_last``.
+    ``err`` is the embedded local-error estimate with the structure of ``y``. ``k_last`` is
+    ``f(t + h, y_new)`` for an FSAL pair (pass it back as ``k1``) and the last stage otherwise.
+    ``project`` is applied to intermediate stage states. The first stage and
+    the FSAL derivative at ``y_new`` use unprojected states.
 
     Args:
         f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
@@ -206,6 +297,13 @@ def erk_step(
         k1: Precomputed first stage ``f(t, y)``; when None it is evaluated.
         project: Optional map applied to each intermediate stage state before ``f`` is
             evaluated there; None means identity.
+        stages: Return all the stage values instead of the last one.
+        unroll: Write the stages one after another (the default). Otherwise trace the stage
+            loop body once. The first stage when ``k1`` is absent and the FSAL endpoint when
+            ``project`` is provided are traced separately. The stage values agree to rounding.
+            With x64 enabled, pass explicit float32 time and step scalars for a time-dependent
+            float32 solve. Use the unrolled path if ``f`` or ``project`` widens the derivative
+            dtype between stages beyond the promotion from ``y``, ``k1`` and ``h``.
 
     Returns:
         Tuple ``(y_new, err, k_last)``: the state at ``t + h``, the local-error estimate,
@@ -213,6 +311,18 @@ def erk_step(
     """
 
     proj = project if project is not None else (lambda x: x)
+    if not unroll:
+        separate_endpoint = pair.fsal and project is not None
+        ks = _rolled_stages(f, t, y, h, pair, k1, proj, separate_endpoint)
+
+        def weigh(w):
+            return jax.tree.map(lambda k: h * jnp.tensordot(jnp.asarray(w, k.dtype), k, axes=1), ks)
+
+        y_new = jax.tree.map(lambda y0, d: y0 + d, y, weigh(pair.b))
+        if separate_endpoint:
+            ks = jax.tree.map(lambda k, last: k.at[-1].set(last), ks, f(t + h, y_new))
+        err = weigh(pair.e)
+        return y_new, err, ks if stages else jax.tree.map(lambda k: k[-1], ks)
     rows = pair.a[:-1] if pair.fsal else pair.a
     ks = [_store_on_cpu(f(t, y) if k1 is None else k1)]
     for row, ci in zip(rows, pair.c[1:], strict=False):
@@ -224,7 +334,38 @@ def erk_step(
         lambda *k: h * sum(w * kk for w, kk in zip(pair.e, k, strict=False) if w != 0.0),
         *ks,
     )
-    return y_new, err, ks[-1]
+    return y_new, err, jax.tree.map(lambda *k: jnp.stack(k), *ks) if stages else ks[-1]
+
+
+def erk_dense(pair: ERKPair, y: Any, h: Any, ks: Any, s: Any) -> Any:
+    """The continuous extension of a step at the fraction ``s`` of it: ``y + h s sum_i p_i(s) k_i``.
+
+    Args:
+        pair: Tableau with ``dense`` coefficients (``DOPRI8_7``).
+        y: State at the start of the step.
+        h: Step size.
+        ks: Stage values of the step, as returned by ``erk_step(..., stages=True)``.
+        s: Scalar in ``[0, 1]``; 1 gives ``y_new``.
+
+    Returns:
+        The state at ``t + s h``, using the existing stages. The fifth-order
+        ``DOPRI8_7`` extension has local error ``O(h^6)`` at interior fractions
+        from an exact starting state. At ``s=1`` it reproduces the order-eight
+        Runge-Kutta step to rounding accuracy. Each leaf uses the floating or
+        complex precision promoted from its state, stages, and the step scalars.
+    """
+    if pair.dense is None:
+        raise ValueError("this ERKPair has no dense output")
+
+    def evaluate(state, stages):
+        dtype = jnp.result_type(state, stages, h, s, 0.0)
+        coeffs = jnp.asarray(pair.dense, dtype=dtype)
+        p = coeffs[:, 0]
+        for column in coeffs[:, 1:].T:  # Horner
+            p = p * s + column
+        return state + h * s * jnp.tensordot(p, stages, axes=1)
+
+    return jax.tree.map(evaluate, y, ks)
 
 
 def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Array:
@@ -397,6 +538,7 @@ __all__ = [
     "PIController",
     "RK4_2",
     "erk_integrate",
+    "erk_dense",
     "erk_step",
     "error_norm",
     "step_factor",
