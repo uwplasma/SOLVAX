@@ -243,7 +243,7 @@ def _store_on_cpu(k: Any) -> Any:
     )
 
 
-def _rolled_stages(f, t, y, h, pair, k1, proj):
+def _rolled_stages(f, t, y, h, pair, k1, proj, separate_endpoint):
     """The stage values stacked along a new first axis, from a loop over the stages."""
     n = len(pair.b)
     # the last row of an FSAL pair is b, so its stage is f at the new state
@@ -260,7 +260,7 @@ def _rolled_stages(f, t, y, h, pair, k1, proj):
         yi = jax.tree.map(state, y, ks)
         return jax.tree.map(lambda k, v: k.at[i].set(v), ks, f(t + nodes[i] * h, proj(yi)))
 
-    return jax.lax.fori_loop(1, n, stage, ks)
+    return jax.lax.fori_loop(1, n - int(separate_endpoint), stage, ks)
 
 
 def erk_step(
@@ -280,7 +280,8 @@ def erk_step(
     stacks every stage (the input of ``erk_dense``) and ``ks[-1]`` is ``k_last``.
     ``err`` is the embedded local-error estimate with the structure of ``y``. ``k_last`` is
     ``f(t + h, y_new)`` for an FSAL pair (pass it back as ``k1``) and the last stage otherwise.
-    ``project`` is applied to every stage state, never to ``y_new``.
+    ``project`` is applied to intermediate stage states. The first stage and
+    the FSAL derivative at ``y_new`` use unprojected states.
 
     Args:
         f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
@@ -292,9 +293,9 @@ def erk_step(
         project: Optional map applied to each intermediate stage state before ``f`` is
             evaluated there; None means identity.
         stages: Return all the stage values instead of the last one.
-        unroll: Write the stages one after another (the default). Otherwise a loop over the
-            stages traces ``f`` once instead of once per stage, which compiles several times faster
-            for an expensive ``f``; the stage values are the same to rounding.
+        unroll: Write the stages one after another (the default). Otherwise trace the stage
+            loop body once. The first stage when ``k1`` is absent and the FSAL endpoint when
+            ``project`` is provided are traced separately. The stage values agree to rounding.
 
     Returns:
         Tuple ``(y_new, err, k_last)``: the state at ``t + h``, the local-error estimate,
@@ -303,12 +304,15 @@ def erk_step(
 
     proj = project if project is not None else (lambda x: x)
     if not unroll:
-        ks = _rolled_stages(f, t, y, h, pair, k1, proj)
+        separate_endpoint = pair.fsal and project is not None
+        ks = _rolled_stages(f, t, y, h, pair, k1, proj, separate_endpoint)
 
         def weigh(w):
             return jax.tree.map(lambda k: h * jnp.tensordot(jnp.asarray(w, k.dtype), k, axes=1), ks)
 
         y_new = jax.tree.map(lambda y0, d: y0 + d, y, weigh(pair.b))
+        if separate_endpoint:
+            ks = jax.tree.map(lambda k, last: k.at[-1].set(last), ks, f(t + h, y_new))
         err = weigh(pair.e)
         return y_new, err, ks if stages else jax.tree.map(lambda k: k[-1], ks)
     rows = pair.a[:-1] if pair.fsal else pair.a
@@ -336,8 +340,10 @@ def erk_dense(pair: ERKPair, y: Any, h: Any, ks: Any, s: Any) -> Any:
         s: Scalar in ``[0, 1]``; 1 gives ``y_new``.
 
     Returns:
-        The state at ``t + s h``, with an error of order ``h^6`` for ``DOPRI8_7`` and no
-        further evaluation of the right-hand side.
+        The state at ``t + s h``, using the existing stages. The fifth-order
+        ``DOPRI8_7`` extension has local error ``O(h^6)`` at interior fractions
+        from an exact starting state. At ``s=1`` it reproduces the order-eight
+        Runge-Kutta step to rounding accuracy.
     """
     if pair.dense is None:
         raise ValueError("this ERKPair has no dense output")

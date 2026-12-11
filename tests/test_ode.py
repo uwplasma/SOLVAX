@@ -172,7 +172,7 @@ def test_stage_values_are_stored_on_cpu_only(monkeypatch):
     np.testing.assert_array_equal(stored, jax.jit(run)(y))
 
 
-def test_dense_output_of_dopri8_converges_at_sixth_order_and_ends_on_the_step():
+def test_dopri8_dense_local_error_scales_as_h6_and_matches_step_endpoints():
     errors = []
     for h in (0.5, 0.25):
         y_new, _, ks = erk_step(oscillator, 0.0, Y0, h, ode.DOPRI8_7, stages=True)
@@ -182,6 +182,24 @@ def test_dense_output_of_dopri8_converges_at_sixth_order_and_ends_on_the_step():
         errors.append(float(jnp.abs(mid - exact(0.4 * h)).max()))
     assert np.log2(errors[0] / errors[1]) == pytest.approx(6, abs=0.3)
     assert errors[1] < 1e-9
+
+
+def test_dopri8_dense_interior_is_exact_through_degree_five_in_the_solution():
+    pair = ode.DOPRI8_7
+    powers = jnp.arange(6)
+    initial = jnp.zeros(6)
+    fraction = 0.4
+    errors = []
+    for h in (1.0, 0.5):
+        _, _, stages = erk_step(
+            lambda t, y: t**powers, 0.0, initial, h, pair, stages=True, unroll=False
+        )
+        want = (fraction * h) ** (powers + 1) / (powers + 1)
+        error = np.abs(erk_dense(pair, initial, h, stages, fraction) - want)
+        np.testing.assert_allclose(error[:5], 0.0, rtol=0.0, atol=1e-14)
+        errors.append(error[5])
+    assert errors[0] > 1e-6
+    assert errors[0] / errors[1] == pytest.approx(2**6, rel=1e-10)
 
 
 def test_dense_output_needs_a_tableau_that_has_it():
@@ -209,9 +227,35 @@ def test_rolled_stage_loop_matches_the_unrolled_stages(pair):
         erk_step(f, 0.1, y, 0.3, pair, k1=k1)[2],
         atol=1e-15,
     )
-    half = {"project": lambda x: x * 0.5}
+    options = {"project": lambda x: x * 0.5, "stages": True}
+    for got, want in zip(
+        erk_step(f, 0.1, y, 0.3, pair, unroll=False, **options),
+        erk_step(f, 0.1, y, 0.3, pair, **options),
+        strict=True,
+    ):
+        np.testing.assert_allclose(got, want, atol=1e-15)
+
+
+def test_dopri8_rolled_fsal_reuses_unprojected_endpoint_derivative():
+    pair = ode.DOPRI8_7
+    h = 0.2
+
+    def project(y):
+        return y * 0.5
+
+    y_new, _, stages = erk_step(
+        oscillator, 0.0, Y0, h, pair, project=project, stages=True, unroll=False
+    )
+    np.testing.assert_allclose(stages[-1], oscillator(h, y_new), rtol=0.0, atol=1e-15)
+    y_cached, _, _ = erk_step(
+        oscillator, h, y_new, h, pair, k1=stages[-1], project=project, unroll=False
+    )
+    y_fresh, _, _ = erk_step(oscillator, h, y_new, h, pair, project=project, unroll=False)
+    np.testing.assert_allclose(y_cached, y_fresh, rtol=0.0, atol=1e-15)
+    _, _, reference_stages = erk_step(oscillator, 0.0, Y0, h, pair, project=project, stages=True)
     np.testing.assert_allclose(
-        erk_step(f, 0.1, y, 0.3, pair, unroll=False, **half)[0],
-        erk_step(f, 0.1, y, 0.3, pair, **half)[0],
+        erk_dense(pair, Y0, h, stages, 0.4),
+        erk_dense(pair, Y0, h, reference_stages, 0.4),
+        rtol=0.0,
         atol=1e-15,
     )
