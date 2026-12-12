@@ -77,8 +77,8 @@ def available_cpus() -> int:
     return max(min(limit for limit in limits if limit is not None), 1)
 
 
-def _cgroup_memory_room() -> int | None:
-    """Smallest ``limit - usage`` over this process's memory cgroup and its parents."""
+def _cgroup_memory_room(local_tasks: int) -> int | None:
+    """Smallest per-task headroom across this process's cgroup and its parents."""
     try:
         lines = Path(_PROC, "self", "cgroup").read_text().splitlines()
     except OSError:
@@ -99,7 +99,14 @@ def _cgroup_memory_room() -> int | None:
                 limit, used = (int((base.joinpath(*parts[:depth]) / f).read_text()) for f in names)
             except (OSError, ValueError):
                 continue
-            rooms.append(limit - used)
+            # Slurm places task_N below step_N (sometimes with an intervening user group).
+            name = parts[depth - 1] if depth else ""
+            own = (
+                name.startswith("task_")
+                and name[5:].isdecimal()
+                and any(part.startswith("step_") for part in parts[:depth])
+            )
+            rooms.append((limit - used) // (1 if own else local_tasks))
     return max(min(rooms), 0) if rooms else None
 
 
@@ -122,7 +129,7 @@ def _host_memory(local_tasks: int) -> int | None:
         resident = pages * os.sysconf("SC_PAGE_SIZE")
     except (OSError, ValueError, IndexError):
         resident = 0
-    shared_rooms = [free, _cgroup_memory_room()]
+    shared_rooms = [free]
     totals = []
     try:
         import resource
@@ -147,6 +154,8 @@ def _host_memory(local_tasks: int) -> int | None:
             cpus = min(cpus, max(shared_cpus // local_tasks, 1))
         totals.append(int(per_cpu) * 2**20 * cpus)
     rooms = [room // local_tasks for room in shared_rooms if room is not None]
+    if (cgroup := _cgroup_memory_room(local_tasks)) is not None:
+        rooms.append(cgroup)
     rooms.extend(max(total - resident, 0) for total in totals)
     return min(rooms) if rooms else None
 
@@ -157,8 +166,8 @@ def available_memory(device: Any = None, *, local_tasks: int = 1) -> int | None:
     An accelerator reports ``bytes_limit - bytes_in_use`` from ``memory_stats()``,
     and ``None`` if that fails. These stats cover the current process's allocator.
     The host (``device`` ``None`` or a CPU) divides shared headroom by ``local_tasks``.
-    This includes ``MemAvailable`` (with ``psutil`` as a fallback), the memory cgroup
-    and its parents, and ``SLURM_MEM_PER_NODE`` less this process's resident size.
+    This includes ``MemAvailable`` (with ``psutil`` as a fallback), shared cgroup limits
+    (excluding Slurm task groups), and ``SLURM_MEM_PER_NODE`` less this process's resident size.
     It takes the smallest of those shares and the process limits, which are
     finite ``RLIMIT_AS``/``RLIMIT_RSS`` and, when there is no Slurm per-node limit,
     ``SLURM_MEM_PER_CPU`` times :func:`available_cpus`, each less resident size.

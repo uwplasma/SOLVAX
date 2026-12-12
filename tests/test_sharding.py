@@ -483,6 +483,13 @@ def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
     (root / "job" / "memory.current").write_text(f"{500 * mib}\n")
     assert host() == 2500 * mib  # the job's cgroup v2 room
     assert host(local_tasks=2) == 1250 * mib
+    task = root / "job" / "step_0" / "user" / "task_1"
+    task.mkdir(parents=True)
+    (proc / "self" / "cgroup").write_text("0::/job/step_0/user/task_1\n")
+    (task / "memory.max").write_text(f"{1100 * mib}\n")
+    (task / "memory.current").write_text(f"{100 * mib}\n")
+    assert host(local_tasks=2) == 1000 * mib  # task headroom already belongs to one rank
+    assert host(local_tasks=4) == 625 * mib  # the shared parent now binds
     (proc / "self" / "cgroup").write_text("4:cpu,memory:/job\n")
     (root / "memory" / "job").mkdir(parents=True)
     (root / "memory" / "job" / "memory.limit_in_bytes").write_text(f"{2000 * mib}\n")
