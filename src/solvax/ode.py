@@ -555,7 +555,7 @@ def erk_terminal(
     The time interval and solver settings are static. Forward and reverse
     derivatives hold the accepted times and step sizes fixed. Recompute
     stages in checkpointed segments of the padded grid. Replay cost depends
-    on max_steps. No event detection or interpolation is performed.
+    on max_steps. Segments are capped at max_steps. No event detection or interpolation is performed.
 
     Returns NaNs on exhaustion or a nonfinite final state.
     """
@@ -571,6 +571,15 @@ def erk_terminal(
         raise ValueError("invalid interval, step limit, segment or tolerances")
     if y0.dtype not in (jnp.float32, jnp.float64):
         raise TypeError("expected a float32 or float64 state array")
+
+    # The solver stores time in the state precision, even for Python inputs.
+    cast = y0.dtype.type
+    step = h0 if h0 is not None else 1e-2 * (t1 - t0)
+    if max(abs(t0), abs(t1), step) > jnp.finfo(y0.dtype).max or not (
+        cast(t1) > cast(t0) and cast(step) > 0
+    ):
+        raise ValueError("interval or initial step is not representable in state precision")
+    segment = min(segment, max_steps)
 
     def record(y, p):
         sol, tape = _integrate(

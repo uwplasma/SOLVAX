@@ -369,3 +369,9 @@ def test_terminal_mixed_parameter_dtype_and_batch_failure():
     assert jnp.isnan(values[1]) and jnp.isnan(gradients[1])
     with pytest.raises(TypeError, match="float32 or float64"):
         ode.erk_terminal(lambda t, y, p: y, jnp.float16(1), (), 0.0, 1.0)
+
+
+@pytest.mark.parametrize("t0,t1,h0", [(1e8, 1e8 + 1, None), (0.0, 1.0, 1e-60)])
+def test_terminal_rejects_collapsed_float32_grid(t0, t1, h0):
+    with pytest.raises(ValueError, match="interval"):
+        ode.erk_terminal(lambda t, y, p: y, jnp.float32(1), (), t0, t1, h0=h0)
