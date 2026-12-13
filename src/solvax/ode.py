@@ -555,7 +555,7 @@ def erk_terminal(
     The time interval and solver settings are static. Forward and reverse
     derivatives hold the accepted times and step sizes fixed. Recompute
     stages in checkpointed segments of the padded grid. Replay cost depends
-    on max_steps. Segments are capped at max_steps. No event detection or interpolation is performed.
+    on max_steps. Segments are capped at max_steps. No events or interpolation.
 
     Returns NaNs on exhaustion or a nonfinite final state.
     """
