@@ -259,6 +259,19 @@ def parametric_family(n=60, seed=11):
     return pattern, values_at, operator
 
 
+def test_max_real_can_miss_the_rightmost_eigenvalue():
+    diagonal = np.arange(1.0, 11.0)
+    pattern, values = sd.CsrPattern.from_scipy(scipy_sparse.diags(diagonal, format="csr"))
+    result = sd.sparse_eigenvalue(
+        lambda d, x: d * x, jnp.asarray(diagonal), pattern, jnp.asarray(values), 1.1,
+        candidates=2, select="max_real",
+    )
+    # The two nearest eigenvalues are 1 and 2. The global maximum is 10.
+    assert complex(result.value) == pytest.approx(2.0)
+    assert result.residual < 1e-8 and result.left_residual < 1e-8
+    assert result.dominance_verified is False
+
+
 def test_sparse_eigenvalue_value_and_gradient_match_dense():
     pattern, values_at, operator = parametric_family()
     p0 = jnp.asarray([0.3, -0.2])

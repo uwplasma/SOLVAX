@@ -416,9 +416,14 @@ class AdaptiveEigenSolution(NamedTuple):
     filter_horizon: float
     filter_growth_defect: float
 
+    @property
+    def dominance_verified(self) -> bool:
+        """False because the solver checks candidates without excluding faster modes."""
+        return False
+
 
 class PropagatorEigenSolution(NamedTuple):
-    """Continuous eigenpairs extracted from one full-operator RK4 subspace.
+    """Continuous eigenpairs extracted from a propagator subspace.
 
     Attributes:
         eigenvalues: Complex Rayleigh quotients against the continuous operator,
@@ -435,6 +440,11 @@ class PropagatorEigenSolution(NamedTuple):
     residuals: jax.Array
     converged: jax.Array
     operator_applications: int
+
+    @property
+    def dominance_verified(self) -> bool:
+        """False because the solver checks candidates without excluding faster modes."""
+        return False
 
 
 def _flatten(vector: jax.Array) -> jax.Array:
@@ -678,8 +688,8 @@ def exponential_eigenpairs(
 
     Projecting each exponential action onto an inner Krylov space removes the
     explicit stability limit. A second, small Arnoldi space extracts the
-    largest-magnitude propagator modes; every returned pair is certified
-    against the original continuous operator.
+    largest-magnitude propagator modes in that space. Check each entry of
+    ``converged`` for its residual against the original continuous operator.
     An optional ``action_plan`` replaces only the inner action with a fixed
     polynomial recurrence; provide either it or ``inner_krylov_dim``. Its caller-
     supplied norm bound must cover this operator and horizon. Outer extraction

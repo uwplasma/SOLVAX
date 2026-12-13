@@ -86,6 +86,7 @@ def test_adaptive_eigenpair_stops_on_the_original_residual() -> None:
 
     assert solution.converged
     assert solution.stable
+    assert solution.dominance_verified is False
     assert solution.restarts < 6
     assert complex(np.asarray(solution.eigenvalue)) == pytest.approx(
         np.asarray(eigenvalues[0]).item()
@@ -190,6 +191,7 @@ def test_exponential_eigenpairs_bypasses_the_explicit_stability_limit() -> None:
     )
 
     assert np.all(np.asarray(solution.converged))
+    assert solution.dominance_verified is False
     assert solution.operator_applications == 194
     np.testing.assert_allclose(
         np.sort_complex(np.asarray(solution.eigenvalues)),
