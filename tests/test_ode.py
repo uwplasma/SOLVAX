@@ -311,3 +311,41 @@ def test_dopri8_rolled_fsal_reuses_unprojected_endpoint_derivative():
         rtol=0.0,
         atol=1e-15,
     )
+
+
+@pytest.mark.parametrize("pair", [DOPRI5_4, ode.DOPRI8_7])
+def test_terminal_replay(pair):
+    def rhs(t, y, rate):
+        return -rate * y
+
+    def solve(x, limit=127):
+        return ode.erk_terminal(
+            rhs,
+            x[:1],
+            x[1],
+            0.0,
+            2.0,
+            h0=2.0,
+            pair=pair,
+            rtol=1e-9,
+            atol=1e-9,
+            max_steps=limit,
+            segment=7,
+        )[0]
+
+    x = jnp.array([1.5, 1.2], dtype=jnp.float64)
+    ref = erk_integrate(
+        lambda t, y: rhs(t, y, x[1]), x[:1], 0.0, 2.0, pair=pair, h0=2.0, rtol=1e-9, atol=1e-9
+    )
+    assert ref.rejected > 0
+    y, g = jax.jit(jax.value_and_grad(solve))(x)
+    np.testing.assert_allclose(y, ref.y[0], atol=1e-13)
+    expected = np.exp(-2.4) * np.array([1.0, -3.0])
+    np.testing.assert_allclose(g, expected, atol=2e-8)
+    np.testing.assert_allclose(jax.jacfwd(solve)(x), expected, atol=2e-8)
+    bad, grad = jax.value_and_grad(lambda z: solve(z, 1))(x)
+    assert jnp.isnan(bad) and jnp.all(jnp.isnan(grad))
+
+    batch = jnp.stack([x, x])
+    grad_batch = jax.grad(lambda points: jax.vmap(solve)(points).sum())(batch)
+    np.testing.assert_allclose(grad_batch, np.stack([expected, expected]), atol=2e-8)
