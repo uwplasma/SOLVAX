@@ -569,20 +569,22 @@ def erk_terminal(
         and all(map(math.isfinite, (t0, t1, rtol, atol, h0 or 0)))
     ):
         raise ValueError("invalid interval, step limit, segment or tolerances")
-    if not jnp.issubdtype(y0.dtype, jnp.floating):
-        raise TypeError("expected a real floating-point state array")
+    if y0.dtype not in (jnp.float32, jnp.float64):
+        raise TypeError("expected a float32 or float64 state array")
 
     def record(y, p):
         sol, tape = _integrate(
             lambda t, v: rhs(t, v, p), y, t0, t1, pair, rtol, atol, h0, max_steps, None, True
         )
-        valid = (sol.t == t1) & jnp.all(jnp.isfinite(sol.y))
+        valid = (
+            (sol.steps > 0) & (sol.t == jnp.asarray(t1, sol.t.dtype)) & jnp.all(jnp.isfinite(sol.y))
+        )
         return jnp.where(valid, sol.y, jnp.nan), tape, sol.steps, valid
 
     def replay(y, p, tape, count):
         def step(v, row):
             t, h = row
-            t = jnp.where(h > 0, t, t1)
+            t = jnp.where(h > 0, t, jnp.asarray(t1, t.dtype))
 
             def advance(x):
                 return erk_step(lambda s, z: rhs(s, z, p), t, x, h, pair)[0]
@@ -612,10 +614,12 @@ def erk_terminal(
         # invalidate those cotangents too, including parameters unused by rhs.
         # Select the coefficient before multiplying. Under vmap both
         # branches of a conditional may run, including its transpose.
-        total = sum(
-            jnp.sum(jnp.real(d)) for d in jax.tree.leaves(tangents) if d.dtype != jax.dtypes.float0
+        invalid = sum(
+            jnp.sum(jnp.real(d) * jnp.where(valid, 0.0, jnp.nan)).astype(value.dtype)
+            for d in jax.tree.leaves(tangents)
+            if d.dtype != jax.dtypes.float0
         )
-        return value, dy + jnp.where(valid, 0.0, jnp.nan).astype(value.dtype) * total
+        return value, dy + invalid
 
     return solve(y0, params)
 

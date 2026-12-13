@@ -349,3 +349,23 @@ def test_terminal_replay(pair):
     batch = jnp.stack([x, x])
     grad_batch = jax.grad(lambda points: jax.vmap(solve)(points).sum())(batch)
     np.testing.assert_allclose(grad_batch, np.stack([expected, expected]), atol=2e-8)
+
+
+def test_terminal_mixed_parameter_dtype_and_batch_failure():
+    def terminal(rate):
+        return ode.erk_terminal(
+            lambda t, y, p: -p.astype(y.dtype) * y,
+            jnp.float32(1),
+            rate,
+            0.0,
+            np.float64(0.1),
+            h0=0.1,
+            max_steps=1,
+        )
+
+    values, gradients = jax.vmap(jax.value_and_grad(terminal))(jnp.array([0.0, 100.0], jnp.float64))
+    assert values[0] == 1
+    np.testing.assert_allclose(gradients[0], -0.1, atol=1e-6)
+    assert jnp.isnan(values[1]) and jnp.isnan(gradients[1])
+    with pytest.raises(TypeError, match="float32 or float64"):
+        ode.erk_terminal(lambda t, y, p: y, jnp.float16(1), (), 0.0, 1.0)
