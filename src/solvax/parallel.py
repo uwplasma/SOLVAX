@@ -13,7 +13,7 @@ from typing import Any, TypeVar
 
 import jax
 import jax.numpy as jnp
-from jax.sharding import Mesh
+from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
 try:
@@ -333,6 +333,58 @@ def _sharded_map(local_function: Callable, xs: Any, mesh: Mesh) -> Any:
         check_vma=False,
     )
     return jax.tree.map(lambda leaf: leaf[:size], mapped(jax.tree.map(pad, xs)))
+
+
+def slab_mesh(size: int, *, devices: Any = None, axis_name: str = "slab") -> Mesh | None:
+    """One-axis device mesh that splits ``size`` equal slabs.
+
+    Args:
+        size: Number of slabs along the array axis to be split.
+        devices: Devices to use; ``None`` means ``jax.devices()``.
+        axis_name: Name of the mesh axis.
+
+    Returns:
+        A 1-D :class:`jax.sharding.Mesh`, or ``None`` for a single device.
+
+    Raises:
+        ValueError: If ``size`` is not divisible by the device count.
+    """
+    devices = list(jax.devices() if devices is None else devices)
+    if size < 1 or not devices:
+        raise ValueError("slab_mesh requires a positive size and at least one device")
+    if len(devices) == 1:
+        return None
+    if size % len(devices):
+        raise ValueError(f"size {size} is not divisible by the {len(devices)} devices")
+    return Mesh(devices, (axis_name,))
+
+
+def place(tree: Any, mesh: Mesh | None, axis: int) -> Any:
+    """Place the leaves of ``tree`` on ``mesh``, split along array axis ``axis``.
+
+    A leaf is split when it has more than ``axis`` dimensions and its size on
+    that axis divides by the mesh size; every other leaf is replicated.
+
+    Args:
+        tree: Pytree of arrays.
+        mesh: One-axis mesh from :func:`slab_mesh`; ``None`` returns ``tree``.
+        axis: Array axis split over the mesh.
+
+    Returns:
+        The tree with each leaf committed to its sharding.
+    """
+    if mesh is None:
+        return tree
+    name, size = mesh.axis_names[0], mesh.devices.size
+
+    def put(leaf):
+        shape = jnp.shape(leaf)
+        dim = axis if axis >= 0 else len(shape) + axis
+        split = 0 <= dim < len(shape) and shape[dim] % size == 0
+        spec = P(*([None] * dim), name) if split else P()
+        return jax.device_put(leaf, NamedSharding(mesh, spec))
+
+    return jax.tree.map(put, tree)
 
 
 def axis_inner_product(axis_name: str | tuple[str, ...], weights: Any = None):
