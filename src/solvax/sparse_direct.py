@@ -626,7 +626,11 @@ def _host_eigen(pattern, config, values, shift, initial):
     pair = int(np.argmin(np.abs(left_values - lam)))
     y = np.asarray(left.eigenvectors)[pair]
     residual = np.asarray(right.residuals)[index]
-    left_residual = np.asarray(left.residuals)[pair]
+    # Independent searches can return different modes even with small residuals.
+    image = matrix.getH() @ y
+    scale = max(np.linalg.norm(image), abs(lam) * np.linalg.norm(y), np.finfo(float).tiny)
+    paired = np.linalg.norm(image - np.conj(lam) * y) / scale
+    left_residual = np.maximum(np.asarray(left.residuals)[pair], paired)
     if not (residual <= config.residual_tolerance and left_residual <= config.residual_tolerance):
         lam = np.nan + 1j * np.nan
     real = np.real(np.zeros((), dtype=dtype)).dtype
