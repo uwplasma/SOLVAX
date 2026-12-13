@@ -485,3 +485,26 @@ def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
     assert host() == 999 * mib
     monkeypatch.setattr(resource, "getrlimit", lambda _: (801 * mib, resource.RLIM_INFINITY))
     assert host() == 800 * mib
+
+
+@pytest.mark.parametrize("width", [1, 3, 4])
+def test_slab_lines_and_transpose(width):
+    import solvax
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map
+
+    mesh = Mesh(np.array(jax.devices()[:8]), ("x",))
+    x = jnp.arange(8 * width * 3, dtype=jnp.float32).reshape(8, width, 3) / 100
+    weights = jnp.cos(x)
+
+    def shift(lines, index, valid):
+        return jnp.roll(lines, 1, axis=0) * jnp.where(valid, index + 1, 0)
+
+    mapped = _shard_map(
+        lambda v: solvax.map_slab_lines(shift, v, mesh),
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+    )
+    scale = 1 + jnp.arange(width * 3).reshape(width, 3)
+    result, pullback = jax.vjp(jax.jit(mapped), x)
+    np.testing.assert_allclose(result, jnp.roll(x, 1, 0) * scale, atol=1e-6)
+    np.testing.assert_allclose(pullback(weights)[0], jnp.roll(weights * scale, -1, 0), atol=1e-6)
+    assert all(s.data.shape[0] == 8 // mesh.size for s in result.addressable_shards)
