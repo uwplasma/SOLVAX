@@ -333,7 +333,7 @@ def block_jacobi_from_operator(
         or ``inf`` when a block is not finite. Its ``extraction_error``
         attribute checks each slice against ``apply`` using one independent
         random vector per slice, batched by colour. It reports the maximum
-        entrywise discrepancy divided by the largest absolute input on
+        entrywise discrepancy divided by the larger output magnitude on
         that slice, maximized over slices (infinite if nonfinite).
         The ``colours`` attribute gives the number of colours used.
 
@@ -411,14 +411,15 @@ def block_jacobi_from_operator(
     def extract_error(blocks, v):
         x = jnp.moveaxis(v, block_axis, 0).reshape(nb, m)
         expected = jnp.einsum("kij,kj->ki", blocks, x)
-        scale = jnp.max(jnp.abs(x), axis=1)
+        scale = jnp.max(jnp.abs(expected), axis=1)
 
         def check_colour(c, worst):
             active = colour == c
             probe = jnp.where(active[:, None], x, 0).reshape(nb, *rest)
             out = apply(jnp.moveaxis(probe, 0, block_axis))
             actual = jnp.moveaxis(out, block_axis, 0).reshape(nb, m)
-            err = jnp.max(jnp.abs(actual - expected), axis=1) / scale
+            denom = jnp.maximum(scale, jnp.max(jnp.abs(actual), axis=1))
+            err = jnp.max(jnp.abs(actual - expected), axis=1) / jnp.where(denom > 0, denom, 1)
             return jnp.maximum(worst, jnp.max(jnp.where(active, err, 0)))
 
         return jax.lax.fori_loop(0, ncol, check_colour, jnp.zeros((), scale.dtype))
