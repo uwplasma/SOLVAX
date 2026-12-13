@@ -256,3 +256,15 @@ def test_nonsymmetric_last_axis(inverse):
     p = solvax.block_jacobi_from_operator(apply, x.shape, -1, reach=1, mesh=mesh, inverse=inverse)
     np.testing.assert_allclose(p(x), np.linalg.solve(matrix, x), atol=1e-13)
     np.testing.assert_allclose(p.transpose(x), np.linalg.solve(matrix.T, x), atol=1e-13)
+
+
+def test_wrong_reach_away_from_first_slice():
+    # A distance-two coupling between slices 3 and 5 only corrupts block 3.
+    def operator(v):
+        return (2 * v).at[3].add(v[5])
+
+    pre = solvax.block_jacobi_from_operator(operator, (8, 4), 0, reach=1)
+    assert pre.worst_residual < 1e-12
+    assert pre.extraction_error > 0.1
+    correct = solvax.block_jacobi_from_operator(operator, (8, 4), 0, reach=2)
+    assert correct.extraction_error < 1e-12
