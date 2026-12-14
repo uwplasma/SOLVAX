@@ -152,6 +152,7 @@ from solvax.parallel import (
     axis_inner_product,
     map_independent,
     place,
+    place_by_spec,
     shard_batch,
     slab_mesh,
 )
@@ -457,6 +458,7 @@ __all__ = [
     "available_memory",
     "map_independent",
     "place",
+    "place_by_spec",
     "shard_batch",
     "slab_mesh",
     "additive_preconditioner",

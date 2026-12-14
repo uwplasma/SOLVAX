@@ -527,6 +527,7 @@ shards `chunk_map` over a mesh and gives the `srun` line for multi-node runs.
 | `shard_batch` | Run independent batch shards across devices. |
 | `slab_mesh` | Build a one-axis device mesh for equal slabs. |
 | `place` | Split compatible array leaves over a mesh and replicate the others. |
+| `place_by_spec` | Specify a partition per array and reject incompatible shapes. |
 | `axis_inner_product` | Inner product for Krylov solves inside `shard_map`. |
 
 ### [Operators](https://solvax.readthedocs.io/en/latest/api/operators.html)

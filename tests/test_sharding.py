@@ -514,3 +514,54 @@ def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
     assert host(local_tasks=2) == 400 * mib
     usage.write_text(f"{2000 * mib}\n")
     assert host(local_tasks=2) == 0
+
+
+def test_place_by_spec_preserves_reversed_slab_ownership_and_adjoint():
+    devices = jax.devices()[:4][::-1]
+    mesh = Mesh(np.array(devices), ("z",))
+    field = np.arange(48.0).reshape(2, 3, 8)
+    blocks = np.arange(48.0).reshape(8, 6) + 1
+    specs = (P(None, None, "z"), P("z"), P())
+    x, b, scale = solvax.place_by_spec((field, blocks, 2.0), mesh, specs)
+    assert scale.sharding.is_fully_replicated
+
+    def action(u, weights):
+        planes = jnp.moveaxis(u, 2, 0).reshape(weights.shape)
+        return scale * jnp.sum(planes * weights)
+
+    step = jax.jit(jax.value_and_grad(action), out_shardings=(scale.sharding, x.sharding))
+    value, grad = step(x, b)
+    expected = 2 * blocks.T.reshape(field.shape)
+    np.testing.assert_allclose(value, np.sum(field * expected))
+    np.testing.assert_array_equal(grad, expected)
+    for array, axis in ((x, 2), (b, 0), (grad, 2)):
+        ownership = array.sharding.devices_indices_map(array.shape)
+        for i, device in enumerate(devices):
+            assert ownership[device][axis] == slice(2 * i, 2 * i + 2)
+
+
+def test_place_by_spec_validates_the_whole_tree_before_transfer(monkeypatch):
+    mesh = Mesh(np.array(jax.devices()[:2]), ("z",))
+    data = {"a": np.ones(4), "b": np.ones(3)}
+    monkeypatch.setattr(jax, "device_put", lambda *args, **kwargs: pytest.fail("early transfer"))
+    for specs in (P("z"), {"a": P()}, {"a": P(), "b": None}):
+        with pytest.raises(ValueError, match="tree"):
+            solvax.place_by_spec(data, mesh, specs)
+    for bad in (P("z"), P("missing"), P(None, "z"), "z"):
+        with pytest.raises(ValueError, match=r"\['b'\]"):
+            solvax.place_by_spec(data, mesh, {"a": P("z"), "b": bad})
+    with pytest.raises(ValueError, match="mesh"):
+        solvax.place_by_spec(data, None, {"a": P(), "b": P()})
+    repeated = Mesh(np.array([jax.devices()[0]] * 2), ("z",))
+    with pytest.raises(ValueError, match="distinct"):
+        solvax.place_by_spec(data, repeated, {"a": P("z"), "b": P()})
+
+
+def test_place_by_spec_checks_combined_mesh_axis_size():
+    mesh = Mesh(np.array(jax.devices()[:4]).reshape(2, 2), ("x", "y"))
+    spec = P(("x", "y"))
+    with pytest.raises(ValueError, match="invalid partition"):
+        solvax.place_by_spec(np.arange(6), mesh, spec)
+    out = solvax.place_by_spec(np.arange(8), mesh, spec)
+    assert all(s.data.shape == (2,) for s in out.addressable_shards)
+    np.testing.assert_array_equal(out, np.arange(8))

@@ -392,6 +392,7 @@ def place(tree: Any, mesh: Mesh | None, axis: int) -> Any:
 
     A leaf is split when it has more than ``axis`` dimensions and its size on
     that axis divides by the mesh size; every other leaf is replicated.
+    For mandatory splits or mixed axes use :func:`place_by_spec`.
 
     Args:
         tree: Pytree of arrays.
@@ -413,6 +414,54 @@ def place(tree: Any, mesh: Mesh | None, axis: int) -> Any:
         return jax.device_put(leaf, NamedSharding(mesh, spec))
 
     return jax.tree.map(put, tree)
+
+
+def place_by_spec(tree: Any, mesh: Mesh, specs: Any) -> Any:
+    """Commit each array to its requested partition or raise before transfer.
+
+    Supply a concrete mesh, even for one device, and one PartitionSpec per
+    array. Use an empty PartitionSpec for intentional replication. For example,
+    a field shaped (nx, ny, nz) and blocks shaped (nz, m, m) share z owners::
+
+        from jax.sharding import PartitionSpec as P
+
+        field, blocks, scale = place_by_spec(
+            (field, blocks, scale), mesh, (P(None, None, "z"), P("z"), P())
+        )
+
+    This controls placement at the call site. For a later compiled step,
+    specify ``out_shardings`` on ``jax.jit`` to require an output layout.
+    Inspect each result's ``sharding.devices_indices_map(shape)`` for ownership.
+
+    Args:
+        tree: Pytree of arrays to place.
+        mesh: Concrete mesh of distinct devices.
+        specs: Matching pytree with one PartitionSpec per leaf.
+
+    Returns:
+        Arrays with the requested sharding in the original tree structure.
+    """
+    if not isinstance(mesh, Mesh):
+        raise ValueError("mesh must be a concrete JAX Mesh")
+    if len(set(mesh.devices.flat)) != mesh.devices.size:
+        raise ValueError("mesh devices must be distinct")
+    if jax.tree.structure(tree) != jax.tree.structure(specs):
+        raise ValueError("specs must match the array tree exactly")
+
+    def checked(path, leaf, spec):
+        shape = jnp.shape(leaf)
+        where = jax.tree_util.keystr(path) or "<root>"
+        if not isinstance(spec, P) or len(spec) > len(shape):
+            raise ValueError(f"expected a compatible PartitionSpec at {where} for shape {shape}")
+        try:
+            sharding = NamedSharding(mesh, spec)
+            sharding.shard_shape(shape)
+        except (KeyError, ValueError) as exc:
+            raise ValueError(f"invalid partition at {where} for shape {shape}: {exc}") from exc
+        return sharding
+
+    shardings = jax.tree_util.tree_map_with_path(checked, tree, specs)
+    return jax.device_put(tree, shardings)
 
 
 def axis_inner_product(axis_name: str | tuple[str, ...], weights: Any = None):
