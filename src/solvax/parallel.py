@@ -436,6 +436,18 @@ def map_slab_lines(
     assembles complete lines, and a second restores the original partition.
     No collective is needed inside the transform.
 
+    The enclosing shard map must use the mesh axis on dimension zero in
+    both input and output specs, for example ``P("x")`` on a mesh named
+    ``x``. The local slab carries no global layout information. Splitting
+    a transverse dimension joins unrelated lines. Replication duplicates
+    the line along its length and can produce different values on replicas
+    if replication checks are disabled.
+
+    For a strict call boundary, use the same ``NamedSharding(mesh, P("x"))``
+    for ``jax.jit`` input and output shardings around that map. This rejects
+    committed arrays with incompatible layouts. Host arrays may still be
+    placed automatically.
+
     Args:
         transform: Function of (lines, indices, valid) returning the same shape
             as lines. Columns index flattened transverse coordinates in C order.

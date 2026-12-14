@@ -508,3 +508,37 @@ def test_slab_lines_and_transpose(width):
     np.testing.assert_allclose(result, jnp.roll(x, 1, 0) * scale, atol=1e-6)
     np.testing.assert_allclose(pullback(weights)[0], jnp.roll(weights * scale, -1, 0), atol=1e-6)
     assert all(s.data.shape[0] == 8 // mesh.size for s in result.addressable_shards)
+
+
+def test_slab_prefix_sum_preserves_owners_and_rejects_wrong_committed_layouts():
+    """A prefix sum depends on all preceding slabs, including across rank boundaries."""
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map, map_slab_lines
+
+    mesh = Mesh(np.array(jax.devices()[:8][::-1]), ("x",))
+    layout = NamedSharding(mesh, P("x"))
+    x = np.arange(16 * 8 * 3, dtype=np.float32).reshape(16, 8, 3)
+    weights = (x % 7) - 3
+
+    def prefix(lines, index, valid):
+        return jnp.cumsum(lines, axis=0) * jnp.where(valid, index + 1, 0)
+
+    mapped = _shard_map(
+        lambda v: map_slab_lines(prefix, v, mesh),
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+    )
+    run = jax.jit(mapped, in_shardings=layout, out_shardings=layout)
+    primal = jax.device_put(x, layout)
+    cotangent = jax.device_put(weights, layout)
+    output, pullback = jax.vjp(run, primal)
+    gradient, = pullback(cotangent)
+    scale = 1 + np.arange(24).reshape(8, 3)
+    expected = np.cumsum(x, axis=0) * scale
+    transpose = np.cumsum((weights * scale)[::-1], axis=0)[::-1]
+    for result, reference in ((output, expected), (gradient, transpose)):
+        assert result.sharding.devices_indices_map(x.shape) == layout.devices_indices_map(x.shape)
+        for shard in result.addressable_shards:
+            np.testing.assert_array_equal(shard.data, reference[shard.index])
+
+    for wrong in (P(), P(None, "x")):
+        with pytest.raises(ValueError):
+            run(_shard(mesh, x, wrong))
