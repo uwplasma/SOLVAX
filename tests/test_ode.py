@@ -15,6 +15,7 @@ from solvax import (
     erk_dense,
     erk_integrate,
     erk_step,
+    erk_terminal,
     error_norm,
     step_factor,
 )
@@ -375,3 +376,25 @@ def test_terminal_mixed_parameter_dtype_and_batch_failure():
 def test_terminal_rejects_collapsed_float32_grid(t0, t1, h0):
     with pytest.raises(ValueError, match="interval"):
         ode.erk_terminal(lambda t, y, p: y, jnp.float32(1), (), t0, t1, h0=h0)
+
+
+def test_forced_terminal_state_and_parameter_gradient():
+    def rhs(t, y, p):
+        return -p * y + jnp.sin(t)
+
+    def loss(x):
+        return erk_terminal(rhs, x[:2], x[2], 0.0, 1.0, rtol=1e-10, atol=1e-12).sum()
+
+    def adaptive(x):
+        return erk_integrate(
+            lambda t, y: rhs(t, y, x[2]), x[:2], 0.0, 1.0, rtol=1e-10, atol=1e-12
+        ).y.sum()
+
+    x = jnp.array([1.0, 2.0, 0.7], dtype=jnp.float64)
+    value, grad = jax.jit(jax.value_and_grad(loss))(x)
+    np.testing.assert_allclose(value, adaptive(x), rtol=1e-13)
+    for h in (1e-4, 1e-5):
+        fd = jax.vmap(lambda d, h=h: (adaptive(x + h * d) - adaptive(x - h * d)) / (2 * h))(
+            jnp.eye(3)
+        )
+        np.testing.assert_allclose(grad, fd, rtol=1e-8)

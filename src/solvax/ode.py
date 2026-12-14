@@ -473,6 +473,9 @@ def erk_integrate(
 ) -> ERKSolution:
     """Integrate ``dy/dt = f(t, y)`` from ``t0`` to ``t1`` with PI step control.
 
+    The adaptive while loop supports forward differentiation only. For
+    reverse-mode gradients of a terminal array use :func:`erk_terminal`.
+
     Args:
         f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
         y0: Initial state, an array or pytree of arrays.

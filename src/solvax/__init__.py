@@ -143,6 +143,7 @@ from solvax.ode import (
     erk_dense,
     erk_integrate,
     erk_step,
+    erk_terminal,
     error_norm,
     step_factor,
 )
@@ -543,6 +544,7 @@ __all__ = [
     "erk_dense",
     "erk_integrate",
     "erk_step",
+    "erk_terminal",
     "error_norm",
     "step_factor",
     "__version__",
