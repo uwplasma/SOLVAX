@@ -64,6 +64,13 @@ x, info = op.solve(rhs + op.lift([(0.0, 1.0), None]))   # Dirichlet / Neumann bo
 op2 = op.with_coefficients(conductivity=k_traced, shift=s_traced)   # same structure, no recompile
 ```
 
+For an interface with a different conductance, start from `g = op.conductances()`
+and replace the affected faces. Pass the tuple to `op.apply(x, conductances=g)`
+inside your own linear solve. Each array has the cell shape with one extra entry
+along its axis. The first periodic face supplies both copies of the seam.
+The override applies only to that matrix action. The built-in `solve` and `lift`
+still use the cell conductivity.
+
 $A$ is symmetric positive definite and is solved by `pcg_linear_solve`, preconditioned by
 the separable inverse at the volume-mean $k$ and $s$ fixed when the operator is built
 (one material: one iteration; large contrasts cost more iterations as the mesh refines).
