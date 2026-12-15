@@ -560,7 +560,21 @@ def erk_terminal(
     stages in checkpointed segments of the padded grid. Replay cost depends
     on max_steps. Segments are capped at max_steps. No events or interpolation.
 
-    Returns NaNs on exhaustion or a nonfinite final state.
+    Args:
+        rhs: Right-hand side with arguments time, state and parameters.
+        y0: Initial float32 or float64 state array.
+        params: Differentiable parameters passed to the right-hand side.
+        t0: Initial time.
+        t1: Final time, strictly greater than the initial time.
+        pair: Embedded Runge-Kutta tableau.
+        rtol: Relative error tolerance.
+        atol: Absolute error tolerance.
+        h0: Initial step, or None for one percent of the interval.
+        max_steps: Budget for accepted and rejected attempts together.
+        segment: Maximum number of steps per checkpointed segment.
+
+    Returns:
+        Terminal state, or NaNs on exhaustion or a nonfinite final state.
     """
     if not (
         max_steps > 0
