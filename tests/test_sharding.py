@@ -571,3 +571,25 @@ def test_slab_prefix_sum_preserves_owners_and_rejects_wrong_committed_layouts():
     for wrong in (P(), P(None, "x")):
         with pytest.raises(ValueError):
             run(_shard(mesh, x, wrong))
+
+
+def test_slab_lines_reject_invalid_layout_and_shape_changes():
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map, map_slab_lines
+
+    devices = np.array(jax.devices()[:8])
+    mesh = Mesh(devices, ("x",))
+    grid = Mesh(devices.reshape(2, 4), ("x", "y"))
+
+    def shorten(lines, index, valid):
+        return lines[:-1]
+
+    for layout, shape in ((grid, (8, 3)), (mesh, (8,)), (mesh, (8, 0))):
+        with pytest.raises(ValueError, match="one-axis mesh and nonempty slabs"):
+            map_slab_lines(shorten, jnp.zeros(shape), layout)
+
+    mapped = _shard_map(
+        lambda v: map_slab_lines(shorten, v, mesh),
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+    )
+    with pytest.raises(ValueError, match="preserve the shape"):
+        jax.eval_shape(mapped, jax.ShapeDtypeStruct((16, 3), jnp.float32))
