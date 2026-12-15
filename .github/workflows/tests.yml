@@ -235,7 +235,7 @@ jobs:
             files: >-
               tests/test_documentation_runs.py tests/test_per_chain_windows.py
               tests/test_exact_window_adjoint.py tests/test_smoothers.py tests/test_krylov.py
-              tests/test_precond.py tests/test_mixed_precision.py tests/test_randomized.py
+              tests/test_precond.py tests/test_sharded_block_jacobi.py tests/test_mixed_precision.py tests/test_randomized.py
               tests/test_nonlinear.py tests/test_operators.py tests/test_elliptic.py
               tests/test_transfer.py tests/test_dot_precision.py tests/test_chunk_backends.py
               tests/test_eigen.py tests/test_generalized_eigenpairs.py

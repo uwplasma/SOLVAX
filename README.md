@@ -183,7 +183,7 @@ within an order of magnitude of the limit as unconfirmed.
 | `solvax.splines` | Cubic interpolating splines in Hermite form |
 | `solvax.special` | Carlson elliptic integrals, Bessel J0 and J1, the plasma dispersion function |
 | `solvax.fields` | Magnetic field of a volume current density by batched Biot-Savart sums |
-| `solvax.parallel` | Explicit sharding helpers for independent numerical batches |
+| `solvax.parallel` | Device placement for independent batches and coupled slab solves |
 
 Complex-valued GMRES/GCROT, tridiagonal solves, and fixed-point acceleration
 use Hermitian inner products and real-valued safeguards. GCROT takes one array
@@ -336,6 +336,8 @@ page, which gives the arguments, return values and result fields.
 |---|---|
 | `jacobi` | Point-Jacobi preconditioner. |
 | `block_jacobi` | Block-Jacobi preconditioner from dense diagonal blocks. |
+| `block_jacobi_from_operator` | Probe and factor local diagonal blocks from a matrix-free operator. |
+| `block_jacobi_bytes` | Estimate storage and temporary bytes per device for block Jacobi. |
 | `additive_preconditioner` | Sum of symmetric positive inverse actions. |
 | `additive_tridiagonal_line_preconditioner` | Additive inverse from batched tridiagonal grid-line solves. |
 | `alfven_block` | Exact per-mode inverse of the implicit Alfven wave block. |
@@ -523,6 +525,8 @@ shards `chunk_map` over a mesh and gives the `srun` line for multi-node runs.
 | `available_memory` | Free bytes on a device or the host, the budget for `auto_chunk_size`. |
 | `map_independent` | Host: run independent Python tasks in parallel, keeping order. |
 | `shard_batch` | Run independent batch shards across devices. |
+| `slab_mesh` | Build a one-axis device mesh for equal slabs. |
+| `place` | Split compatible array leaves over a mesh and replicate the others. |
 | `axis_inner_product` | Inner product for Krylov solves inside `shard_map`. |
 
 ### [Operators](https://solvax.readthedocs.io/en/latest/api/operators.html)

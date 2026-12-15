@@ -96,8 +96,12 @@ from typing import Any, NamedTuple
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.scipy.linalg import lu_factor, lu_solve
+from jax.sharding import Mesh, NamedSharding
+from jax.sharding import PartitionSpec as P
 
+from solvax.parallel import _CHECK_KEYWORD, _shard_map, place
 from solvax.refine import as_low_precision
 from solvax.transfer import coarsening_plan, grid_transfer
 from solvax.tridiagonal import (
@@ -172,6 +176,264 @@ def block_jacobi(blocks: jax.Array) -> MatVec:
     n_blocks, m, _ = blocks.shape
     lu, piv = jax.vmap(lu_factor)(blocks)
     return _BlockJacobi(lu, piv, n_blocks, m)
+
+
+class _SlabBlockJacobi(eqx.Module):
+    """Block-Jacobi application on the slices of an array along one axis."""
+
+    blocks: Any
+    shape: tuple[int, ...] = eqx.field(static=True)
+    block_axis: int = eqx.field(static=True)
+    inverse: bool = eqx.field(static=True)
+    mesh: Mesh | None = eqx.field(static=True)
+    worst_residual: float = eqx.field(static=True)
+    finite: bool = eqx.field(static=True)
+    colours: int = eqx.field(static=True)
+    extraction_error: float = eqx.field(static=True)
+
+    def _apply(self, vector: jax.Array, trans: bool) -> jax.Array:
+        nb, axis = self.shape[self.block_axis], self.block_axis
+        x = jnp.moveaxis(jnp.reshape(vector, self.shape), axis, 0).reshape(nb, -1)
+        x = _solve_blocks(self.blocks, x, self.inverse, self.mesh, trans)
+        x = jnp.moveaxis(x.reshape((nb, *np.delete(self.shape, axis))), 0, axis)
+        return x.reshape(vector.shape)
+
+    def __call__(self, vector: jax.Array) -> jax.Array:
+        return self._apply(vector, False)
+
+    def transpose(self, vector: jax.Array) -> jax.Array:
+        """Apply the transpose of the block-diagonal inverse."""
+        return self._apply(vector, True)
+
+
+def _solve_blocks(
+    blocks: Any, x: jax.Array, inverse: bool, mesh: Mesh | None, trans: bool = False
+) -> jax.Array:
+    """Batched block solve, one device per slab group when ``mesh`` is given."""
+
+    def solve(blocks, x):
+        if inverse:
+            return jnp.einsum("kji,kj->ki" if trans else "kij,kj->ki", blocks, x)
+        return jax.vmap(lambda lu, piv, b: lu_solve((lu, piv), b, trans=int(trans)))(*blocks, x)
+
+    if mesh is None:
+        return solve(blocks, x)
+    spec = P(mesh.axis_names[0])
+    return _shard_map(
+        solve, mesh=mesh, in_specs=(spec, spec), out_specs=spec, **{_CHECK_KEYWORD: False}
+    )(blocks, x)
+
+
+def _slice_colours(nb: int, reach: int) -> np.ndarray:
+    """Colours of ``nb`` slices so that same-colour slices are > ``reach`` apart (periodic)."""
+    short = nb % (reach + 1)
+    long_runs = nb - short * (reach + 2)
+    if nb <= reach + 1 or long_runs < 0:
+        return np.arange(nb)
+    runs = [np.arange(reach + 1)] * (long_runs // (reach + 1)) + [np.arange(reach + 2)] * short
+    return np.concatenate(runs)
+
+
+def block_jacobi_bytes(
+    shape: tuple[int, ...],
+    block_axis: int,
+    *,
+    inverse: bool = True,
+    devices: int = 1,
+    columns: int = 256,
+    chunk_bytes: float = 1e9,
+) -> dict[str, float]:
+    """Per-device float64 bytes needed by :func:`block_jacobi_from_operator`.
+
+    Args:
+        shape: Shape of the arrays the operator acts on.
+        block_axis: Axis whose slices are the blocks.
+        inverse: Explicit inverses (``True``) or LU factors with pivots.
+        devices: Devices the blocks are split over.
+        columns: Probes per operator call.
+        chunk_bytes: Limit on the blocks inverted or factored at once.
+
+    Returns:
+        ``blocks`` (stored), ``probe`` (one batch of probe responses),
+        ``workspace`` (raw blocks and one factorization chunk) and ``peak``,
+        their sum. This estimate excludes user operator temporaries and
+        backend-specific workspace.
+    """
+    if not shape or min(shape) < 1 or devices < 1 or columns < 1 or chunk_bytes <= 0:
+        raise ValueError("positive dimensions, device count, columns and chunk_bytes required")
+    nb = shape[block_axis]
+    if nb % devices:
+        raise ValueError(f"{nb} slices do not divide over {devices} devices")
+    m = math.prod(shape) // nb
+    local = nb // devices * m * m * 8
+    stored = local + (0 if inverse else nb // devices * m * 4)
+    probe = min(columns, m) * math.prod(shape) // devices * 8
+    work = local + min(local, max(chunk_bytes, m * m * 8))
+    return {"blocks": stored, "probe": probe, "workspace": work, "peak": stored + probe + work}
+
+
+def block_jacobi_from_operator(
+    apply: MatVec,
+    shape: tuple[int, ...],
+    block_axis: int,
+    *,
+    reach: int,
+    columns: int = 256,
+    mesh: Mesh | None = None,
+    axis_name: str | None = None,
+    inverse: bool = True,
+    chunk_bytes: float = 1e9,
+) -> MatVec:
+    """Block-Jacobi preconditioner probed from a matrix-free operator.
+
+    The blocks are the slices of an array of ``shape`` along ``block_axis``.
+    They are found by applying ``apply`` to unit probes, with one colouring of
+    the slices (Curtis, Powell and Reid, J. Inst. Math. Appl. 13 (1974)
+    117-119). Block ``k`` is read from the response on slice ``k`` only, so
+    slices of one colour need only not couple to each other. The colours
+    run through ``0..reach`` in runs of ``reach + 1`` slices, with
+    ``nb % (reach + 1)`` of the runs one slice longer (an extra colour
+    ``reach + 1``); two slices of one colour are then at least ``reach + 1``
+    apart, including across the seam of a periodic block axis, so the same
+    probing is correct on periodic and non-periodic axes, with ``reach + 1``
+    or ``reach + 2`` colours. Slice counts too small for that rule get one
+    colour per slice. This assumes ``apply`` couples slices ``k`` and ``k'``
+    only within cyclic distance ``reach``. With a ``mesh`` the probes
+    are split along the block axis, each device writes, inverts or factors
+    only its own blocks, and applying the preconditioner never gathers the
+    vector or the blocks (Saad, Iterative Methods for Sparse Linear Systems,
+    2nd ed., SIAM, 2003, ch. 10). See :func:`block_jacobi_bytes` for an
+    estimate of per-device storage.
+
+    For a multi-process mesh, pass the preconditioner as an argument to
+    compiled functions, for example ``jax.jit(lambda p, x: p(x))(pre, x)``.
+    JAX cannot capture arrays on other processes as constants.
+
+    Args:
+        apply: Linear map from an array of ``shape`` to an array of ``shape``;
+            it is called through ``jax.vmap`` on batches of ``columns`` probes.
+        shape: Shape of the arrays ``apply`` acts on.
+        block_axis: Axis whose slices are the blocks. Within a block, rows and
+            columns follow C order of the remaining axes.
+        reach: Largest cyclic distance at which ``apply`` couples slices.
+        columns: Probes applied per call, which bounds probe memory.
+        mesh: One-axis mesh (see :func:`solvax.slab_mesh`) that splits the
+            blocks; ``None`` runs on one device.
+        axis_name: Mesh axis to use; defaults to the first one.
+        inverse: Store explicit block inverses; otherwise store LU factors.
+        chunk_bytes: Limit on the blocks inverted or factored at once on one
+            device.
+
+    Returns:
+        A callable acting on an array of ``shape`` or a flat vector, with a
+        ``transpose`` method for the transposed solve. Its ``finite``
+        attribute is ``True`` when every block and the solve residual are finite. Its
+        ``worst_residual`` attribute is the largest relative residual
+        ``|A_k solve_k(b) - b| / |b|`` over the blocks for one random ``b``,
+        or ``inf`` when a block is not finite. Its ``extraction_error``
+        attribute compares ``apply`` on a random vector supported on the
+        first slice with the action of the extracted blocks there
+        (largest error relative to the largest entry; ``inf`` if not finite),
+        which checks the extraction itself. Its ``colours`` attribute is the
+        number of colours used.
+
+    Raises:
+        ValueError: If the slice count does not divide by the mesh size.
+    """
+    shape = tuple(shape)
+    if not shape or min(shape) < 1 or reach < 0 or columns < 1 or chunk_bytes <= 0:
+        raise ValueError(
+            "positive dimensions, columns and chunk_bytes and nonnegative reach required"
+        )
+    nb = shape[block_axis]
+    block_axis %= len(shape)
+    m = math.prod(shape) // nb
+    rest = tuple(int(n) for n in np.delete(shape, block_axis))
+    colour = jnp.asarray(_slice_colours(nb, reach))
+    ncol = int(colour.max()) + 1
+    if mesh is not None and (
+        len(mesh.axis_names) != 1 or axis_name not in (None, mesh.axis_names[0])
+    ):
+        raise ValueError("expected a one-axis mesh matching axis_name")
+    name = mesh.axis_names[0] if mesh is not None else None
+    spec = P(name)
+    if mesh is not None and nb % mesh.shape[name]:
+        raise ValueError(f"{nb} slices do not divide over {mesh.shape[name]} devices")
+    local = nb // (1 if mesh is None else mesh.shape[name])
+    check = {_CHECK_KEYWORD: False}
+
+    def per_device(function, in_specs, out_specs):
+        if mesh is None:
+            return function
+        return _shard_map(function, mesh=mesh, in_specs=in_specs, out_specs=out_specs, **check)
+
+    def slices():  # global indices of the slices this device holds
+        first = 0 if mesh is None else jax.lax.axis_index(name) * local
+        return first + jnp.arange(local)
+
+    width = min(columns, m)
+
+    def write(blocks, response, c, j0):
+        keep = (colour[slices()] == c)[:, None, None]
+        new = jnp.swapaxes(response, 0, 1).swapaxes(1, 2)
+        old = jax.lax.dynamic_slice_in_dim(blocks, j0, width, axis=2)
+        return jax.lax.dynamic_update_slice_in_dim(blocks, jnp.where(keep, new, old), j0, axis=2)
+
+    update = per_device(write, (spec, P(None, name), P(), P()), spec)
+
+    def assemble(blocks, c, j0):
+        # Keep the offset and colour dynamic so the same executable fills every batch.
+        j = jnp.arange(m)[None, None, :]
+        unit = (colour[None, :, None] == c) & (j == j0 + jnp.arange(width)[:, None, None])
+        batch = jnp.moveaxis(unit.reshape((width, nb, *rest)), 1, block_axis + 1).astype(dtype)
+        if mesh is not None:
+            partition = NamedSharding(mesh, P(*[None] * (block_axis + 1), name))
+            batch = jax.lax.with_sharding_constraint(batch, partition)
+        out = jax.vmap(apply)(batch)
+        response = jnp.moveaxis(out, block_axis + 1, 1).reshape(width, nb, m)
+        return update(blocks, response, c, j0)
+
+    def factor(b):  # bounded chunks: lax.map vmaps over batch_size blocks at a time
+        size = max(1, int(chunk_bytes // (m * m * b.dtype.itemsize)))
+        one = jnp.linalg.inv if inverse else lu_factor
+        return jax.lax.map(one, b, batch_size=min(size, local))
+
+    dtype = jnp.result_type(float)
+    dtype = jax.eval_shape(jax.vmap(apply), jax.ShapeDtypeStruct((1, *shape), dtype)).dtype
+    blocks = jax.jit(per_device(lambda: jnp.zeros((local, m, m), dtype), (), spec))()
+    fill = jax.jit(assemble, donate_argnums=(0,))
+    for c in range(ncol):
+        for j0 in range(0, m, width):
+            # The last batch may overlap the previous one.
+            blocks = fill(blocks, c, min(j0, m - width))
+    finite = bool(jnp.all(jnp.isfinite(blocks)))
+
+    def extract_error(blocks, v):
+        v2 = jnp.moveaxis(v, block_axis, 0).reshape(nb, m)
+        out = jax.jit(apply)(v)
+        out = jnp.moveaxis(out, block_axis, 0).reshape(nb, m)
+        diff = jnp.abs(out - jnp.einsum("kij,kj->ki", blocks, v2))
+        return jnp.max(diff[0]) / jnp.max(jnp.abs(v2[0]))
+
+    rng = np.random.default_rng(1)
+    on0 = np.zeros((nb, m))
+    on0[0] = rng.standard_normal(m)
+    v0 = np.moveaxis(on0.astype(dtype).reshape((nb, *rest)), 0, block_axis)
+    error = float(jax.jit(extract_error)(blocks, place(v0, mesh, block_axis)))
+    stored = jax.jit(per_device(factor, spec, spec if inverse else (spec, spec)))(blocks)
+    rhs = place(np.random.default_rng(0).standard_normal((nb, m)).astype(dtype), mesh, 0)
+    solved = _solve_blocks(stored, rhs, inverse, mesh)
+
+    def residual(b, x, y):
+        r = jnp.einsum("kij,kj->ki", b, x) - y
+        worst = jnp.max(jnp.linalg.norm(r, axis=1) / jnp.linalg.norm(y, axis=1))
+        return jax.lax.pmax(worst, name) if mesh is not None else worst
+
+    worst = float(jax.jit(per_device(residual, (spec,) * 3, P()))(blocks, solved, rhs))
+    finite = finite and math.isfinite(worst)
+    worst = worst if finite else float("inf")
+    error = error if np.isfinite(error) else float("inf")
+    return _SlabBlockJacobi(stored, shape, block_axis, inverse, mesh, worst, finite, ncol, error)
 
 
 def coarse_operator(solve: MatVec) -> MatVec:
