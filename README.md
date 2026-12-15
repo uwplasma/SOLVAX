@@ -293,7 +293,7 @@ page, which gives the arguments, return values and result fields.
 | `FastDiagonal` | Fast-diagonalization solver of a separable shifted Laplacian. |
 | `fast_diagonal_schur` | Fast-diagonalization multiplier of a constraint-stage Schur complement. |
 | `FastDiagonalSchur` | Schur-complement multiplier from `fast_diagonal_schur`. |
-| `flux_form_operator` | Build a variable-coefficient flux-form diffusion operator. |
+| `flux_form_operator` | Build a diffusion operator with optional face conductances for a single matrix action. |
 | `FluxFormOperator` | Flux-form operator with its separable preconditioner. |
 | `SpdSolveInfo` | Status of a symmetric positive-definite solve. |
 
