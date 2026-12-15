@@ -12,6 +12,7 @@ Soderlind, *Digital filters in adaptive time-stepping*, ACM TOMS 29 (2003).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -472,6 +473,9 @@ def erk_integrate(
 ) -> ERKSolution:
     """Integrate ``dy/dt = f(t, y)`` from ``t0`` to ``t1`` with PI step control.
 
+    The adaptive while loop supports forward differentiation only. For
+    reverse-mode gradients of a terminal array use :func:`erk_terminal`.
+
     Args:
         f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
         y0: Initial state, an array or pytree of arrays.
@@ -488,6 +492,10 @@ def erk_integrate(
         :class:`ERKSolution` with the final state, time reached and step counters.
     """
 
+    return _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, False)[0]
+
+
+def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, record):
     controller = PIController() if controller is None else controller
 
     dtype = jnp.result_type(*jax.tree.leaves(y0), jnp.float32)
@@ -501,12 +509,15 @@ def erk_integrate(
         return (s[1] < t1a) & (s[4] + s[5] < max_steps)
 
     def body(s: tuple[Any, ...]) -> tuple[Any, ...]:
-        y, t, h, err_prev, nacc, nrej, k1 = s
+        y, t, h, err_prev, nacc, nrej, k1, tape = s
         last = h >= t1a - t
         h = jnp.where(last, t1a - t, h)
         y_new, err, k_last = erk_step(f, t, y, h, pair, k1=k1 if pair.fsal else None)
         en = error_norm(err, y, y_new, rtol, atol)
         ok = en <= 1.0
+        if record:
+            # Reject a trial that changes the state without advancing time.
+            ok = ok & (last | (t + h > t))
         fac = step_factor(controller, en, jnp.where(ok, err_prev, 1.0), pair.embedded_order)
 
         def pick(new: Any, old: Any) -> Any:
@@ -520,12 +531,129 @@ def erk_integrate(
             nacc + ok,
             nrej + (~ok),
             pick(k_last, k1),
+            tape.at[nacc].set(jnp.stack((t, h))) if record else None,
         )
 
     k_init = f(t0a, y0)
     state = (y0, t0a, h_init, jnp.asarray(1.0, real), jnp.int32(0), jnp.int32(0), k_init)
-    y, t, _h, _e, nacc, nrej, _k = jax.lax.while_loop(cond, body, state)
-    return ERKSolution(y, t, nacc, nrej, (nacc + nrej) * cost + 1)
+    tape = jnp.zeros((max_steps, 2), real) if record else None
+    y, t, _h, _e, nacc, nrej, _k, tape = jax.lax.while_loop(cond, body, (*state, tape))
+    return ERKSolution(y, t, nacc, nrej, (nacc + nrej) * cost + 1), tape
+
+
+def erk_terminal(
+    rhs: Callable,
+    y0: jax.Array,
+    params: Any,
+    t0: float,
+    t1: float,
+    *,
+    pair: ERKPair = DOPRI5_4,
+    rtol: float = 1e-6,
+    atol: float = 1e-9,
+    h0: float | None = None,
+    max_steps: int = 512,
+    segment: int = 16,
+) -> jax.Array:
+    """Differentiate a terminal state on the accepted adaptive grid.
+
+    Pass all differentiable parameters explicitly in ``rhs(t, y, params)``.
+    The time interval and solver settings are static. Forward and reverse
+    derivatives hold the accepted times and step sizes fixed. Only first
+    derivatives are supported. Replay recomputes stages in checkpointed
+    segments of the padded grid. Its cost depends on max_steps. Segments
+    are capped at max_steps. No events or interpolation.
+
+    Args:
+        rhs: Right-hand side with arguments time, state and parameters.
+        y0: Initial float32 or float64 state array.
+        params: Differentiable parameters passed to the right-hand side.
+        t0: Initial time.
+        t1: Final time, strictly greater than the initial time.
+        pair: Embedded Runge-Kutta tableau.
+        rtol: Relative error tolerance.
+        atol: Absolute error tolerance.
+        h0: Initial step, or None for one percent of the interval.
+        max_steps: Budget for accepted and rejected attempts together.
+        segment: Maximum number of steps per checkpointed segment.
+
+    Returns:
+        Terminal state, or NaNs on exhaustion or a nonfinite final state.
+    """
+    if not (
+        max_steps > 0
+        and segment > 0
+        and t1 > t0
+        and rtol >= 0
+        and atol > 0
+        and (h0 is None or h0 > 0)
+        and all(map(math.isfinite, (t0, t1, rtol, atol, h0 or 0)))
+    ):
+        raise ValueError("invalid interval, step limit, segment or tolerances")
+    if y0.dtype not in (jnp.float32, jnp.float64):
+        raise TypeError("expected a float32 or float64 state array")
+
+    # The solver stores time in the state precision, even for Python inputs.
+    cast = y0.dtype.type
+    step = h0 if h0 is not None else 1e-2 * (t1 - t0)
+    if max(abs(t0), abs(t1), step) > jnp.finfo(y0.dtype).max or not (
+        cast(t1) > cast(t0)
+        and cast(step) > 0
+        and (step >= t1 - t0 or cast(t0) + cast(step) > cast(t0))
+    ):
+        raise ValueError("interval or initial step is not representable in state precision")
+    segment = min(segment, max_steps)
+
+    def record(y, p):
+        sol, tape = _integrate(
+            lambda t, v: rhs(t, v, p), y, t0, t1, pair, rtol, atol, h0, max_steps, None, True
+        )
+        valid = (
+            (sol.steps > 0) & (sol.t == jnp.asarray(t1, sol.t.dtype)) & jnp.all(jnp.isfinite(sol.y))
+        )
+        return jnp.where(valid, sol.y, jnp.nan), tape, sol.steps, valid
+
+    def replay(y, p, tape, count):
+        def step(v, row):
+            t, h = row
+            t = jnp.where(h > 0, t, jnp.asarray(t1, t.dtype))
+
+            def advance(x):
+                return erk_step(lambda s, z: rhs(s, z, p), t, x, h, pair)[0]
+
+            return jnp.where(h > 0, advance(v), v), None
+
+        @jax.checkpoint
+        def chunk(v, rows):
+            return jax.lax.scan(step, v, rows)
+
+        # Rejected steps overwrite the next free slot. Ignore any trailing trial.
+        rows = jnp.where(jnp.arange(max_steps)[:, None] < count, tape, 0)
+        rows = jnp.pad(rows, ((0, -max_steps % segment), (0, 0)))
+        return jax.lax.scan(chunk, y, rows.reshape(-1, segment, 2))[0]
+
+    @jax.custom_jvp
+    def solve(y, p):
+        return record(y, p)[0]
+
+    @solve.defjvp
+    def tangent(primals, tangents):
+        value, tape, count, valid = record(*primals)
+        _, dy = jax.jvp(
+            lambda y, p: replay(y, p, jax.lax.stop_gradient(tape), count), primals, tangents
+        )
+        # A rejected first step leaves replay independent of params. Explicitly
+        # invalidate those cotangents too, including parameters unused by rhs.
+        # Select the coefficient before multiplying. Under vmap both
+        # branches of a conditional may run, including its transpose.
+        invalid = sum(
+            jnp.sum(jnp.real(d) * jnp.where(valid, 0.0, jnp.nan)).astype(value.dtype)
+            for d in jax.tree.leaves(tangents)
+            if getattr(d, "dtype", None) != jax.dtypes.float0
+        )
+        return value, dy + invalid
+
+    return solve(y0, params)
 
 
 __all__ = [
@@ -540,6 +668,7 @@ __all__ = [
     "erk_integrate",
     "erk_dense",
     "erk_step",
+    "erk_terminal",
     "error_norm",
     "step_factor",
 ]

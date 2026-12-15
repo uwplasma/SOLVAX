@@ -15,6 +15,7 @@ from solvax import (
     erk_dense,
     erk_integrate,
     erk_step,
+    erk_terminal,
     error_norm,
     step_factor,
 )
@@ -311,3 +312,113 @@ def test_dopri8_rolled_fsal_reuses_unprojected_endpoint_derivative():
         rtol=0.0,
         atol=1e-15,
     )
+
+
+@pytest.mark.parametrize("pair", [DOPRI5_4, ode.DOPRI8_7])
+def test_terminal_replay(pair):
+    def rhs(t, y, rate):
+        return -rate * y
+
+    def solve(x, limit=127):
+        return ode.erk_terminal(
+            rhs,
+            x[:1],
+            x[1],
+            0.0,
+            2.0,
+            h0=2.0,
+            pair=pair,
+            rtol=1e-9,
+            atol=1e-9,
+            max_steps=limit,
+            segment=7,
+        )[0]
+
+    x = jnp.array([1.5, 1.2], dtype=jnp.float64)
+    ref = erk_integrate(
+        lambda t, y: rhs(t, y, x[1]), x[:1], 0.0, 2.0, pair=pair, h0=2.0, rtol=1e-9, atol=1e-9
+    )
+    assert ref.rejected > 0
+    y, g = jax.jit(jax.value_and_grad(solve))(x)
+    np.testing.assert_allclose(y, ref.y[0], atol=1e-13)
+    expected = np.exp(-2.4) * np.array([1.0, -3.0])
+    np.testing.assert_allclose(g, expected, atol=2e-8)
+    np.testing.assert_allclose(jax.jacfwd(solve)(x), expected, atol=2e-8)
+    bad, grad = jax.value_and_grad(lambda z: solve(z, 1))(x)
+    assert jnp.isnan(bad) and jnp.all(jnp.isnan(grad))
+
+    batch = jnp.stack([x, x])
+    grad_batch = jax.grad(lambda points: jax.vmap(solve)(points).sum())(batch)
+    np.testing.assert_allclose(grad_batch, np.stack([expected, expected]), atol=2e-8)
+
+
+def test_terminal_mixed_parameter_dtype_and_batch_failure():
+    def terminal(rate):
+        return ode.erk_terminal(
+            lambda t, y, p: -p.astype(y.dtype) * y,
+            jnp.float32(1),
+            rate,
+            0.0,
+            np.float64(0.1),
+            h0=0.1,
+            max_steps=1,
+        )
+
+    values, gradients = jax.vmap(jax.value_and_grad(terminal))(jnp.array([0.0, 100.0], jnp.float64))
+    assert values[0] == 1
+    np.testing.assert_allclose(gradients[0], -0.1, atol=1e-6)
+    assert jnp.isnan(values[1]) and jnp.isnan(gradients[1])
+    with pytest.raises(TypeError, match="float32 or float64"):
+        ode.erk_terminal(lambda t, y, p: y, jnp.float16(1), (), 0.0, 1.0)
+
+
+@pytest.mark.parametrize("t0,t1,h0", [(1e8, 1e8 + 1, None), (0.0, 1.0, 1e-60)])
+def test_terminal_rejects_collapsed_float32_grid(t0, t1, h0):
+    with pytest.raises(ValueError, match="interval"):
+        ode.erk_terminal(lambda t, y, p: y, jnp.float32(1), (), t0, t1, h0=h0)
+
+
+def test_forced_terminal_state_and_parameter_gradient():
+    def rhs(t, y, p):
+        return -p * y + jnp.sin(t)
+
+    def loss(x):
+        return erk_terminal(rhs, x[:2], x[2], 0.0, 1.0, rtol=1e-10, atol=1e-12).sum()
+
+    def adaptive(x):
+        return erk_integrate(
+            lambda t, y: rhs(t, y, x[2]), x[:2], 0.0, 1.0, rtol=1e-10, atol=1e-12
+        ).y.sum()
+
+    x = jnp.array([1.0, 2.0, 0.7], dtype=jnp.float64)
+    value, grad = jax.jit(jax.value_and_grad(loss))(x)
+    np.testing.assert_allclose(value, adaptive(x), rtol=1e-13)
+    for h in (1e-4, 1e-5):
+        fd = jax.vmap(lambda d, h=h: (adaptive(x + h * d) - adaptive(x - h * d)) / (2 * h))(
+            jnp.eye(3)
+        )
+        np.testing.assert_allclose(grad, fd, rtol=1e-8)
+
+
+def test_terminal_python_scalar_tangent():
+    def solve(a):
+        return erk_terminal(
+            lambda t, y, p: -p * y,
+            jnp.array([1.2]),
+            a,
+            0.0,
+            1.0,
+            rtol=1e-9,
+            atol=1e-10,
+            max_steps=64,
+        )[0]
+
+    a = jnp.array(1.3, dtype=jnp.float64)
+    value, tangent = jax.jvp(solve, (a,), (1.0,))
+    fd = (solve(a + 1e-4) - solve(a - 1e-4)) / 2e-4
+    np.testing.assert_allclose(tangent, [-value, fd, jax.grad(solve)(a)], rtol=1e-7)
+
+
+def test_terminal_rejects_stalled_initial_time():
+    with pytest.raises(ValueError, match="interval"):
+        erk_terminal(lambda t, y, p: y, jnp.float32(1), (), 1e6, 1e6 + 0.25)
