@@ -457,13 +457,24 @@ def test_coefficients_of_a_batch_of_mixed_splines_under_vmap():
 
 def test_coefficient_gradients_and_joint_evaluation():
     y = np.sin(X)
-    loss = lambda y: jnp.sum(cubic_spline_coefficients(cubic_spline(X, y)) ** 2)  # noqa: E731
-    v, eps = RNG.normal(size=X.size), 1e-6
+    def coefficients(values):
+        return cubic_spline_coefficients(cubic_spline(X, values))
+
+    def loss(values):
+        return jnp.sum(coefficients(values) ** 2)
+
+    # The coefficient map C is linear in the data. Check all components
+    # against 2 C.T C y, including directions prone to cancellation.
+    gradient = jax.grad(loss)(y)
+    columns = jax.vmap(coefficients)(np.eye(X.size)).reshape(X.size, -1)
+    exact = 2 * columns @ coefficients(y).ravel()
+    np.testing.assert_allclose(gradient, exact, rtol=1e-9, atol=1e-9)
+    # Centered differences are exact for this quadratic in exact arithmetic.
+    # A larger step reduces roundoff on the closely spaced knots.
+    v, eps = RNG.normal(size=X.size), 1e-4
     fd = (loss(y + eps * v) - loss(y - eps * v)) / (2 * eps)
-    np.testing.assert_allclose(np.vdot(jax.grad(loss)(y), v), fd, rtol=1e-6)
-    batched = jax.vmap(lambda y: cubic_spline_coefficients(cubic_spline(X, y)))(
-        np.stack([y, 2 * y])
-    )
+    np.testing.assert_allclose(np.vdot(gradient, v), fd, rtol=1e-6)
+    batched = jax.vmap(coefficients)(np.stack([y, 2 * y]))
     np.testing.assert_allclose(batched[1], 2 * batched[0], atol=1e-12)
     spline = cubic_spline(X, RNG.normal(size=(X.size, 3)), bc="periodic")
     joint = cubic_spline_evaluate(spline, P, derivative=(0, 1, 2))  # eager: same operations
