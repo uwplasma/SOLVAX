@@ -167,6 +167,10 @@ budget = sx.available_memory(jax.devices()[0])
 chunk = sx.auto_chunk_size(4096, 8 * 4096, max_memory_bytes=budget, element_bytes=1)
 ```
 
+When multiple processes on a node size work from host memory, pass the number
+of local processes as `sx.available_memory(local_tasks=local_process_count)`.
+Each process gets a share of the node's available memory, capped by its own limits.
+
 ## General chunked mapping
 
 ```python
