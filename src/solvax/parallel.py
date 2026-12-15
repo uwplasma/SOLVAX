@@ -8,6 +8,7 @@ import os
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
+from operator import index
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -76,8 +77,8 @@ def available_cpus() -> int:
     return max(min(limit for limit in limits if limit is not None), 1)
 
 
-def _cgroup_memory_room() -> int | None:
-    """Smallest ``limit - usage`` over this process's memory cgroup and its parents."""
+def _cgroup_memory_room(local_tasks: int) -> int | None:
+    """Smallest per-task headroom across this process's cgroup and its parents."""
     try:
         lines = Path(_PROC, "self", "cgroup").read_text().splitlines()
     except OSError:
@@ -98,12 +99,19 @@ def _cgroup_memory_room() -> int | None:
                 limit, used = (int((base.joinpath(*parts[:depth]) / f).read_text()) for f in names)
             except (OSError, ValueError):
                 continue
-            rooms.append(limit - used)
+            # Slurm places task_N below step_N (sometimes with an intervening user group).
+            name = parts[depth - 1] if depth else ""
+            own = (
+                name.startswith("task_")
+                and name[5:].isdecimal()
+                and any(part.startswith("step_") for part in parts[:depth])
+            )
+            rooms.append((limit - used) // (1 if own else local_tasks))
     return max(min(rooms), 0) if rooms else None
 
 
-def _host_memory() -> int | None:
-    """Free host bytes: the smallest of the limits that apply to this process."""
+def _host_memory(local_tasks: int) -> int | None:
+    """Free host bytes after sharing node-wide limits among local tasks."""
     free = None
     try:
         for line in Path(_PROC, "meminfo").read_text().splitlines():
@@ -121,6 +129,7 @@ def _host_memory() -> int | None:
         resident = pages * os.sysconf("SC_PAGE_SIZE")
     except (OSError, ValueError, IndexError):
         resident = 0
+    shared_rooms = [free]
     totals = []
     try:
         import resource
@@ -134,37 +143,56 @@ def _host_memory() -> int | None:
     node = os.environ.get("SLURM_MEM_PER_NODE", "")
     per_cpu = os.environ.get("SLURM_MEM_PER_CPU", "")
     if node.isdecimal() and int(node) > 0:  # megabytes
-        totals.append(int(node) * 2**20)
+        shared_rooms.append(max(int(node) * 2**20 - resident, 0))
     elif per_cpu.isdecimal() and int(per_cpu) > 0:
-        totals.append(int(per_cpu) * 2**20 * available_cpus())
-    rooms = [free, _cgroup_memory_room(), *(max(t - resident, 0) for t in totals)]
-    known = [room for room in rooms if room is not None]
-    return min(known) if known else None
+        cpus = available_cpus()
+        per_task = os.environ.get("SLURM_CPUS_PER_TASK", "")
+        if local_tasks > 1 and not (per_task.isdecimal() and int(per_task) > 0):
+            # Affinity and the cgroup quota can cover the whole allocation.
+            node_cpus = os.environ.get("SLURM_CPUS_ON_NODE", "")
+            shared_cpus = int(node_cpus) if node_cpus.isdecimal() and int(node_cpus) > 0 else cpus
+            cpus = min(cpus, max(shared_cpus // local_tasks, 1))
+        totals.append(int(per_cpu) * 2**20 * cpus)
+    rooms = [room // local_tasks for room in shared_rooms if room is not None]
+    if (cgroup := _cgroup_memory_room(local_tasks)) is not None:
+        rooms.append(cgroup)
+    rooms.extend(max(total - resident, 0) for total in totals)
+    return min(rooms) if rooms else None
 
 
-def available_memory(device: Any = None) -> int | None:
+def available_memory(device: Any = None, *, local_tasks: int = 1) -> int | None:
     """Free bytes on ``device``, or ``None`` when nothing trustworthy is measurable.
 
     An accelerator reports ``bytes_limit - bytes_in_use`` from ``memory_stats()``,
-    and ``None`` if that fails. The host (``device`` ``None`` or a CPU) reports
-    the smallest of ``MemAvailable`` (``/proc/meminfo``, or ``psutil`` where that
-    file does not exist), the room left in this process's memory cgroup and its
-    parents (v1 or v2), and, less this process's resident size, finite
-    ``RLIMIT_AS``/``RLIMIT_RSS`` and the Slurm allocation (``SLURM_MEM_PER_NODE``,
-    or ``SLURM_MEM_PER_CPU`` times :func:`available_cpus`). The Slurm and rlimit
-    values are an upper bound when other processes share the allocation.
-    ``device=None`` means the host even when ``jax.default_device`` pins a GPU.
-    Memory another process holds on the same accelerator is not seen. Pass the
-    result to :func:`solvax.auto_chunk_size` as ``max_memory_bytes``.
+    and ``None`` if that fails. These stats cover the current process's allocator.
+    The host (``device`` ``None`` or a CPU) divides shared headroom by ``local_tasks``.
+    This includes ``MemAvailable`` (with ``psutil`` as a fallback), shared cgroup limits
+    (excluding Slurm task groups), and ``SLURM_MEM_PER_NODE`` less this process's resident size.
+    It takes the smallest of those shares and the process limits, which are
+    finite ``RLIMIT_AS``/``RLIMIT_RSS`` and, when there is no Slurm per-node limit,
+    ``SLURM_MEM_PER_CPU`` times :func:`available_cpus`, each less resident size.
+    With multiple local tasks and no ``SLURM_CPUS_PER_TASK``, the CPU count is
+    capped at a share of ``SLURM_CPUS_ON_NODE`` (or the visible CPUs), at least one.
+
+    Pass the result to :func:`solvax.auto_chunk_size` as ``max_memory_bytes``.
 
     Args:
-        device: a ``jax.Device``, or ``None`` for the host.
+        device: a ``jax.Device``, or ``None`` for the host regardless of JAX's
+            default device.
+        local_tasks: number of cooperating processes on this host, including
+            this one. Only used for host memory.
 
     Returns:
         Free bytes, or ``None``.
+
+    Raises:
+        ValueError: If ``local_tasks`` is less than one for host memory.
     """
     if device is None or getattr(device, "platform", "cpu") == "cpu":
-        return _host_memory()
+        local_tasks = index(local_tasks)
+        if local_tasks < 1:
+            raise ValueError("local_tasks must be positive")
+        return _host_memory(local_tasks)
     try:
         stats = device.memory_stats() or {}
     except Exception:  # a backend without memory statistics

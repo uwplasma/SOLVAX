@@ -436,7 +436,7 @@ def test_adjoint_stays_in_the_primal_communication_class(solver):
     assert reverse <= 3 * forward  # primal + one transposed solve, same class
 
 
-def test_available_memory_reads_the_device_or_the_host(monkeypatch, tmp_path):
+def test_available_memory_reads_the_device_or_the_host():
     class Gpu:
         platform = "gpu"
 
@@ -444,12 +444,13 @@ def test_available_memory_reads_the_device_or_the_host(monkeypatch, tmp_path):
             return {"bytes_limit": 10, "bytes_in_use": 4}
 
     assert solvax.parallel.available_memory(Gpu()) == 6
+    assert solvax.parallel.available_memory(Gpu(), local_tasks=4) == 6
     Gpu.memory_stats = lambda self: {}
     assert solvax.parallel.available_memory(Gpu()) is None
     Gpu.memory_stats = lambda self: 1 / 0
     assert solvax.parallel.available_memory(Gpu()) is None
     memory = solvax.parallel.available_memory()
-    assert memory is None or memory > 0
+    assert memory is None or memory >= 0
 
 
 def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
@@ -458,30 +459,58 @@ def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
     mib = 2**20
     proc, root = tmp_path / "proc", tmp_path / "cgroup"
     (proc / "self").mkdir(parents=True)
-    (proc / "meminfo").write_text(f"MemTotal: 1 kB\nMemAvailable: {4000 * 1024} kB\n")
+    meminfo = proc / "meminfo"
+    meminfo.write_text("MemTotal: 1 kB\n")
     (proc / "self" / "statm").write_text(f"0 {mib // os.sysconf('SC_PAGE_SIZE')} 0\n")
     monkeypatch.setattr(solvax.parallel, "_PROC", str(proc))
     monkeypatch.setattr(solvax.parallel, "_CGROUP_ROOT", str(root))
     monkeypatch.setattr(resource, "getrlimit", lambda _: (resource.RLIM_INFINITY,) * 2)
-    for name in ("SLURM_MEM_PER_NODE", "SLURM_MEM_PER_CPU"):
+    for name in (
+        "SLURM_MEM_PER_NODE", "SLURM_MEM_PER_CPU", "SLURM_CPUS_ON_NODE", "SLURM_CPUS_PER_TASK"
+    ):
         monkeypatch.delenv(name, raising=False)
     host = solvax.parallel.available_memory
+    assert host(local_tasks=3) is None
+    with pytest.raises(ValueError, match="local_tasks must be positive"):
+        host(local_tasks=0)
+    meminfo.write_text(f"MemAvailable: {4000 * 1024} kB\n")
     assert host() == 4000 * mib  # MemAvailable alone
+    assert host(local_tasks=3) == 4000 * mib // 3
     (proc / "self" / "cgroup").write_text("0::/job/step\n")
     (root / "job" / "step").mkdir(parents=True)
     (root / "job" / "step" / "memory.max").write_text("max\n")  # unlimited leaf
     (root / "job" / "memory.max").write_text(f"{3000 * mib}\n")
     (root / "job" / "memory.current").write_text(f"{500 * mib}\n")
     assert host() == 2500 * mib  # the job's cgroup v2 room
+    assert host(local_tasks=2) == 1250 * mib
+    task = root / "job" / "step_0" / "user" / "task_1"
+    task.mkdir(parents=True)
+    (proc / "self" / "cgroup").write_text("0::/job/step_0/user/task_1\n")
+    (task / "memory.max").write_text(f"{1100 * mib}\n")
+    (task / "memory.current").write_text(f"{100 * mib}\n")
+    assert host(local_tasks=2) == 1000 * mib  # task headroom already belongs to one rank
+    assert host(local_tasks=4) == 625 * mib  # the shared parent now binds
     (proc / "self" / "cgroup").write_text("4:cpu,memory:/job\n")
     (root / "memory" / "job").mkdir(parents=True)
     (root / "memory" / "job" / "memory.limit_in_bytes").write_text(f"{2000 * mib}\n")
-    (root / "memory" / "job" / "memory.usage_in_bytes").write_text(f"{100 * mib}\n")
+    usage = root / "memory" / "job" / "memory.usage_in_bytes"
+    usage.write_text(f"{100 * mib}\n")
     assert host() == 1900 * mib  # cgroup v1
+    assert host(local_tasks=2) == 950 * mib
     monkeypatch.setattr(solvax.parallel, "available_cpus", lambda: 4)
     monkeypatch.setenv("SLURM_MEM_PER_CPU", "400")
     assert host() == 1599 * mib  # 4 x 400 MiB less this process's 1 MiB
+    assert host(local_tasks=2) == 799 * mib  # two CPUs per task when unbound
+    monkeypatch.setenv("SLURM_CPUS_ON_NODE", "2")
+    assert host(local_tasks=2) == 399 * mib
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "4")
+    monkeypatch.setenv("SLURM_MEM_PER_CPU", "200")
+    assert host(local_tasks=2) == 799 * mib  # per-task allocation is already scoped
     monkeypatch.setenv("SLURM_MEM_PER_NODE", "1000")
     assert host() == 999 * mib
-    monkeypatch.setattr(resource, "getrlimit", lambda _: (801 * mib, resource.RLIM_INFINITY))
-    assert host() == 800 * mib
+    assert host(local_tasks=2) == 999 * mib // 2
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (401 * mib, resource.RLIM_INFINITY))
+    assert host() == 400 * mib
+    assert host(local_tasks=2) == 400 * mib
+    usage.write_text(f"{2000 * mib}\n")
+    assert host(local_tasks=2) == 0
