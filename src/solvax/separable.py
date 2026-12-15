@@ -438,9 +438,31 @@ class FluxFormOperator(eqx.Module):
             )
         return out
 
-    def apply(self, x: jax.Array) -> jax.Array:
-        """``A x``."""
-        return self._apply(x, self.conductances())
+    def apply(
+        self, x: jax.Array, *, conductances: tuple[jax.Array, ...] | None = None
+    ) -> jax.Array:
+        """Apply A with optional face conductances for this call only.
+
+        Supply one array per axis in the shape and units of :meth:`conductances`.
+        On a periodic axis the first face sets the seam flux at both ends.
+        The last entry is redundant. Neither :meth:`lift` nor :meth:`solve`
+        uses these overrides.
+        """
+        if conductances is None:
+            return self._apply(x, self.conductances())
+        if len(conductances) != len(self.kinds):
+            raise ValueError("expected one conductance array per axis")
+        faces = list(conductances)
+        for axis, (kind, g) in enumerate(zip(self.kinds, faces, strict=True)):
+            shape = list(self.conductivity.shape)
+            shape[axis] += 1
+            if g.shape != tuple(shape):
+                raise ValueError(f"conductances on axis {axis} must have shape {tuple(shape)}")
+            if kind == "periodic":
+                faces[axis] = jnp.concatenate(
+                    [_slab(g, axis, 0, shape[axis] - 1), _slab(g, axis, 0, 1)], axis=axis
+                )
+        return self._apply(x, tuple(faces))
 
     def lift(self, data) -> jax.Array:
         """What non-homogeneous boundary data add to the rhs: solve ``A x = rhs + lift(data)``.

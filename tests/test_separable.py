@@ -932,3 +932,26 @@ def test_defect_rtol_of_one_holds_for_any_reduction_order(monkeypatch):
     assert not bool(info.converged) and np.isnan(x).all() and float(info.defect) > 0.0
     x, info = op.solve(rhs.at[0].set(jnp.nan), defect_rtol=1.0)
     assert not bool(info.converged) and np.isnan(x).all()
+
+
+def test_face_conductances_on_graded_grid():
+    widths = (np.array([0.4, 1.2]), np.array([0.2, 0.8, 0.5]))
+    op = sx.flux_form_operator(widths, ("neumann", "periodic"), 2.0, 0.3, 0.7)
+    x = jnp.arange(6.0).reshape(2, 3) ** 2
+    g, h = op.conductances()
+    np.testing.assert_allclose(op.apply(x, conductances=(g, h)), op.apply(x))
+
+    def change(delta):
+        # One interior face and the periodic seam, each counted once.
+        faces = (g.at[1, 1].add(delta), h.at[0, 0].add(delta))
+        return op.apply(x, conductances=faces) - op.apply(x)
+
+    interior = 0.7 * 0.8 * (x[0, 1] - x[1, 1])
+    seam = 0.7 * 0.4 * (x[0, 0] - x[0, 2])
+    expected = jnp.array([[seam, interior, -seam], [0.0, -interior, 0.0]])
+    np.testing.assert_allclose(jax.jit(change)(2.0), 2 * expected, atol=1e-12)
+    np.testing.assert_allclose(jax.jacrev(change)(2.0), expected, atol=1e-12)
+    with pytest.raises(ValueError, match="axis"):
+        op.apply(x, conductances=(g,))
+    with pytest.raises(ValueError, match="axis 1"):
+        op.apply(x, conductances=(g, h[:, :1]))
