@@ -181,6 +181,13 @@ multi-right-hand-side solve; `vmap` over the values factors each matrix. The
 cache is process-global, holds two factorizations by default
 (`set_factor_cache_size`), and `clear_factor_cache` releases them.
 
+With `select="max_real"`, `sparse_eigenvalue` takes the largest real part
+among the converged candidates near the shift. For a diagonal matrix with
+entries 1 through 10, two candidates near 1.1 give 2 even with tiny left
+and right residuals. The global maximum is 10. The read-only property
+`result.dominance_verified` is always `False` here. A small residual checks
+the returned pair. It cannot exclude a faster mode outside the search.
+
 `sparse_eigenvalue` differentiates an eigenvalue without differentiating the
 factorization. Given a matrix-free `operator(params, x)` and the values of its
 matrix at `params`, it factors `A - sigma I` once, finds the eigenvalues nearest

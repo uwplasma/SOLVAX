@@ -567,6 +567,11 @@ class SparseEigenvalue(NamedTuple):
     residual: jax.Array
     left_residual: jax.Array
 
+    @property
+    def dominance_verified(self) -> bool:
+        """False because the solver checks candidates without excluding faster modes."""
+        return False
+
 
 @dataclass(frozen=True)
 class _EigenConfig:
