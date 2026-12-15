@@ -515,6 +515,9 @@ def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, recor
         y_new, err, k_last = erk_step(f, t, y, h, pair, k1=k1 if pair.fsal else None)
         en = error_norm(err, y, y_new, rtol, atol)
         ok = en <= 1.0
+        if record:
+            # Reject a trial that changes the state without advancing time.
+            ok = ok & (last | (t + h > t))
         fac = step_factor(controller, en, jnp.where(ok, err_prev, 1.0), pair.embedded_order)
 
         def pick(new: Any, old: Any) -> Any:
@@ -556,9 +559,10 @@ def erk_terminal(
 
     Pass all differentiable parameters explicitly in ``rhs(t, y, params)``.
     The time interval and solver settings are static. Forward and reverse
-    derivatives hold the accepted times and step sizes fixed. Recompute
-    stages in checkpointed segments of the padded grid. Replay cost depends
-    on max_steps. Segments are capped at max_steps. No events or interpolation.
+    derivatives hold the accepted times and step sizes fixed. Only first
+    derivatives are supported. Replay recomputes stages in checkpointed
+    segments of the padded grid. Its cost depends on max_steps. Segments
+    are capped at max_steps. No events or interpolation.
 
     Args:
         rhs: Right-hand side with arguments time, state and parameters.
@@ -593,7 +597,9 @@ def erk_terminal(
     cast = y0.dtype.type
     step = h0 if h0 is not None else 1e-2 * (t1 - t0)
     if max(abs(t0), abs(t1), step) > jnp.finfo(y0.dtype).max or not (
-        cast(t1) > cast(t0) and cast(step) > 0
+        cast(t1) > cast(t0)
+        and cast(step) > 0
+        and (step >= t1 - t0 or cast(t0) + cast(step) > cast(t0))
     ):
         raise ValueError("interval or initial step is not representable in state precision")
     segment = min(segment, max_steps)
@@ -643,7 +649,7 @@ def erk_terminal(
         invalid = sum(
             jnp.sum(jnp.real(d) * jnp.where(valid, 0.0, jnp.nan)).astype(value.dtype)
             for d in jax.tree.leaves(tangents)
-            if d.dtype != jax.dtypes.float0
+            if getattr(d, "dtype", None) != jax.dtypes.float0
         )
         return value, dy + invalid
 

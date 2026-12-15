@@ -398,3 +398,27 @@ def test_forced_terminal_state_and_parameter_gradient():
             jnp.eye(3)
         )
         np.testing.assert_allclose(grad, fd, rtol=1e-8)
+
+
+def test_terminal_python_scalar_tangent():
+    def solve(a):
+        return erk_terminal(
+            lambda t, y, p: -p * y,
+            jnp.array([1.2]),
+            a,
+            0.0,
+            1.0,
+            rtol=1e-9,
+            atol=1e-10,
+            max_steps=64,
+        )[0]
+
+    a = jnp.array(1.3, dtype=jnp.float64)
+    value, tangent = jax.jvp(solve, (a,), (1.0,))
+    fd = (solve(a + 1e-4) - solve(a - 1e-4)) / 2e-4
+    np.testing.assert_allclose(tangent, [-value, fd, jax.grad(solve)(a)], rtol=1e-7)
+
+
+def test_terminal_rejects_stalled_initial_time():
+    with pytest.raises(ValueError, match="interval"):
+        erk_terminal(lambda t, y, p: y, jnp.float32(1), (), 1e6, 1e6 + 0.25)
