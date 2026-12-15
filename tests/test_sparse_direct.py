@@ -341,7 +341,7 @@ def test_sparse_eigenvalue_nearest_vmap_and_fail_closed():
     assert np.isnan(complex(capped.value)) and np.isinf(float(capped.residual))
 
 
-@pytest.mark.parametrize("failure", ["raises", "residual"])
+@pytest.mark.parametrize("failure", ["raises", "residual", "other_pair"])
 def test_sparse_eigenvalue_left_failure_is_fail_closed(monkeypatch, failure):
     pattern, values_at, operator = parametric_family(seed=13)
     original = sd.sparse_eigenpairs
@@ -351,6 +351,9 @@ def test_sparse_eigenvalue_left_failure_is_fail_closed(monkeypatch, failure):
             return original(matrix, **kwargs)
         if failure == "raises":
             raise sd._import_scipy_sparse()[1].ArpackNoConvergence("no", [], [])
+        if failure == "other_pair":
+            # An accurate left eigenpair, but for a different eigenvalue.
+            return original(matrix, adjoint=True, shift=-10., candidates=1)
         solution = original(matrix, **kwargs)
         return solution._replace(residuals=solution.residuals + 1.0)
 
