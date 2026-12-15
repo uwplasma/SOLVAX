@@ -481,7 +481,7 @@ def map_slab_lines(
             as lines. Columns index flattened transverse coordinates in C order.
             Padded columns are zero with index zero and valid=False. Keep the
             arithmetic finite there, including in the derivative.
-        slab: Local array of shape (local_length, *transverse).
+        slab: Local array of shape ``(local_length, *transverse)``.
         mesh: The one-axis mesh used by the enclosing shard map.
 
     Returns:
