@@ -331,11 +331,11 @@ def block_jacobi_from_operator(
         ``worst_residual`` attribute is the largest relative residual
         ``|A_k solve_k(b) - b| / |b|`` over the blocks for one random ``b``,
         or ``inf`` when a block is not finite. Its ``extraction_error``
-        attribute compares ``apply`` on a random vector supported on the
-        first slice with the action of the extracted blocks there
-        (largest error relative to the largest entry; ``inf`` if not finite),
-        which checks the extraction itself. Its ``colours`` attribute is the
-        number of colours used.
+        attribute checks each slice against ``apply`` using one independent
+        random vector per slice, batched by colour. It reports the maximum
+        entrywise discrepancy divided by the larger output magnitude on
+        that slice, maximized over slices (infinite if nonfinite).
+        The ``colours`` attribute gives the number of colours used.
 
     Raises:
         ValueError: If the slice count does not divide by the mesh size.
@@ -409,17 +409,25 @@ def block_jacobi_from_operator(
     finite = bool(jnp.all(jnp.isfinite(blocks)))
 
     def extract_error(blocks, v):
-        v2 = jnp.moveaxis(v, block_axis, 0).reshape(nb, m)
-        out = jax.jit(apply)(v)
-        out = jnp.moveaxis(out, block_axis, 0).reshape(nb, m)
-        diff = jnp.abs(out - jnp.einsum("kij,kj->ki", blocks, v2))
-        return jnp.max(diff[0]) / jnp.max(jnp.abs(v2[0]))
+        x = jnp.moveaxis(v, block_axis, 0).reshape(nb, m)
+        expected = jnp.einsum("kij,kj->ki", blocks, x)
+        scale = jnp.max(jnp.abs(expected), axis=1)
 
-    rng = np.random.default_rng(1)
-    on0 = np.zeros((nb, m))
-    on0[0] = rng.standard_normal(m)
-    v0 = np.moveaxis(on0.astype(dtype).reshape((nb, *rest)), 0, block_axis)
-    error = float(jax.jit(extract_error)(blocks, place(v0, mesh, block_axis)))
+        def check_colour(c, worst):
+            active = colour == c
+            probe = jnp.where(active[:, None], x, 0).reshape(nb, *rest)
+            out = apply(jnp.moveaxis(probe, 0, block_axis))
+            actual = jnp.moveaxis(out, block_axis, 0).reshape(nb, m)
+            denom = jnp.maximum(scale, jnp.max(jnp.abs(actual), axis=1))
+            err = jnp.max(jnp.abs(actual - expected), axis=1) / jnp.where(denom > 0, denom, 1)
+            return jnp.maximum(worst, jnp.max(jnp.where(active, err, 0)))
+
+        return jax.lax.fori_loop(0, ncol, check_colour, jnp.zeros((), scale.dtype))
+
+    # Unlike the shared identity columns, distinct inputs expose leakage
+    # between same-colour slices when the declared reach is too small.
+    samples = np.random.default_rng(1).standard_normal(shape).astype(dtype)
+    error = float(jax.jit(extract_error)(blocks, place(samples, mesh, block_axis)))
     stored = jax.jit(per_device(factor, spec, spec if inverse else (spec, spec)))(blocks)
     rhs = place(np.random.default_rng(0).standard_normal((nb, m)).astype(dtype), mesh, 0)
     solved = _solve_blocks(stored, rhs, inverse, mesh)

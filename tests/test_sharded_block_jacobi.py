@@ -239,7 +239,7 @@ def test_slab_mesh_and_place():
 def test_wrong_reach_and_singular_operator_are_visible():
     # Declaring reach one for a distance-two operator causes same-colour collisions.
     pre = solvax.block_jacobi_from_operator(make_operator(2), (8, 3, 2), 0, reach=1)
-    assert pre.extraction_error > 0.1
+    assert pre.extraction_error > 1e-3  # relative to the dominant in-plane action
     bad = solvax.block_jacobi_from_operator(jnp.zeros_like, (4, 2), 0, reach=0)
     assert not bad.finite and np.isinf(bad.worst_residual)
 
@@ -256,3 +256,26 @@ def test_nonsymmetric_last_axis(inverse):
     p = solvax.block_jacobi_from_operator(apply, x.shape, -1, reach=1, mesh=mesh, inverse=inverse)
     np.testing.assert_allclose(p(x), np.linalg.solve(matrix, x), atol=1e-13)
     np.testing.assert_allclose(p.transpose(x), np.linalg.solve(matrix.T, x), atol=1e-13)
+
+
+def test_wrong_reach_away_from_first_slice():
+    # A distance-two coupling between slices 3 and 5 only corrupts block 3.
+    def operator(v):
+        return (2 * v).at[3].add(v[5])
+
+    pre = solvax.block_jacobi_from_operator(operator, (8, 4), 0, reach=1)
+    assert pre.worst_residual < 1e-12
+    assert pre.extraction_error > 0.1
+    correct = solvax.block_jacobi_from_operator(operator, (8, 4), 0, reach=2)
+    assert correct.extraction_error < 1e-12
+
+
+@pytest.mark.parametrize("scale", [1e-10, 1e10])
+def test_extraction_is_relative_to_the_operator(scale):
+    def apply(x):
+        return scale * (2 * x + jnp.roll(x, 1, axis=1) + 0.1 * jnp.roll(x, 2, axis=0))
+
+    good = solvax.block_jacobi_from_operator(apply, (8, 4), 0, reach=2)
+    bad = solvax.block_jacobi_from_operator(apply, (8, 4), 0, reach=1)
+    assert good.extraction_error < 1e-12
+    assert bad.extraction_error > 1e-3
