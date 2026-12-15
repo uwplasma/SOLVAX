@@ -445,7 +445,8 @@ def place_by_spec(tree: Any, mesh: Mesh, specs: Any) -> Any:
         raise ValueError("mesh must be a concrete JAX Mesh")
     if len(set(mesh.devices.flat)) != mesh.devices.size:
         raise ValueError("mesh devices must be distinct")
-    if jax.tree.structure(tree) != jax.tree.structure(specs):
+    structure: object = jax.tree.structure(tree)
+    if structure != jax.tree.structure(specs):
         raise ValueError("specs must match the array tree exactly")
 
     def checked(path, leaf, spec):
