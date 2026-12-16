@@ -564,3 +564,33 @@ def test_weak_real_initial_value_stays_real_beside_complex_state():
     assert sol.y[0].dtype == jnp.float64
     assert sol.y[1].dtype == jnp.complex128
     np.testing.assert_allclose(sol.y, [np.exp(-1), 1j * np.exp(1j)], rtol=2e-6)
+
+
+@pytest.mark.parametrize("scan", [False, True])
+def test_adaptive_weak_time_precision(scan):
+    for initial, dtype in [(1.0, jnp.float64), (1j, jnp.complex128)]:
+        sol = erk_integrate(lambda t, y: t * y, initial, 0.0, 1.0, max_steps=64, scan=scan)
+        assert sol.y.dtype == dtype and sol.t.dtype == jnp.float64
+        np.testing.assert_allclose(sol.y, initial * np.exp(0.5), rtol=2e-6)
+
+
+@pytest.mark.parametrize("scan", [False, True])
+def test_adaptive_mixed_precision_carry(scan):
+    def end(rate):
+        sol = erk_integrate(
+            lambda t, y: (-y[0], -rate * y[1]),
+            (jnp.float32(1.0), 1.0),
+            0.0,
+            1.0,
+            max_steps=64,
+            scan=scan,
+        )
+        assert sol.t.dtype == sol.y[0].dtype == sol.y[1].dtype == jnp.float64
+        return sol.y[0] + sol.y[1]
+
+    p = jnp.float64(0.5)
+    np.testing.assert_allclose(end(p), np.exp(-1) + np.exp(-0.5), rtol=2e-6)
+    if scan:
+        h = 1e-4
+        fd = (end(p + h) - end(p - h)) / (2 * h)
+        np.testing.assert_allclose(jax.jit(jax.grad(end))(p), fd, rtol=1e-6)

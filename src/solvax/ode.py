@@ -482,7 +482,10 @@ def erk_integrate(
 
     Args:
         f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
-        y0: Initial state, an array or pytree of arrays.
+        y0: Initial state, an array or pytree of arrays. With weak scalar
+            inputs, the state and first slope set a common step precision
+            (at least float32) from their explicit dtypes, or the JAX default
+            if all are weak. Complex leaves stay complex.
         t0: Start time.
         t1: End time; integration runs forward, so ``t1 > t0`` is expected.
         pair: Butcher tableau with embedded estimator.
@@ -503,19 +506,21 @@ def erk_integrate(
 
 
 def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, record, scan=False):
-    # Resolve weak initial values before building the loop carry. Infer the
-    # first slope with the original controller precision, without taking a step.
-    def weak(y):
-        return jnp.asarray(y).weak_type
-
-    if any(weak(y) for y in jax.tree.leaves(y0)):
-        base = jnp.result_type(*jax.tree.leaves(y0), jnp.float32)
-        slope = jax.eval_shape(f, jnp.asarray(t0, jnp.finfo(base).dtype), y0)
+    # A strong time argument would impose its precision on time-dependent slopes.
+    leaves = [jnp.asarray(y) for y in jax.tree.leaves(y0)]
+    if any(y.weak_type for y in leaves):
+        slope = jax.eval_shape(f, 0.0, y0)
+        # result_type treats abstract weak scalars as strong. Only explicit
+        # dtypes set the common step precision, otherwise use JAX's default.
+        strong = [x.dtype for x in leaves + jax.tree.leaves(slope) if not x.weak_type]
+        base = jnp.result_type(*strong, jnp.float32) if strong else jnp.asarray(0.0).dtype
+        real_step = jnp.finfo(base).dtype
 
         def resolve(y, dy):
-            if not weak(y):
-                return y
-            return jnp.asarray(y, dtype=jnp.result_type(y, dy, jnp.finfo(base).dtype))
+            # The same h multiplies every slope. Preserve real leaves even
+            # when another component requires complex arithmetic.
+            complex_leaf = jnp.iscomplexobj(y) or jnp.issubdtype(dy.dtype, jnp.complexfloating)
+            return jnp.asarray(y, dtype=jnp.result_type(real_step, 1j if complex_leaf else 0.0))
 
         y0 = jax.tree.map(resolve, y0, slope)
     controller = PIController() if controller is None else controller
