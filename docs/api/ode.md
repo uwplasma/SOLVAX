@@ -19,6 +19,13 @@ accept/reject loop under `jax.lax.while_loop`. All functions are pure and
 trace under `jit` and `scan`, so a caller with its own scan, projection or
 diagnostics can use `erk_step` and `step_factor` directly.
 
+For either adaptive loop, a weak initial scalar such as `1.0` takes its
+precision from explicit state and first-slope dtypes. For example,
+`lambda t, y: -rate * y` with a float32 rate keeps that scalar in
+float32. If all state and slope values are weak, the JAX default applies.
+Mixed leaves share the real step precision while retaining real or
+complex values. Use explicit state and rate dtypes for reproducible runs.
+
 For a terminal loss, use `erk_terminal` with the differentiable parameters
 passed explicitly. It replays accepted steps with a fixed time grid in both
 forward and reverse mode. The default adaptive loop in `erk_integrate` supports
