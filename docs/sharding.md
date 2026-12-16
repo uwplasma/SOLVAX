@@ -195,3 +195,28 @@ The in-repo tests emulate an eight-device mesh on CPU. They check named
 sharding, explicit batch maps, gradients, and communication counts without
 requiring accelerators. Downstream codes test the same API on multi-GPU and
 multi-process meshes.
+
+## Keep fields and factors on the same devices
+
+For a field whose last index selects a plane, store the matching factors
+with the plane index first. Use an empty partition for a replicated scalar.
+
+```python
+import jax
+import numpy as np
+from jax.sharding import Mesh, PartitionSpec as P
+from solvax import place_by_spec
+
+mesh = Mesh(np.array(jax.devices()), ("z",))
+nz = 2 * mesh.size
+field, factors, scale = place_by_spec(
+    (np.ones((2, 3, nz)), np.ones((nz, 6, 6)), np.array(1.0)),
+    mesh,
+    (P(None, None, "z"), P("z"), P()),
+)
+for device, index in field.sharding.devices_indices_map(field.shape).items():
+    assert index[-1] == factors.sharding.devices_indices_map(factors.shape)[device][0]
+```
+
+The example runs in one process. The plane count must divide evenly across
+the mesh. Check output ownership again after a compiled solve.
