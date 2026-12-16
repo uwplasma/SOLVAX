@@ -422,3 +422,9 @@ def test_terminal_python_scalar_tangent():
 def test_terminal_rejects_stalled_initial_time():
     with pytest.raises(ValueError, match="interval"):
         erk_terminal(lambda t, y, p: y, jnp.float32(1), (), 1e6, 1e6 + 0.25)
+
+
+def test_tuple_state_error_norm():
+    errors = (jnp.array([1.0, 2.0]), (jnp.array(3j),))
+    value = ode.error_norm(errors, errors, errors, 0.0, 1.0)
+    np.testing.assert_allclose(value, np.sqrt(14 / 3))

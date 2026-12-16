@@ -387,9 +387,8 @@ def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Ar
         scale = atol + rtol * jnp.maximum(jnp.abs(a), jnp.abs(b))
         return jnp.sum(jnp.abs(e / scale) ** 2), e.size
 
-    parts = jax.tree.leaves(
-        jax.tree.map(leaf, err, y, y_new), is_leaf=lambda x: isinstance(x, tuple)
-    )
+    # A tuple can be part of the state as well as a (sum, count) result.
+    parts = jax.tree.structure(err).flatten_up_to(jax.tree.map(leaf, err, y, y_new))
     total = sum(p[0] for p in parts)
     count = sum(p[1] for p in parts)
     return jnp.sqrt(total / count)
