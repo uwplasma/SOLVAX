@@ -136,3 +136,15 @@ def test_sparse_native_validation_and_trace_guard() -> None:
         )
     with pytest.raises(ValueError, match="maxiter"):
         sparse_eigenpairs(sparse.eye(4), candidates=1, maxiter=0)
+
+
+@pytest.mark.parametrize("adjoint", [False, True])
+def test_complex_shift_on_real_matrix(adjoint):
+    matrix = sparse.diags([1., 2., 3., 4.], format="csr")
+    shift = 1.0 + 0.5j
+    factor = SpluFactorization(matrix - shift * sparse.eye(4))
+    result = sparse_eigenpairs(
+        matrix, candidates=1, shift=shift, initial=np.ones(4), adjoint=adjoint, factorization=factor
+    )
+    assert result.converged[0]
+    np.testing.assert_allclose(result.eigenvalues, [1.0], atol=1e-10)

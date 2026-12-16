@@ -516,6 +516,63 @@ def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
     assert host(local_tasks=2) == 0
 
 
+@pytest.mark.parametrize("width", [1, 3, 4])
+def test_slab_lines_and_transpose(width):
+    import solvax
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map
+
+    mesh = Mesh(np.array(jax.devices()[:8]), ("x",))
+    x = jnp.arange(8 * width * 3, dtype=jnp.float32).reshape(8, width, 3) / 100
+    weights = jnp.cos(x)
+
+    def shift(lines, index, valid):
+        return jnp.roll(lines, 1, axis=0) * jnp.where(valid, index + 1, 0)
+
+    mapped = _shard_map(
+        lambda v: solvax.map_slab_lines(shift, v, mesh),
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+    )
+    scale = 1 + jnp.arange(width * 3).reshape(width, 3)
+    result, pullback = jax.vjp(jax.jit(mapped), x)
+    np.testing.assert_allclose(result, jnp.roll(x, 1, 0) * scale, atol=1e-6)
+    np.testing.assert_allclose(pullback(weights)[0], jnp.roll(weights * scale, -1, 0), atol=1e-6)
+    assert all(s.data.shape[0] == 8 // mesh.size for s in result.addressable_shards)
+
+
+def test_slab_prefix_sum_preserves_owners_and_rejects_wrong_committed_layouts():
+    """A prefix sum depends on all preceding slabs, including across rank boundaries."""
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map, map_slab_lines
+
+    mesh = Mesh(np.array(jax.devices()[:8][::-1]), ("x",))
+    layout = NamedSharding(mesh, P("x"))
+    x = np.arange(16 * 8 * 3, dtype=np.float32).reshape(16, 8, 3)
+    weights = (x % 7) - 3
+
+    def prefix(lines, index, valid):
+        return jnp.cumsum(lines, axis=0) * jnp.where(valid, index + 1, 0)
+
+    mapped = _shard_map(
+        lambda v: map_slab_lines(prefix, v, mesh),
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+    )
+    run = jax.jit(mapped, in_shardings=layout, out_shardings=layout)
+    primal = jax.device_put(x, layout)
+    cotangent = jax.device_put(weights, layout)
+    output, pullback = jax.vjp(run, primal)
+    gradient, = pullback(cotangent)
+    scale = 1 + np.arange(24).reshape(8, 3)
+    expected = np.cumsum(x, axis=0) * scale
+    transpose = np.cumsum((weights * scale)[::-1], axis=0)[::-1]
+    for result, reference in ((output, expected), (gradient, transpose)):
+        assert result.sharding.devices_indices_map(x.shape) == layout.devices_indices_map(x.shape)
+        for shard in result.addressable_shards:
+            np.testing.assert_array_equal(shard.data, reference[shard.index])
+
+    for wrong in (P(), P(None, "x")):
+        with pytest.raises(ValueError):
+            run(_shard(mesh, x, wrong))
+
+
 def test_place_by_spec_preserves_reversed_slab_ownership_and_adjoint():
     devices = jax.devices()[:4][::-1]
     mesh = Mesh(np.array(devices), ("z",))
@@ -565,3 +622,25 @@ def test_place_by_spec_checks_combined_mesh_axis_size():
     out = solvax.place_by_spec(np.arange(8), mesh, spec)
     assert all(s.data.shape == (2,) for s in out.addressable_shards)
     np.testing.assert_array_equal(out, np.arange(8))
+
+
+def test_slab_lines_reject_invalid_layout_and_shape_changes():
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map, map_slab_lines
+
+    devices = np.array(jax.devices()[:8])
+    mesh = Mesh(devices, ("x",))
+    grid = Mesh(devices.reshape(2, 4), ("x", "y"))
+
+    def shorten(lines, index, valid):
+        return lines[:-1]
+
+    for layout, shape in ((grid, (8, 3)), (mesh, (8,)), (mesh, (8, 0))):
+        with pytest.raises(ValueError, match="one-axis mesh and nonempty slabs"):
+            map_slab_lines(shorten, jnp.zeros(shape), layout)
+
+    mapped = _shard_map(
+        lambda v: map_slab_lines(shorten, v, mesh),
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+    )
+    with pytest.raises(ValueError, match="preserve the shape"):
+        jax.eval_shape(mapped, jax.ShapeDtypeStruct((16, 3), jnp.float32))

@@ -293,7 +293,7 @@ page, which gives the arguments, return values and result fields.
 | `FastDiagonal` | Fast-diagonalization solver of a separable shifted Laplacian. |
 | `fast_diagonal_schur` | Fast-diagonalization multiplier of a constraint-stage Schur complement. |
 | `FastDiagonalSchur` | Schur-complement multiplier from `fast_diagonal_schur`. |
-| `flux_form_operator` | Build a variable-coefficient flux-form diffusion operator. |
+| `flux_form_operator` | Build a diffusion operator with optional face conductances for a single matrix action. |
 | `FluxFormOperator` | Flux-form operator with its separable preconditioner. |
 | `SpdSolveInfo` | Status of a symmetric positive-definite solve. |
 
@@ -455,6 +455,7 @@ page, which gives the arguments, return values and result fields.
 | `erk_step` | One embedded explicit Runge-Kutta step with error estimate. |
 | `erk_dense` | Fifth-order dense output inside a `DOPRI8_7` step, from its stages. |
 | `erk_integrate` | Adaptive explicit Runge-Kutta integration with PI step control. |
+| `erk_terminal` | Differentiate a terminal state by replaying the accepted time grid. |
 | `error_norm` | Weighted RMS error norm over pytrees. |
 | `step_factor` | Step-size multiplier from current and previous error norms. |
 | `ERKPair` | Explicit Runge-Kutta tableau with embedded estimator. |
@@ -524,6 +525,7 @@ shards `chunk_map` over a mesh and gives the `srun` line for multi-node runs.
 | `available_cpus` | Number of CPUs this process may use. |
 | `available_memory` | Free bytes on a device or the host, the budget for `auto_chunk_size`. |
 | `map_independent` | Host: run independent Python tasks in parallel, keeping order. |
+| `map_slab_lines` | Transform complete lines across first-axis slabs and return each slab to its owner. |
 | `shard_batch` | Run independent batch shards across devices. |
 | `slab_mesh` | Build a one-axis device mesh for equal slabs. |
 | `place` | Split compatible array leaves over a mesh and replicate the others. |

@@ -142,13 +142,17 @@ def sparse_eigenpairs(
 
     operator = matrix.getH() if adjoint else matrix
     target = None if shift is None else (np.conj(shift) if adjoint else shift)
+    # Real ARPACK uses the real part of the inverse for complex shifts,
+    # which can select a different mode from the nearest in the complex plane.
+    if target is not None and np.imag(target) != 0 and not np.iscomplexobj(operator.data):
+        operator = operator.astype(np.result_type(operator.dtype, target))
     opinv = None
     if factorization is not None:
         trans = "H" if adjoint else "N"
         opinv = sparse_linalg.LinearOperator(
             matrix.shape,
             matvec=lambda vector: factorization._solve_numpy(vector, trans=trans),
-            dtype=matrix.dtype,
+            dtype=operator.dtype,
         )
     v0 = None if initial is None else np.asarray(initial).reshape(-1)
     values, vectors = sparse_linalg.eigs(

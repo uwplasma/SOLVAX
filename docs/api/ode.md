@@ -19,6 +19,29 @@ accept/reject loop under `jax.lax.while_loop`. All functions are pure and
 trace under `jit` and `scan`, so a caller with its own scan, projection or
 diagnostics can use `erk_step` and `step_factor` directly.
 
+For a terminal loss, use `erk_terminal` with the differentiable parameters
+passed explicitly. It replays accepted steps with a fixed time grid in both
+forward and reverse mode. The adaptive loop in `erk_integrate` supports
+forward differentiation only.
+
+```python
+import jax
+import jax.numpy as jnp
+from solvax import erk_terminal
+
+
+def loss(rate):
+    y = erk_terminal(lambda t, u, p: -p * u + jnp.sin(t), jnp.array([1., 2.]), rate, 0., 1.)
+    return y.sum()
+
+
+sensitivity = jax.grad(loss)(0.7)
+```
+
+Use a float32 or float64 state array. Choose `max_steps` to cover both
+accepted and rejected attempts. Exhaustion produces NaNs in the state and
+derivatives. Larger limits increase replay work even for short trajectories.
+
 ```{eval-rst}
 .. automodule:: solvax.ode
    :members:

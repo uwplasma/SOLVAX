@@ -503,3 +503,51 @@ def axis_inner_product(axis_name: str | tuple[str, ...], weights: Any = None):
         return jax.lax.psum(local, axis_name)
 
     return inner
+
+
+def map_slab_lines(
+    transform: Callable, slab: jax.Array, mesh: Mesh,
+) -> jax.Array:
+    """Apply a local transform to complete lines along a distributed first axis.
+
+    Call inside a shard map over a one-dimensional mesh. One all-to-all
+    assembles complete lines, and a second restores the original partition.
+    No collective is needed inside the transform.
+
+    The enclosing shard map must use the mesh axis on dimension zero in
+    both input and output specs, for example ``P("x")`` on a mesh named
+    ``x``. The local slab carries no global layout information. Splitting
+    a transverse dimension joins unrelated lines. Replication duplicates
+    the line along its length and can produce different values on replicas
+    if replication checks are disabled.
+
+    For a strict call boundary, use the same ``NamedSharding(mesh, P("x"))``
+    for ``jax.jit`` input and output shardings around that map. This rejects
+    committed arrays with incompatible layouts. Host arrays may still be
+    placed automatically.
+
+    Args:
+        transform: Function of (lines, indices, valid) returning the same shape
+            as lines. Columns index flattened transverse coordinates in C order.
+            Padded columns are zero with index zero and valid=False. Keep the
+            arithmetic finite there, including in the derivative.
+        slab: Local array of shape ``(local_length, *transverse)``.
+        mesh: The one-axis mesh used by the enclosing shard map.
+
+    Returns:
+        Local transformed slab in the input layout.
+    """
+    if len(mesh.axis_names) != 1 or slab.ndim < 2 or not all(slab.shape):
+        raise ValueError("expected a one-axis mesh and nonempty slabs with transverse axes")
+    axis = mesh.axis_names[0]
+    size = math.prod(slab.shape[1:])
+    flat = slab.reshape(slab.shape[0], size)
+    flat = jnp.pad(flat, ((0, 0), (0, -size % mesh.size)))
+    lines = jax.lax.all_to_all(flat, axis, split_axis=1, concat_axis=0, tiled=True)
+    index = jax.lax.axis_index(axis) * lines.shape[1] + jnp.arange(lines.shape[1])
+    valid = index < size
+    result = transform(lines, jnp.where(valid, index, 0), valid)
+    if result.shape != lines.shape:
+        raise ValueError("line transform must preserve the shape of the lines")
+    back = jax.lax.all_to_all(result, axis, split_axis=0, concat_axis=1, tiled=True)
+    return back[:, :size].reshape(slab.shape)

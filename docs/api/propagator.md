@@ -11,6 +11,19 @@ each matrix-exponential action into an inner Arnoldi space, then extracting
 leading modes in a smaller outer space. Returned values and residuals are
 always recomputed with the original operator.
 
+Both adaptive and subspace results expose `dominance_verified=False`.
+Check `converged` for residual convergence. A starting vector can miss an
+invariant subspace, and transient growth in a non-normal system can exceed
+the asymptotic growth rate. Use unexpected growth to trigger a new search.
+
+A real-pole Cayley probe also has limited sensitivity. For a mode
+$z=\delta+i\omega$ relative to a real trial growth rate, with
+$\delta>0$ and $\omega\ne0$, the maximum of
+$\log|(z+h)/(z-h)|$ over $h>0$ is
+$\operatorname{asinh}(\delta/|\omega|)$ at $h=|z|$.
+A fixed per-step threshold above this maximum misses that mode even
+with an exact probe. This bound concerns the Cayley transform only.
+
 `plan_exponential_action` selects a fixed shifted Taylor schedule on the host.
 `exponential_action` applies that schedule to arbitrary real or complex arrays,
 including non-unit and zero vectors. Its two recurrence levels use the existing
