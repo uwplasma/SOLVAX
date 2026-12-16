@@ -220,3 +220,24 @@ for device, index in field.sharding.devices_indices_map(field.shape).items():
 
 The example runs in one process. The plane count must divide evenly across
 the mesh. Check output ownership again after a compiled solve.
+
+To shift each complete line across device boundaries, use the same mesh
+and distribute the first axis. This example uses JAX's public `jax.shard_map`
+API and checks both the shift and its transpose.
+
+```python
+import jax.numpy as jnp
+from solvax import map_slab_lines
+
+def shift(lines, index, valid):
+    return jnp.roll(lines, 1, axis=0)
+
+apply = jax.shard_map(
+    lambda slab: map_slab_lines(shift, slab, mesh),
+    mesh=mesh, in_specs=P("z"), out_specs=P("z"), check_vma=False,
+)
+x = jnp.arange(nz * 3, dtype=jnp.float32).reshape(nz, 3)
+y, pullback = jax.vjp(jax.jit(apply), x)
+np.testing.assert_array_equal(y, jnp.roll(x, 1, axis=0))
+np.testing.assert_array_equal(pullback(x)[0], jnp.roll(x, -1, axis=0))
+```
