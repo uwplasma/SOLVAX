@@ -391,7 +391,11 @@ def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Ar
     parts = jax.tree.structure(err).flatten_up_to(jax.tree.map(leaf, err, y, y_new))
     total = sum(p[0] for p in parts)
     count = sum(p[1] for p in parts)
-    return jnp.sqrt(total / count)
+    # The PI controller floors the norm. Avoid an infinite sqrt derivative
+    # at exact zero even when its incoming cotangent is zero.
+    mean = total / count
+    zero = mean == 0
+    return jnp.where(zero, 0.0, jnp.sqrt(jnp.where(zero, 1.0, mean)))
 
 
 class PIController(NamedTuple):
@@ -469,10 +473,11 @@ def erk_integrate(
     h0: float | None = None,
     max_steps: int = 100_000,
     controller: PIController | None = None,
+    scan: bool = False,
 ) -> ERKSolution:
     """Integrate ``dy/dt = f(t, y)`` from ``t0`` to ``t1`` with PI step control.
 
-    The adaptive while loop supports forward differentiation only. For
+    The default while loop supports forward differentiation only. For
     reverse-mode gradients of a terminal array use :func:`erk_terminal`.
 
     Args:
@@ -486,15 +491,33 @@ def erk_integrate(
         h0: Initial step size; None uses ``1e-2 * (t1 - t0)``.
         max_steps: Cap on accepted plus rejected steps; the loop stops early when reached.
         controller: Step-size controller; None uses ``PIController()``.
+        scan: Use a bounded scan for reverse mode through the PI controller
+            along the chosen accept/reject path. Set a small static max_steps
+            since the scan runs its full length. Check the returned time.
 
     Returns:
         :class:`ERKSolution` with the final state, time reached and step counters.
     """
 
-    return _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, False)[0]
+    return _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, False, scan)[0]
 
 
-def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, record):
+def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, record, scan=False):
+    # Resolve weak initial values before building the loop carry. Infer the
+    # first slope with the original controller precision, without taking a step.
+    def weak(y):
+        return jnp.asarray(y).weak_type
+
+    if any(weak(y) for y in jax.tree.leaves(y0)):
+        base = jnp.result_type(*jax.tree.leaves(y0), jnp.float32)
+        slope = jax.eval_shape(f, jnp.asarray(t0, jnp.finfo(base).dtype), y0)
+
+        def resolve(y, dy):
+            if not weak(y):
+                return y
+            return jnp.asarray(y, dtype=jnp.result_type(y, dy, jnp.finfo(base).dtype))
+
+        y0 = jax.tree.map(resolve, y0, slope)
     controller = PIController() if controller is None else controller
 
     dtype = jnp.result_type(*jax.tree.leaves(y0), jnp.float32)
@@ -536,7 +559,16 @@ def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, recor
     k_init = f(t0a, y0)
     state = (y0, t0a, h_init, jnp.asarray(1.0, real), jnp.int32(0), jnp.int32(0), k_init)
     tape = jnp.zeros((max_steps, 2), real) if record else None
-    y, t, _h, _e, nacc, nrej, _k, tape = jax.lax.while_loop(cond, body, (*state, tape))
+    initial = (*state, tape)
+    if scan:
+
+        def advance(carry, _):
+            return jax.lax.cond(cond(carry), body, lambda s: s, carry), None
+
+        final, _ = jax.lax.scan(jax.checkpoint(advance), initial, None, length=max_steps)
+    else:
+        final = jax.lax.while_loop(cond, body, initial)
+    y, t, _h, _e, nacc, nrej, _k, tape = final
     return ERKSolution(y, t, nacc, nrej, (nacc + nrej) * cost + 1), tape
 
 
