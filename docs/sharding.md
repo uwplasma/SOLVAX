@@ -236,8 +236,10 @@ apply = jax.shard_map(
     lambda slab: map_slab_lines(shift, slab, mesh),
     mesh=mesh, in_specs=P("z"), out_specs=P("z"), check_vma=False,
 )
-x = jnp.arange(nz * 3, dtype=jnp.float32).reshape(nz, 3)
+# Four samples per device keep left and right shifts distinct even on one device.
+x = place_by_spec(jnp.arange(12 * mesh.size, dtype=jnp.float32).reshape(-1, 3), mesh, P("z"))
+w = place_by_spec(jnp.sin(x), mesh, P("z"))
 y, pullback = jax.vjp(jax.jit(apply), x)
 np.testing.assert_array_equal(y, jnp.roll(x, 1, axis=0))
-np.testing.assert_array_equal(pullback(x)[0], jnp.roll(x, -1, axis=0))
+np.testing.assert_array_equal(pullback(w)[0], jnp.roll(w, -1, axis=0))
 ```
