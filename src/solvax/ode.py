@@ -383,14 +383,12 @@ def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Ar
         Scalar RMS over every element of every leaf; a value ``<= 1`` accepts the step.
     """
 
-    def leaf(e: Any, a: Any, b: Any) -> tuple[jax.Array, int]:
+    def leaf(e: Any, a: Any, b: Any) -> jax.Array:
         scale = atol + rtol * jnp.maximum(jnp.abs(a), jnp.abs(b))
-        return jnp.sum(jnp.abs(e / scale) ** 2), e.size
+        return jnp.sum(jnp.abs(e / scale) ** 2)
 
-    # A tuple can be part of the state as well as a (sum, count) result.
-    parts = jax.tree.structure(err).flatten_up_to(jax.tree.map(leaf, err, y, y_new))
-    total = sum(p[0] for p in parts)
-    count = sum(p[1] for p in parts)
+    total = sum(jax.tree.leaves(jax.tree.map(leaf, err, y, y_new)))
+    count = sum(e.size for e in jax.tree.leaves(err))
     # The PI controller floors the norm. Avoid an infinite sqrt derivative
     # at exact zero even when its incoming cotangent is zero.
     mean = total / count
