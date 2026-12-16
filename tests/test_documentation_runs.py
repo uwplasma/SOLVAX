@@ -278,3 +278,17 @@ def test_example_run_lines_name_themselves() -> None:
             if not (ROOT / match).is_file():
                 wrong.append(f"{path.name} points at missing {match}")
     assert not wrong, "\n".join(wrong)
+
+
+def test_documented_slab_shift_and_transpose() -> None:
+    """Run the two placement examples together on the public shard_map API."""
+    import jax
+
+    if not hasattr(jax, "shard_map"):
+        pytest.skip("The example uses the public jax.shard_map API")
+    placement, shift = _python_blocks(SHARDING_DOC.read_text())[-2:]
+    namespace: dict = {}
+    exec(placement + "\n" + shift, namespace)  # noqa: S102
+    x, w = namespace["x"], namespace["w"]
+    for values in (x, w):
+        assert not jnp.array_equal(jnp.roll(values, 1, axis=0), jnp.roll(values, -1, axis=0))
