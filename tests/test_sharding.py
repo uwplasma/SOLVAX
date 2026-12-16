@@ -599,12 +599,12 @@ def test_place_by_spec_preserves_reversed_slab_ownership_and_adjoint():
 
 def test_place_by_spec_validates_the_whole_tree_before_transfer(monkeypatch):
     mesh = Mesh(np.array(jax.devices()[:2]), ("z",))
-    data = {"a": np.ones(4), "b": np.ones(3)}
+    data = {"a": np.ones(4), "b": np.ones((3, 2))}
     monkeypatch.setattr(jax, "device_put", lambda *args, **kwargs: pytest.fail("early transfer"))
     for specs in (P("z"), {"a": P()}, {"a": P(), "b": None}):
         with pytest.raises(ValueError, match="tree"):
             solvax.place_by_spec(data, mesh, specs)
-    for bad in (P("z"), P("missing"), P(None, "z"), "z"):
+    for bad in (P("z"), P("missing"), P("z", "z"), P(None, None, "z"), "z"):
         with pytest.raises(ValueError, match=r"\['b'\]"):
             solvax.place_by_spec(data, mesh, {"a": P("z"), "b": bad})
     with pytest.raises(ValueError, match="mesh"):
