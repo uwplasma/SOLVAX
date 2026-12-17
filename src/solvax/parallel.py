@@ -431,6 +431,8 @@ def place_by_spec(tree: Any, mesh: Mesh, specs: Any) -> Any:
 
     This controls placement at the call site. For a later compiled step,
     specify ``out_shardings`` on ``jax.jit`` to require an output layout.
+    Place the full batch outside ``jax.vmap``. Inside a mapped function
+    validation sees an example shape, but placement can split the batch.
     Inspect each result's ``sharding.devices_indices_map(shape)`` for ownership.
 
     Args:
@@ -457,7 +459,8 @@ def place_by_spec(tree: Any, mesh: Mesh, specs: Any) -> Any:
         try:
             sharding = NamedSharding(mesh, spec)
             sharding.shard_shape(shape)
-        except (KeyError, ValueError) as exc:
+        # Some JAX versions raise a private DuplicateSpecError directly from Exception.
+        except Exception as exc:
             raise ValueError(f"invalid partition at {where} for shape {shape}: {exc}") from exc
         return sharding
 

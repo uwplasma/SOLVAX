@@ -220,3 +220,8 @@ for device, index in field.sharding.devices_indices_map(field.shape).items():
 
 The example runs in one process. The plane count must divide evenly across
 the mesh. Check output ownership again after a compiled solve.
+
+Place a batch before calling `jax.vmap`. For a matrix of shape
+`(batch, nz)`, use `P(None, "z")` to split the planes and keep the batch
+intact. Inside a mapped function the check sees one example of shape
+`(nz,)`, but JAX can apply `P("z")` to the leading axis of the full batch.
