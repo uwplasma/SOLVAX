@@ -218,9 +218,6 @@ for device, index in field.sharding.devices_indices_map(field.shape).items():
     assert index[-1] == factors.sharding.devices_indices_map(factors.shape)[device][0]
 ```
 
-The example runs in one process. The plane count must divide evenly across
-the mesh. Check output ownership again after a compiled solve.
-
 To shift each complete line across device boundaries, use the same mesh
 and distribute the first axis. This example uses JAX's public `jax.shard_map`
 API and checks both the shift and its transpose.
@@ -243,3 +240,6 @@ y, pullback = jax.vjp(jax.jit(apply), x)
 np.testing.assert_array_equal(y, jnp.roll(x, 1, axis=0))
 np.testing.assert_array_equal(pullback(w)[0], jnp.roll(w, -1, axis=0))
 ```
+
+The example runs in one process. The plane count must divide evenly across
+the mesh. Check output ownership again after a compiled solve.
