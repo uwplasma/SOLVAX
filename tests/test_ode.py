@@ -422,3 +422,175 @@ def test_terminal_python_scalar_tangent():
 def test_terminal_rejects_stalled_initial_time():
     with pytest.raises(ValueError, match="interval"):
         erk_terminal(lambda t, y, p: y, jnp.float32(1), (), 1e6, 1e6 + 0.25)
+
+
+def test_tuple_state_error_norm():
+    errors = (jnp.array([1.0, 2.0]), (jnp.array(3j),))
+    value = ode.error_norm(errors, errors, errors, 0.0, 1.0)
+    np.testing.assert_allclose(value, np.sqrt(14 / 3))
+
+
+@pytest.mark.parametrize("pair", [DOPRI5_4, BS3_2, RK4_2, ode.DOPRI8_7])
+def test_adaptive_scan_gradient(pair):
+    def solve(x, scan):
+        def rhs(t, y):
+            return {"q": y["v"], "v": -x[0] * y["q"] + jnp.sin(t)}
+
+        return erk_integrate(
+            rhs,
+            {"q": x[1], "v": x[2]},
+            0.0,
+            2.0,
+            pair=pair,
+            h0=2.0,
+            rtol=1e-4,
+            atol=1e-6,
+            max_steps=128,
+            scan=scan,
+        )
+
+    def loss(x, scan):
+        sol = solve(x, scan)
+        return sol.y["q"] + 0.3 * sol.y["v"], (sol.steps, sol.rejected)
+
+    x = jnp.array([1.3, 1.1, 0.2])
+    original, current = solve(x, False), solve(x, True)
+    assert current.rejected > 0 and current.t == 2.0
+    for a, b in zip(jax.tree.leaves(original), jax.tree.leaves(current), strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-11)
+    g = jax.jit(jax.grad(lambda z: loss(z, True)[0]))(x)
+    forward = jax.jacfwd(lambda z: loss(z, False)[0])(x)
+    np.testing.assert_allclose(g, forward, rtol=1e-9, atol=1e-11)
+    evaluate = jax.jit(lambda z: loss(z, False))
+    for h in (1e-4, 1e-5):
+        fd = []
+        for d in np.eye(3):
+            a, ca = evaluate(x + h * d)
+            b, cb = evaluate(x - h * d)
+            assert ca == cb == (original.steps, original.rejected)
+            fd.append((a - b) / (2 * h))
+        np.testing.assert_allclose(g, fd, rtol=2e-6, atol=1e-8)
+
+
+def test_adaptive_scan_zero_error():
+    def end(p):
+        return erk_integrate(
+            lambda t, y: p * y, jnp.array(2.0), 0.0, 1.0, max_steps=16, scan=True
+        ).y
+
+    np.testing.assert_allclose(jax.jit(jax.grad(end))(0.0), 2.0, rtol=1e-12)
+
+
+def test_adaptive_scan_exhaustion():
+    def solve(p):
+        return erk_integrate(
+            lambda t, y: p * y,
+            jnp.array([1.0]),
+            0.0,
+            1.0,
+            h0=1.0,
+            max_steps=1,
+            rtol=1e-10,
+            scan=True,
+        )
+
+    result = solve(5.0)
+    assert result.t == 0 and result.steps == 0 and result.rejected == 1
+    np.testing.assert_array_equal(result.y, [1.0])
+    assert jax.grad(lambda p: solve(p).y[0])(5.0) == 0.0
+
+
+@pytest.mark.parametrize("budget", [8, 128])
+def test_mixed_scan_matches_individual_weak_scalar_solves(budget):
+    rates = jnp.array([0.0, 0.05, 0.7, 4.0, 20.0])
+
+    def solve(p, scan):
+        sol = erk_integrate(
+            lambda t, y: -p * y,
+            jnp.array(1.0),
+            0.0,
+            1.0,
+            h0=1.0,
+            max_steps=budget,
+            scan=scan,
+        )
+        return sol.y, (sol.t, sol.steps, sol.rejected)
+
+    def batch(x):
+        y, aux = jax.vmap(lambda p: solve(p, True))(x)
+        return y.sum(), (y, *aux)
+
+    (_, (y, t, a, r)), g = jax.jit(jax.value_and_grad(batch, has_aux=True))(rates)
+    assert t[0] == 1 and r[0] == 0 and r[-1] > 0
+    assert bool(t[-1] == 1) == (budget == 128)
+    single = jax.jit(lambda p: solve(p, False))
+    for i, p in enumerate(rates):
+        v, aux = single(p)
+        np.testing.assert_allclose([y[i], t[i], a[i], r[i]], [v, *aux], atol=1e-12)
+        h = 1e-4
+        hi, chi = single(p + h)
+        lo, clo = single(p - h)
+        assert chi[1:] == clo[1:] == aux[1:]
+        np.testing.assert_allclose(g[i], (hi - lo) / (2 * h), atol=5e-9)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("scan", [False, True])
+def test_weak_initial_state_follows_typed_rate(dtype, scan):
+    def solve(rate):
+        return ode.erk_integrate(
+            lambda t, y: -rate * y, 1.0, 0.0, 1.0, h0=1.0, max_steps=128, scan=scan
+        )
+
+    p = jnp.asarray(0.7, dtype)
+    sol = jax.jit(solve)(p)
+    assert sol.y.dtype == sol.t.dtype == dtype
+    assert sol.t == 1
+    np.testing.assert_allclose(sol.y, np.exp(-0.7), rtol=2e-6)
+    if scan:
+        g = jax.jit(jax.grad(lambda rate: solve(rate).y))(p)
+        np.testing.assert_allclose(g, -np.exp(-0.7), rtol=1e-5)
+
+
+def test_weak_real_initial_value_stays_real_beside_complex_state():
+    sol = ode.erk_integrate(
+        lambda t, y: (-y[0], 1j * y[1]),
+        (1.0, jnp.asarray(1j, jnp.complex128)),
+        0.0,
+        1.0,
+        max_steps=128,
+        scan=True,
+    )
+    assert sol.y[0].dtype == jnp.float64
+    assert sol.y[1].dtype == jnp.complex128
+    np.testing.assert_allclose(sol.y, [np.exp(-1), 1j * np.exp(1j)], rtol=2e-6)
+
+
+@pytest.mark.parametrize("scan", [False, True])
+def test_adaptive_weak_time_precision(scan):
+    for initial, dtype in [(1.0, jnp.float64), (1j, jnp.complex128)]:
+        sol = erk_integrate(lambda t, y: t * y, initial, 0.0, 1.0, max_steps=64, scan=scan)
+        assert sol.y.dtype == dtype and sol.t.dtype == jnp.float64
+        np.testing.assert_allclose(sol.y, initial * np.exp(0.5), rtol=2e-6)
+
+
+@pytest.mark.parametrize("scan", [False, True])
+def test_adaptive_mixed_precision_carry(scan):
+    def end(rate):
+        sol = erk_integrate(
+            lambda t, y: (-y[0], -rate * y[1]),
+            (jnp.float32(1.0), 1.0),
+            0.0,
+            1.0,
+            max_steps=64,
+            scan=scan,
+        )
+        assert sol.t.dtype == sol.y[0].dtype == sol.y[1].dtype == jnp.float64
+        return sol.y[0] + sol.y[1]
+
+    p = jnp.float64(0.5)
+    np.testing.assert_allclose(end(p), np.exp(-1) + np.exp(-0.5), rtol=2e-6)
+    if scan:
+        h = 1e-4
+        fd = (end(p + h) - end(p - h)) / (2 * h)
+        np.testing.assert_allclose(jax.jit(jax.grad(end))(p), fd, rtol=1e-6)

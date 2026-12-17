@@ -383,16 +383,17 @@ def error_norm(err: Any, y: Any, y_new: Any, rtol: float, atol: float) -> jax.Ar
         Scalar RMS over every element of every leaf; a value ``<= 1`` accepts the step.
     """
 
-    def leaf(e: Any, a: Any, b: Any) -> tuple[jax.Array, int]:
+    def leaf(e: Any, a: Any, b: Any) -> jax.Array:
         scale = atol + rtol * jnp.maximum(jnp.abs(a), jnp.abs(b))
-        return jnp.sum(jnp.abs(e / scale) ** 2), e.size
+        return jnp.sum(jnp.abs(e / scale) ** 2)
 
-    parts = jax.tree.leaves(
-        jax.tree.map(leaf, err, y, y_new), is_leaf=lambda x: isinstance(x, tuple)
-    )
-    total = sum(p[0] for p in parts)
-    count = sum(p[1] for p in parts)
-    return jnp.sqrt(total / count)
+    total = sum(jax.tree.leaves(jax.tree.map(leaf, err, y, y_new)))
+    count = sum(e.size for e in jax.tree.leaves(err))
+    # The PI controller floors the norm. Avoid an infinite sqrt derivative
+    # at exact zero even when its incoming cotangent is zero.
+    mean = total / count
+    zero = mean == 0
+    return jnp.where(zero, 0.0, jnp.sqrt(jnp.where(zero, 1.0, mean)))
 
 
 class PIController(NamedTuple):
@@ -470,15 +471,19 @@ def erk_integrate(
     h0: float | None = None,
     max_steps: int = 100_000,
     controller: PIController | None = None,
+    scan: bool = False,
 ) -> ERKSolution:
     """Integrate ``dy/dt = f(t, y)`` from ``t0`` to ``t1`` with PI step control.
 
-    The adaptive while loop supports forward differentiation only. For
+    The default while loop supports forward differentiation only. For
     reverse-mode gradients of a terminal array use :func:`erk_terminal`.
 
     Args:
         f: Right-hand side ``f(t, y)`` returning a pytree with the structure of ``y``.
-        y0: Initial state, an array or pytree of arrays.
+        y0: Initial state, an array or pytree of arrays. With weak scalar
+            inputs, the state and first slope set a common step precision
+            (at least float32) from their explicit dtypes, or the JAX default
+            if all are weak. Complex leaves stay complex.
         t0: Start time.
         t1: End time; integration runs forward, so ``t1 > t0`` is expected.
         pair: Butcher tableau with embedded estimator.
@@ -487,15 +492,35 @@ def erk_integrate(
         h0: Initial step size; None uses ``1e-2 * (t1 - t0)``.
         max_steps: Cap on accepted plus rejected steps; the loop stops early when reached.
         controller: Step-size controller; None uses ``PIController()``.
+        scan: Use a bounded scan for reverse mode through the PI controller
+            along the chosen accept/reject path. Set a small static max_steps
+            since the scan runs its full length. Check the returned time.
 
     Returns:
         :class:`ERKSolution` with the final state, time reached and step counters.
     """
 
-    return _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, False)[0]
+    return _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, False, scan)[0]
 
 
-def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, record):
+def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, record, scan=False):
+    # A strong time argument would impose its precision on time-dependent slopes.
+    leaves = [jnp.asarray(y) for y in jax.tree.leaves(y0)]
+    if any(y.weak_type for y in leaves):
+        slope = jax.eval_shape(f, 0.0, y0)
+        # result_type treats abstract weak scalars as strong. Only explicit
+        # dtypes set the common step precision, otherwise use JAX's default.
+        strong = [x.dtype for x in leaves + jax.tree.leaves(slope) if not x.weak_type]
+        base = jnp.result_type(*strong, jnp.float32) if strong else jnp.asarray(0.0).dtype
+        real_step = jnp.finfo(base).dtype
+
+        def resolve(y, dy):
+            # The same h multiplies every slope. Preserve real leaves even
+            # when another component requires complex arithmetic.
+            complex_leaf = jnp.iscomplexobj(y) or jnp.issubdtype(dy.dtype, jnp.complexfloating)
+            return jnp.asarray(y, dtype=jnp.result_type(real_step, 1j if complex_leaf else 0.0))
+
+        y0 = jax.tree.map(resolve, y0, slope)
     controller = PIController() if controller is None else controller
 
     dtype = jnp.result_type(*jax.tree.leaves(y0), jnp.float32)
@@ -537,7 +562,16 @@ def _integrate(f, y0, t0, t1, pair, rtol, atol, h0, max_steps, controller, recor
     k_init = f(t0a, y0)
     state = (y0, t0a, h_init, jnp.asarray(1.0, real), jnp.int32(0), jnp.int32(0), k_init)
     tape = jnp.zeros((max_steps, 2), real) if record else None
-    y, t, _h, _e, nacc, nrej, _k, tape = jax.lax.while_loop(cond, body, (*state, tape))
+    initial = (*state, tape)
+    if scan:
+
+        def advance(carry, _):
+            return jax.lax.cond(cond(carry), body, lambda s: s, carry), None
+
+        final, _ = jax.lax.scan(jax.checkpoint(advance), initial, None, length=max_steps)
+    else:
+        final = jax.lax.while_loop(cond, body, initial)
+    y, t, _h, _e, nacc, nrej, _k, tape = final
     return ERKSolution(y, t, nacc, nrej, (nacc + nrej) * cost + 1), tape
 
 
