@@ -124,20 +124,21 @@ def _host_memory(local_tasks: int) -> int | None:
             free = int(psutil.virtual_memory().available)
         except ImportError:
             pass
-    try:  # resident size of this process, subtracted from the limits that are totals
-        pages = int(Path(_PROC, "self", "statm").read_text().split()[1])
-        resident = pages * os.sysconf("SC_PAGE_SIZE")
-    except (OSError, ValueError, IndexError):
-        resident = 0
+    try:
+        pages = Path(_PROC, "self", "statm").read_text().split()
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        virtual, resident = (int(count) * page_size for count in pages[:2])
+    except (OSError, ValueError):
+        virtual = resident = 0
     shared_rooms = [free]
     totals = []
     try:
         import resource
 
-        for name in ("RLIMIT_AS", "RLIMIT_RSS"):
+        for name, used in (("RLIMIT_AS", virtual), ("RLIMIT_RSS", resident)):
             limit = resource.getrlimit(getattr(resource, name))[0]
             if limit != resource.RLIM_INFINITY:
-                totals.append(limit)
+                totals.append((limit, used))
     except (ImportError, AttributeError, ValueError):
         pass
     node = os.environ.get("SLURM_MEM_PER_NODE", "")
@@ -152,11 +153,11 @@ def _host_memory(local_tasks: int) -> int | None:
             node_cpus = os.environ.get("SLURM_CPUS_ON_NODE", "")
             shared_cpus = int(node_cpus) if node_cpus.isdecimal() and int(node_cpus) > 0 else cpus
             cpus = min(cpus, max(shared_cpus // local_tasks, 1))
-        totals.append(int(per_cpu) * 2**20 * cpus)
+        totals.append((int(per_cpu) * 2**20 * cpus, resident))
     rooms = [room // local_tasks for room in shared_rooms if room is not None]
     if (cgroup := _cgroup_memory_room(local_tasks)) is not None:
         rooms.append(cgroup)
-    rooms.extend(max(total - resident, 0) for total in totals)
+    rooms.extend(max(total - used, 0) for total, used in totals)
     return min(rooms) if rooms else None
 
 
