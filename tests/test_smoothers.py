@@ -554,3 +554,38 @@ def test_chebyshev_and_estimate_reject_bad_parameters():
         chebyshev_smoother(jnp.ones(3), 2.0, ratio=1.0)
     with pytest.raises(ValueError, match="iterations"):
         lambda_max_estimate(lambda v: v, jnp.ones(3), iterations=0)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64, jnp.complex64, jnp.complex128])
+def test_power_iteration_zero_start_and_nullspace(dtype):
+    def estimate(x):
+        return lambda_max_estimate(lambda y: y * jnp.array([0, 3], dtype=dtype), x)
+
+    starts = jnp.array([[0, 0], [1, 0], [0, 1]], dtype=dtype)
+    assert estimate(starts[0]) == 0
+    values = jax.jit(jax.vmap(estimate))(starts)
+    np.testing.assert_array_equal(values, [0, 0, 3])
+    assert values.dtype == starts.real.dtype
+    grad = jax.grad(lambda v: jax.vmap(estimate)(v).sum())(starts)
+    assert jnp.isfinite(grad).all()
+
+
+def test_power_iteration_zero_tree_and_clustered_spectrum():
+    tree = {"a": jnp.zeros(3), "b": jnp.zeros(2)}
+    assert lambda_max_estimate(lambda x: x, tree) == 0
+    # A small projection onto the top mode can defeat a fixed safety factor.
+    eig = jnp.array([1.0, 1.2])
+    estimate = lambda_max_estimate(lambda x: eig * x, jnp.array([1.0, 0.01]))
+    assert 1.1 * estimate < eig.max()
+
+
+def test_chebyshev_interval_for_full_coarsening_on_periodic_poisson():
+    angle = 2 * jnp.pi * jnp.fft.fftfreq(64)
+    spectrum = 1 - (jnp.cos(angle)[:, None] + jnp.cos(angle)[None, :]) / 2
+    modes = spectrum[high_frequency_mask(spectrum.shape)]
+    np.testing.assert_allclose([modes.min(), modes.max()], [0.5, 2.0])
+    for ratio in (4.0, 10.0):
+        smooth = chebyshev_smoother(None, 2.0, ratio=ratio, degree=3)
+        error = smooth(lambda u: modes * u, jnp.ones_like(modes), jnp.zeros_like(modes))
+        bound = 1 / np.polynomial.chebyshev.Chebyshev.basis(3)((ratio + 1) / (ratio - 1))
+        np.testing.assert_allclose(jnp.max(jnp.abs(error)), bound, rtol=1e-12)
