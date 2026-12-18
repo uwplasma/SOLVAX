@@ -325,12 +325,7 @@ def _spd_solve(
     # The solve masks ``x`` by its own convergence. Masked here by the diagnostics, ``x`` would be
     # batched under ``jax.jacfwd``: ``custom_linear_solve`` batches its auxiliary outputs.
     result = pcg_linear_solve(
-        operator,
-        rhs,
-        x0=x0,
-        precond=precondition,
-        rtol=rtol,
-        max_steps=max_steps,
+        operator, rhs, x0=x0, precond=precondition, rtol=rtol, max_steps=max_steps,
         nan_on_failure=True,
     )
     x, checked = result.x, valid

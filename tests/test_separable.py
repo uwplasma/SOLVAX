@@ -806,8 +806,18 @@ def test_the_schur_multiplier_takes_a_mixed_axis():
 
     helmholtz = [lambda f, s=s: f / s for s in shifts]
     q, info = fd.solve_exact(jnp.asarray(r), gradient, divergence, helmholtz)
-    mesh = jax.sharding.Mesh(np.array(jax.devices()[:1]), ("x",))
-    slab, status = fd.solve_exact(jnp.asarray(r), gradient, divergence, helmholtz, slab_mesh=mesh)
+    mesh = jax.sharding.Mesh(np.array(jax.devices()[:2]), ("x",))
+    placement = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec("x"))
+    rhs = jax.device_put(r, placement)
+
+    @jax.jit
+    def solve_slab(source):
+        return fd.solve_exact(source, gradient, divergence, helmholtz, slab_mesh=mesh)
+
+    # The default preconditioner has identical numerical answers but no line exchange.
+    if mesh.size > 1:
+        assert "stablehlo.all_to_all" in solve_slab.lower(rhs).as_text()
+    slab, status = solve_slab(rhs)
     assert bool(status.converged)
     np.testing.assert_allclose(slab, q, rtol=1e-9, atol=1e-10)
     assert bool(info.converged) and int(info.iterations) <= 2 and float(info.defect) == 0.0
