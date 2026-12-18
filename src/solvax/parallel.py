@@ -169,9 +169,11 @@ def available_memory(device: Any = None, *, local_tasks: int = 1) -> int | None:
     The host (``device`` ``None`` or a CPU) divides shared headroom by ``local_tasks``.
     This includes ``MemAvailable`` (with ``psutil`` as a fallback), shared cgroup limits
     (excluding Slurm task groups), and ``SLURM_MEM_PER_NODE`` less this process's resident size.
-    It takes the smallest of those shares and the process limits, which are
-    finite ``RLIMIT_AS``/``RLIMIT_RSS`` and, when there is no Slurm per-node limit,
-    ``SLURM_MEM_PER_CPU`` times :func:`available_cpus`, each less resident size.
+    The host returns the smallest of those shares and the remaining per-process
+    budgets. It subtracts virtual memory size from a finite ``RLIMIT_AS`` and
+    resident size from a finite ``RLIMIT_RSS``. Without a Slurm per-node limit,
+    it also subtracts resident size from ``SLURM_MEM_PER_CPU`` times :func:`available_cpus`.
+    If process sizes are unavailable, both deductions default to zero.
     With multiple local tasks and no ``SLURM_CPUS_PER_TASK``, the CPU count is
     capped at a share of ``SLURM_CPUS_ON_NODE`` (or the visible CPUs), at least one.
 
