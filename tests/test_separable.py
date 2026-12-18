@@ -806,6 +806,10 @@ def test_the_schur_multiplier_takes_a_mixed_axis():
 
     helmholtz = [lambda f, s=s: f / s for s in shifts]
     q, info = fd.solve_exact(jnp.asarray(r), gradient, divergence, helmholtz)
+    mesh = jax.sharding.Mesh(np.array(jax.devices()[:1]), ("x",))
+    slab, status = fd.solve_exact(jnp.asarray(r), gradient, divergence, helmholtz, slab_mesh=mesh)
+    assert bool(status.converged)
+    np.testing.assert_allclose(slab, q, rtol=1e-9, atol=1e-10)
     assert bool(info.converged) and int(info.iterations) <= 2 and float(info.defect) == 0.0
     assert np.allclose(q.ravel(), np.linalg.solve(schur, r.ravel()), rtol=1e-9)
 
@@ -955,3 +959,24 @@ def test_face_conductances_on_graded_grid():
         op.apply(x, conductances=(g,))
     with pytest.raises(ValueError, match="axis 1"):
         op.apply(x, conductances=(g, h[:, :1]))
+
+
+@pytest.mark.parametrize("last", ["neumann", "dirichlet"])
+def test_schur_slabs_match_dense_basis_and_adjoint(last):
+    mesh = jax.sharding.Mesh(np.array(jax.devices()[::-1]), ("x",))
+    shape = (4 * mesh.size, 5, 7)
+    fd = sx.fast_diagonal_schur(
+        _widths(shape, seed=9), ("periodic", "neumann", last), [1.4, 2.5, 1.9], 0.05
+    )
+    x, y = jnp.asarray(np.random.default_rng(54).normal(size=(2, *shape)))
+    solve = jax.jit(lambda b: fd._solve_slabs(b, mesh))
+    result = solve(x)
+    assert result.addressable_shards[0].data.shape == (4, 5, 7)
+    np.testing.assert_allclose(result, fd.solve(x), atol=1e-10, rtol=1e-10)
+    transpose = jax.linear_transpose(solve, x)(y)[0]
+    np.testing.assert_allclose(transpose, fd.solve(y, transpose=True), atol=1e-10, rtol=1e-10)
+    if fd.singular:
+        np.testing.assert_array_equal(solve(jnp.ones_like(x)), 0)
+    bad_mesh = jax.sharding.Mesh(np.array(jax.devices()).reshape(1, -1), ("x", "y"))
+    with pytest.raises(ValueError, match="1D mesh"):
+        fd._solve_slabs(x, bad_mesh)
