@@ -587,6 +587,17 @@ def test_power_iteration_extreme_finite_scales(dtype):
     np.testing.assert_allclose(slopes, 1, rtol=1e-6)
 
 
+@pytest.mark.parametrize("dtype", [jnp.complex64, jnp.complex128])
+def test_power_iteration_finite_components_with_unrepresentable_magnitude(dtype):
+    peak = 0.8 * float(jnp.finfo(dtype).max)
+    start = jnp.array([complex(peak, peak), complex(-peak, peak)], dtype=dtype)
+
+    def estimate(x):
+        return lambda_max_estimate(lambda y: y, x, iterations=3)
+
+    np.testing.assert_allclose(jax.jit(estimate)(start), 1, rtol=1e-6)
+
+
 def test_power_iteration_zero_tree_and_clustered_spectrum():
     tree = {"a": jnp.zeros(3), "b": jnp.zeros(2)}
     assert lambda_max_estimate(lambda x: x, tree) == 0

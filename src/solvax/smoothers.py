@@ -231,13 +231,18 @@ def lambda_max_estimate(
     def normalize(v):
         # Scale before squaring. The common factor cancels in the unit vector
         # and is restored in the norm, so its derivative is unnecessary.
-        peaks = [jnp.max(jnp.abs(x), initial=0) for x in jax.tree.leaves(v)]
+        # A complex magnitude can overflow even when both components are finite.
+        peaks = [
+            jnp.max(jnp.maximum(jnp.abs(jnp.real(x)), jnp.abs(jnp.imag(x))), initial=0)
+            for x in jax.tree.leaves(v)
+        ]
         peak = lax.stop_gradient(jnp.max(jnp.stack(peaks)))
         divisor = jnp.where(peak == 0, 1.0, peak)
         scaled = jax.tree.map(lambda x: x / divisor, v)
         squared = sum(jnp.vdot(x, x).real for x in jax.tree.leaves(scaled))
         norm = jnp.sqrt(jnp.where(peak == 0, 1.0, squared))
-        return jax.tree.map(lambda x: x / norm, scaled), peak * norm
+        # Keep XLA from combining two divisions into x / (divisor * norm).
+        return jax.tree.map(lambda x: x * jnp.reciprocal(norm), scaled), peak * norm
 
     def body(_, state):
         return normalize(apply_inverse(matvec(state[0])))
