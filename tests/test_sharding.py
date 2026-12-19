@@ -509,7 +509,18 @@ def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
     monkeypatch.setenv("SLURM_MEM_PER_NODE", "1000")
     assert host() == 999 * mib
     assert host(local_tasks=2) == 999 * mib // 2
-    monkeypatch.setattr(resource, "getrlimit", lambda _: (401 * mib, resource.RLIM_INFINITY))
+    # Use distinct identifiers even where the system aliases AS and RSS.
+    monkeypatch.setattr(resource, "RLIMIT_AS", 100)
+    monkeypatch.setattr(resource, "RLIMIT_RSS", 101)
+    pages = mib // os.sysconf("SC_PAGE_SIZE")
+    statm = proc / "self" / "statm"
+    statm.write_text(f"{390 * pages} {pages} 0\n")
+    limits = {100: 401 * mib, 101: 401 * mib}
+    monkeypatch.setattr(resource, "getrlimit", lambda key: (limits[key], resource.RLIM_INFINITY))
+    assert host(local_tasks=2) == 11 * mib
+    limits[100] = 389 * mib
+    assert host() == 0
+    limits[100] = resource.RLIM_INFINITY
     assert host() == 400 * mib
     assert host(local_tasks=2) == 400 * mib
     usage.write_text(f"{2000 * mib}\n")
