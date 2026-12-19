@@ -607,13 +607,49 @@ class FastDiagonalSchur(FastDiagonal):
     viscous_coefficient: jax.Array
 
     def symbol(self) -> jax.Array:
-        axes = self._axes()
+        return self._multiplier(self._axes())
+
+    def _multiplier(self, axes) -> jax.Array:
         total: Any = sum(axes)
         parts = (
             a / (c + self.viscous_coefficient * total)
             for a, c in zip(axes, self.component_shifts, strict=True)
         )
         return sum(parts)  # type: ignore[return-value]
+
+    def _solve_slabs(self, rhs, mesh):
+        from solvax.parallel import map_slab_lines, shard_batch
+
+        shape = tuple(len(v) for v in self.eigenvalues)
+        if len(mesh.axis_names) != 1 or len(shape) < 2 or shape[0] % mesh.size:
+            raise ValueError("Schur slabs need a 1D mesh dividing axis zero of a grid of rank >= 2")
+        transverse = tuple(i - 1 for i in self.constant_axes if i > 0)
+        axial = (0,) if 0 in self.constant_axes else ()
+
+        def transform(lines, columns, valid):
+            modes = _contract(self.inverse[:1], lines, False, axial)
+            indices = jnp.unravel_index(columns, shape[1:])
+            axes = [self.eigenvalues[0][:, None]]
+            axes.extend(v[i] for v, i in zip(self.eigenvalues[1:], indices, strict=True))
+            keep = valid[None, :]
+            if self.singular:
+                keep = keep & ((jnp.arange(shape[0])[:, None] != 0) | (columns != 0))
+            scale = jnp.where(keep, self._multiplier(axes), 1)
+            return _contract(self.basis[:1], jnp.where(keep, modes, 0) / scale, False)
+
+        def local(x):
+            # Project transverse axes while local. Only complete axial lines cross ranks.
+            a = _contract(self.inverse[1:], jnp.moveaxis(x, 0, -1), False, transverse)
+            b = map_slab_lines(transform, jnp.moveaxis(a, -1, 0), mesh)
+            return jnp.moveaxis(_contract(self.basis[1:], jnp.moveaxis(b, 0, -1), False), -1, 0)
+
+        return shard_batch(
+            local,
+            mesh=mesh,
+            input_rank=len(shape),
+            output_rank=len(shape),
+            axis_name=mesh.axis_names[0],
+        )(rhs)
 
     def solve_exact(
         self,
@@ -624,6 +660,7 @@ class FastDiagonalSchur(FastDiagonal):
         *,
         rtol: float | None = None,
         max_steps: int = 200,
+        slab_mesh: jax.sharding.Mesh | None = None,
         x0: jax.Array | None = None,
         defect_rtol: float | None = None,
     ) -> tuple[jax.Array, SpdSolveInfo]:
@@ -638,6 +675,11 @@ class FastDiagonalSchur(FastDiagonal):
         compatibility defect and failure semantics are those of :meth:`FluxFormOperator.solve`,
         and the solve is implicitly differentiable in ``rhs`` and in whatever the three callables
         close over.
+
+        For grids of rank two or higher, pass a one-dimensional ``slab_mesh`` dividing the
+        first axis to exchange preconditioner lines in two all-to-alls. The caller supplies
+        the sharded right-hand side and compatible component operators. Reordering the
+        separable contractions can change rounding and the iteration count.
         """
         pre, volumes = lax.stop_gradient(self), self.volumes
 
@@ -649,7 +691,11 @@ class FastDiagonalSchur(FastDiagonal):
         valid = jnp.all(self.component_shifts > 0.0) & (self.viscous_coefficient >= 0.0)
         return _spd_solve(
             schur,
-            lambda r: pre.solve(r / volumes),
+            lambda r: (
+                pre.solve(r / volumes)
+                if slab_mesh is None
+                else pre._solve_slabs(r / volumes, slab_mesh)
+            ),
             volumes * rhs,
             volumes,
             pre.scale,

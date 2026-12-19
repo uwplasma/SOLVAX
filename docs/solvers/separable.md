@@ -49,6 +49,14 @@ derivatives failure are those of the flux-form operator; the solve is implicitly
 differentiable in `rhs` and in whatever the three callables close over. A divergence of
 the wrong sign is reported as nonpositive curvature, not solved.
 
+For a grid of rank two or higher, pass `slab_mesh=mesh` to `solve_exact` when
+the right-hand side is split along axis zero. The one-dimensional mesh size
+must divide that axis. The preconditioner transforms the transverse axes
+locally, exchanges complete axial lines, then returns each slab to its owner.
+The transverse grid may require padding. The component operators must support
+the same layout. The changed contraction order can affect rounding and the
+PCG iteration count. Omitting `slab_mesh` keeps the original contraction order.
+
 ## Variable coefficients
 
 `flux_form_operator` is $A x=V\,(s\,x-c\,\nabla\!\cdot(G\nabla x))$ for cell arrays
