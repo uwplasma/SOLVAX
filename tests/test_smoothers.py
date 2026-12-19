@@ -570,6 +570,23 @@ def test_power_iteration_zero_start_and_nullspace(dtype):
     assert jnp.isfinite(grad).all()
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64, jnp.complex64, jnp.complex128])
+def test_power_iteration_extreme_finite_scales(dtype):
+    real = jnp.zeros((), dtype=dtype).real.dtype
+    large = 1e30 if real == jnp.float32 else 1e200
+    scales = jnp.array([1 / large, 1, large], dtype=real)
+    start = jnp.array([3, 4], dtype=dtype)
+
+    def estimate(x, a):
+        return lambda_max_estimate(lambda y: a * y, x, iterations=3)
+
+    values = jax.jit(jax.vmap(lambda t: estimate(start * t, 1.0)))(scales)
+    np.testing.assert_allclose(values, 1, rtol=1e-6)
+    values, slopes = jax.vmap(jax.value_and_grad(lambda t: estimate(start, t)))(scales)
+    np.testing.assert_allclose(values / scales, 1, rtol=1e-6)
+    np.testing.assert_allclose(slopes, 1, rtol=1e-6)
+
+
 def test_power_iteration_zero_tree_and_clustered_spectrum():
     tree = {"a": jnp.zeros(3), "b": jnp.zeros(2)}
     assert lambda_max_estimate(lambda x: x, tree) == 0

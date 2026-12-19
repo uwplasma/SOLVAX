@@ -229,10 +229,15 @@ def lambda_max_estimate(
     apply_inverse = _inverse_action(inverse)
 
     def normalize(v):
-        squared = sum(jnp.vdot(leaf, leaf).real for leaf in jax.tree.leaves(v))
-        # Guard sqrt itself so reverse mode never encounters its singularity.
-        scale = jnp.sqrt(jnp.where(squared == 0, 1.0, squared))
-        return jax.tree.map(lambda leaf: leaf / scale, v), jnp.where(squared == 0, 0.0, scale)
+        # Scale before squaring. The common factor cancels in the unit vector
+        # and is restored in the norm, so its derivative is unnecessary.
+        peaks = [jnp.max(jnp.abs(x), initial=0) for x in jax.tree.leaves(v)]
+        peak = lax.stop_gradient(jnp.max(jnp.stack(peaks)))
+        divisor = jnp.where(peak == 0, 1.0, peak)
+        scaled = jax.tree.map(lambda x: x / divisor, v)
+        squared = sum(jnp.vdot(x, x).real for x in jax.tree.leaves(scaled))
+        norm = jnp.sqrt(jnp.where(peak == 0, 1.0, squared))
+        return jax.tree.map(lambda x: x / norm, scaled), peak * norm
 
     def body(_, state):
         return normalize(apply_inverse(matvec(state[0])))

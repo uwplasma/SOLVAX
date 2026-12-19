@@ -267,7 +267,10 @@ x = smooth(lap, jnp.zeros_like(rhs), rhs)
 ```
 
 When the spectrum is unknown, `lambda_max_estimate` depends on the start
-vector and the iteration count. A zero result can mean a zero start or a
+vector and the iteration count. Each normalization divides by the largest
+entry magnitude before squaring to avoid overflow and underflow. On a
+sharded vector this adds a scalar maximum reduction per normalization.
+A zero result can mean a zero start or a
 nullspace direction. Retry with an independent start and check convergence.
 A factor of 1.1 can still miss the top eigenvalue. Prefer an analytic bound
 when available.
