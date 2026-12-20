@@ -215,6 +215,12 @@ def lambda_max_estimate(
     Even multiplying a finite estimate by 1.1 can underestimate the upper
     endpoint required by :func:`chebyshev_smoother`.
 
+    A zero or extreme squared norm triggers rescaling and can repeat the
+    operator application. Under ``vmap``, both branches may run for all starts.
+    Use a start of moderate magnitude when differentiating with respect to
+    ``x0``. Near the largest representable magnitude, its reverse-mode
+    gradient can underflow even when the estimate is accurate.
+
     Args:
         matvec: ``v -> A v``.
         x0: start vector (array or pytree); the result is deterministic in it.
