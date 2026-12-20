@@ -27,6 +27,75 @@ marked "Host" in the reference.
 Derivative semantics (taped, implicit, exact-window or reverse-only) are stated
 per routine in the [documentation](https://solvax.readthedocs.io).
 
+## Native time integration
+
+`solvax.orbit.solve_rk` takes a function `rhs(t, y, args)` and a real state
+vector. The function receives the stage time, including on rejected trials.
+The optional `error_norm(y0, y1, embedded_error)` returns a scalar normalized
+error. A value at most one passes the error test. Without a callback the
+solver uses componentwise relative and absolute tolerances.
+
+```python
+import jax.numpy as jnp
+from solvax.orbit import solve_rk
+
+def oscillator(t, y, frequency):
+    return jnp.stack([y[1], -frequency**2 * y[0]])
+
+result = solve_rk(oscillator, jnp.array([1., 0.]), 2., method="dopri8",
+                  t1=1., dt0=.1, ts=jnp.linspace(0., 1., 11),
+                  rtol=1.e-6, atol=1.e-6)
+```
+
+Choose `method="dopri5"` or `"dopri8"`. Dense saves do not change the RK grid.
+Check `result.status` before using `result.ys`. The solver fills unreached saves
+with infinity. `result.t` and `result.y` are the last accepted time and state.
+
+`solvax.split.solve_split` advances the same RHS between applications of
+`kick(t, y, h, dW, args)`. Return a `CollisionStep` with the updated state
+and normalized drift and diffusion errors. The solver keeps the sampled
+Wiener path through rejections and can fit several RK steps in one interval.
+The optional `step_limit(t, y, args)` gives an interval ceiling.
+
+For weak-moment control, use `collision_controller="moments"` and pass the
+interval predictor built by `solvax.moments.moment_step_limit` as `step_limit`.
+The budget callback receives the accepted time, state, parameters and normalized
+observation time. It returns linear and quadratic coefficients for the mean
+and covariance error. The controller solves for the interval before sampling
+and keeps the usual drift and diffusion checks on the resulting kick.
+
+```python
+from solvax.moments import moment_step_limit
+from solvax.split import solve_split
+
+predict = moment_step_limit(budget, frequency=nu, tolerance=0.005,
+                            reference_time=0.005, cap=dtmax * nu)
+result = solve_split(rhs, kick, y0, args, t1=tmax, dt0=dt, dtmax=dtmax,
+                     ts=times, key=key, noise_dim=noise_dim,
+                     collision_controller="moments", step_limit=predict)
+```
+
+`solvax.moments.guiding_center_budget` and `particle_budget` implement the
+speed, pitch and parallel-velocity observables for two and three velocity
+noise directions. The caller supplies field derivatives and collision
+coefficients. The same predictor can be compiled into the CUDA kernel.
+At parallel and antiparallel pitch, instantaneous pitch diffusion vanishes.
+The guiding-centre predictor uses the finite-time variance from frozen
+pitch scattering as a lower bound on the spread used for normalization.
+The local noise and the mean and covariance defects are unchanged.
+During accepted-step differentiation the predictor's time grid stays fixed.
+
+`solve_rate_limited` is a separate single-clock DOPRI5 procedure with a fresh
+increment per accepted step. Its saves bound steps and can change the path.
+
+For reverse mode on an accepted schedule use `adjoint="accepted"` with
+`solve_rk` or `solve_split`. The reverse rule holds timestep choices, random
+increments and event decisions fixed. Set checkpoint capacities to bound
+storage. The optional `solvax.orbit_cuda` kernels accept factories that build
+autonomous RHS, error, event and kick callbacks with Pallas-compatible
+operations. These experimental kernels require CUDA and float64. No field
+library is required. See `tests/test_native_integration.py` for examples.
+
 ## Install
 
 ```bash

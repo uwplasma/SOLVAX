@@ -260,6 +260,7 @@ jobs:
               tests/test_scope_and_scaling.py tests/test_autodiff.py tests/test_fixed_point.py
               tests/test_sharded_operands.py tests/test_external_api_contract.py
               tests/test_pcg.py tests/test_propagator.py tests/test_ode.py tests/test_sharding.py
+              tests/test_native_integration.py
               tests/test_generated_block_benchmark.py
               tests/test_checkpointed_block_benchmark.py tests/test_native.py
               tests/test_special.py tests/test_fields.py
