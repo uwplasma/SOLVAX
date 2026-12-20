@@ -531,6 +531,7 @@ shards `chunk_map` over a mesh and gives the `srun` line for multi-node runs.
 | `place` | Split compatible array leaves over a mesh and replicate the others. |
 | `place_by_spec` | Specify a partition per array and reject incompatible shapes. |
 | `axis_inner_product` | Inner product for Krylov solves inside `shard_map`. |
+| `count_collectives` | Count cross-device collectives in a compiled function, for tests that bound communication. |
 
 ### [Operators](https://solvax.readthedocs.io/en/latest/api/operators.html)
 
