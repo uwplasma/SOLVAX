@@ -43,26 +43,21 @@ from solvax import (
 
 jax.config.update("jax_enable_x64", True)
 
-_COLLECTIVES = ("all-reduce", "all-gather", "reduce-scatter", "collective-permute", "all-to-all")
-
 pytestmark = pytest.mark.skipif(
     len(jax.devices()) < 8, reason="needs 8 (emulated) devices; see conftest.py"
 )
 
 
 def count_collectives(fn, *args):
-    """Count collective ops in the optimized HLO of ``jit(fn)(*args)``.
+    return solvax.parallel.count_collectives(fn, *args)["total"]
 
-    Async pairs (``-start``/``-done``) are counted once via their start op.
-    """
-    text = jax.jit(fn).lower(*args).compile().as_text()
-    total = 0
-    for line in text.splitlines():
-        for op in _COLLECTIVES:
-            if f"{op}-start(" in line or (f"{op}(" in line and f"{op}-done(" not in line):
-                total += 1
-                break
-    return total
+
+def test_count_collectives_sees_an_all_gather_on_two_devices():
+    mesh = Mesh(np.array(jax.devices()[:2]), axis_names=("i",))
+    x = jax.device_put(jnp.arange(8.0), NamedSharding(mesh, P("i")))
+    counts = solvax.parallel.count_collectives(jnp.sort, x)
+    assert counts["all-gather"] == 1 and counts["total"] == 1
+    assert solvax.parallel.count_collectives(lambda v: 2 * v, x)["total"] == 0
 
 
 def _mesh():

@@ -557,3 +557,27 @@ def map_slab_lines(
         raise ValueError("line transform must preserve the shape of the lines")
     back = jax.lax.all_to_all(result, axis, split_axis=0, concat_axis=1, tiled=True)
     return back[:, :size].reshape(slab.shape)
+
+
+_COLLECTIVES = ("all-gather", "all-to-all", "all-reduce", "reduce-scatter", "collective-permute")
+
+
+def count_collectives(fn: Callable, *args: Any) -> dict[str, int]:
+    """Count cross-device collectives in the compiled HLO of ``jax.jit(fn)(*args)``.
+
+    Returns a count per collective kind and a ``"total"``. Async pairs
+    (``-start``/``-done``) count once. Use it in tests to bound communication.
+
+    The counts are static instructions in the HLO text: a collective inside a
+    loop counts once, and message sizes are not measured. Only the five kinds
+    in ``_COLLECTIVES`` are recognised, and the text form depends on the backend.
+    """
+    text = jax.jit(fn).lower(*args).compile().as_text()
+    counts = dict.fromkeys(_COLLECTIVES, 0)
+    for line in text.splitlines():
+        for op in _COLLECTIVES:
+            if f" {op}(" in line or f" {op}-start(" in line:
+                counts[op] += 1
+                break
+    counts["total"] = sum(counts.values())
+    return counts

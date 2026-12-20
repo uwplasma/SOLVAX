@@ -145,7 +145,9 @@ Because solves are jit-compiled, their communication is inspectable: count the
 collective operations (`all-reduce`, `all-gather`, ...) in the optimized HLO of
 the compiled function. `benchmarks/benchmark_collectives.py` does exactly this,
 and `tests/test_sharding.py` pins the results on an eight-device emulated CPU
-mesh:
+mesh.
+`solvax.parallel.count_collectives(fn, *args)` returns the count per kind and a
+`"total"`, so a test can assert an upper bound on communication.
 
 | case | collectives (primal) | collectives (adjoint) |
 |---|---|---|
