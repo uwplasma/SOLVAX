@@ -60,6 +60,23 @@ def test_count_collectives_sees_an_all_gather_on_two_devices():
     assert solvax.parallel.count_collectives(lambda v: 2 * v, x)["total"] == 0
 
 
+@pytest.mark.parametrize("text", [None, " \n"])
+def test_count_collectives_rejects_missing_hlo_text(monkeypatch, text):
+    class Compiled:
+        def lower(self, *args):
+            return self
+
+        def compile(self):
+            return self
+
+        def as_text(self):
+            return text
+
+    monkeypatch.setattr(solvax.parallel.jax, "jit", lambda fn: Compiled())
+    with pytest.raises(RuntimeError, match="HLO text is unavailable"):
+        solvax.parallel.count_collectives(lambda v: v, 1.0)
+
+
 def _mesh():
     return Mesh(np.array(jax.devices()[:8]), axis_names=("i",))
 
