@@ -166,11 +166,13 @@ def jacobi_smoother(
 ) -> Smoother:
     """Damped point-Jacobi relaxation ``x <- x + omega diag(A)^{-1} r``.
 
-    The default ``omega = 2/3`` is the classical optimum for the model
-    Laplacian. It minimizes the worst high-frequency amplification factor
-    to ``1/3`` per sweep in any dimension
-    (Trottenberg et al., section 2.1). Undamped Jacobi (``omega = 1``)
-    leaves the highest frequencies untouched and is *not* a smoother.
+    For the 1-D model Laplacian, the default ``omega = 2/3`` minimizes
+    the worst high-frequency amplification factor to ``1/3`` per sweep.
+    With full coarsening of the 2-D five-point Laplacian the scaled
+    high-frequency spectrum spans [0.5, 2], so the minimax weight is
+    ``omega = 4/5`` and the corresponding factor is ``3/5`` (Trottenberg
+    et al., section 2.1). Undamped Jacobi (``omega = 1``) leaves the
+    highest frequencies untouched and is *not* a smoother.
 
     Args:
         diagonal: ``diag(A)`` with the shape of the iterate.
@@ -208,9 +210,16 @@ def lambda_max_estimate(
     """Power-iteration estimate of the largest eigenvalue of ``M^{-1} A``.
 
     ``inverse`` is ``diag(A)`` or a callable ``r -> M^{-1} r`` (identity if
-    omitted); ``x0`` may be a pytree. For a spectrum in ``[0, lambda_max]``
-    the estimate approaches the eigenvalue from below, so pad it (PETSc uses
-    1.1) before passing it to :func:`chebyshev_smoother`.
+    omitted). Convergence requires overlap with a dominant eigenvector.
+    A small overlap or a clustered spectrum can make convergence slow.
+    Even multiplying a finite estimate by 1.1 can underestimate the upper
+    endpoint required by :func:`chebyshev_smoother`.
+
+    A zero or extreme squared norm triggers rescaling and can repeat the
+    operator application. Under ``vmap``, both branches may run for all starts.
+    Use a start of moderate magnitude when differentiating with respect to
+    ``x0``. Near the largest representable magnitude, its reverse-mode
+    gradient can underflow even when the estimate is accurate.
 
     Args:
         matvec: ``v -> A v``.
@@ -219,22 +228,48 @@ def lambda_max_estimate(
         iterations: power-iteration steps (static int, >= 1).
 
     Returns:
-        The estimate, a scalar.
+        A real scalar. A zero start or an iterate in the nullspace returns
+        zero with a zero derivative convention at the zero norm. Retry with
+        a different start before using the result as a spectral scale.
     """
     if iterations < 1:
         raise ValueError("iterations must be >= 1")
     apply_inverse = _inverse_action(inverse)
 
-    def norm(v):
-        return jnp.sqrt(sum(jnp.vdot(leaf, leaf).real for leaf in jax.tree.leaves(v)))
+    def squares(v):
+        return sum(jnp.sum((x * jnp.conj(x)).real) for x in jax.tree.leaves(v))
+
+    def normalize(make):
+        # ``make`` builds the vector; the rare branch rebuilds it, so the common
+        # branch keeps it fused with the reduction and the division.
+        v = make()
+        squared = squares(v)
+        plain = jnp.isfinite(squared) & (squared >= jnp.sqrt(jnp.finfo(squared.dtype).tiny))
+
+        def rescaled():
+            # Zero, or squares that overflow or underflow: divide by the largest
+            # magnitude first, capped so its reciprocal stays normal. The factor
+            # cancels in the unit vector, so it carries no derivative.
+            v = make()
+            peak = jnp.max(jnp.stack([jnp.max(jnp.abs(x), initial=0) for x in jax.tree.leaves(v)]))
+            peak = lax.stop_gradient(jnp.minimum(peak, 1 / jnp.finfo(peak.dtype).tiny))
+            divisor = jnp.where(peak == 0, 1, peak)
+            squared = squares(jax.tree.map(lambda x: x / divisor, v))
+            norm = jnp.sqrt(jnp.where(peak == 0, 1, squared))
+            return divisor, norm, peak * norm
+
+        def unscaled():
+            norm = jnp.sqrt(jnp.where(plain, squared, 1))
+            return jnp.ones_like(norm), norm, norm
+
+        divisor, norm, size = lax.cond(plain, unscaled, rescaled)
+        # Keep XLA from combining the two divisions into x / (divisor * norm).
+        return jax.tree.map(lambda x: x / divisor * jnp.reciprocal(norm), v), size
 
     def body(_, state):
-        w = apply_inverse(matvec(state[0]))
-        size = norm(w)
-        return jax.tree.map(lambda leaf: leaf / jnp.where(size > 0, size, 1.0), w), size
+        return normalize(lambda: apply_inverse(matvec(state[0])))
 
-    v0 = jax.tree.map(lambda leaf: leaf / norm(x0), x0)
-    return lax.fori_loop(0, int(iterations), body, (v0, norm(x0) * 0))[1]
+    return lax.fori_loop(0, int(iterations), body, normalize(lambda: x0))[1]
 
 
 def chebyshev_smoother(
@@ -256,17 +291,20 @@ def chebyshev_smoother(
     2003). With ``degree = 1`` it is damped relaxation with ``omega = 2 /
     (lambda_max (1 + 1/ratio))``.
 
-    ``lambda_max`` must bound the spectrum: a mode above it is amplified
-    (by 1.75 at ``1.15 lambda_max`` for degree 4 and ratio 10), so pad an
-    estimate from :func:`lambda_max_estimate`.
+    Use a positive upper bound for ``lambda_max``. Above the interval,
+    the polynomial amplifies error (by 1.75 at ``1.15 lambda_max`` for
+    degree 4 and ratio 10). Choose the lower endpoint to include
+    the frequencies that the coarse grid cannot represent.
 
     Args:
         inverse: ``diag(A)`` (array or pytree, ``M^{-1} r = r / diag``) or a
             callable ``r -> M^{-1} r``.
         lambda_max: upper bound of the spectrum of ``M^{-1} A``.
         ratio: ``lambda_max`` over the lower end of the targeted interval
-            (> 1). The default is PETSc's; hypre uses 1/0.3 and pyamg 33. On a
-            2-D Poisson multigrid-preconditioned CG, ratios 3.3 to 10 gave the
+            (> 1). For fully coarsened periodic 2-D five-point Poisson with
+            diagonal scaling, high frequencies span [0.5, 2], giving ratio 4.
+            The default is PETSc's; hypre uses 1/0.3 and pyamg 33. On a 2-D
+            Poisson multigrid-preconditioned CG, ratios 3.3 to 10 gave the
             same iteration counts within one, and 30 needed up to twice as many.
         degree: polynomial degree (static int, >= 1).
 

@@ -247,19 +247,33 @@ approximate inverse into one:
 | `upwind_smoother` | the upstream-triangular part | streaming/advection |
 | `alternating_smoother` | composition of the above | mixed or unknown anisotropy |
 
-`chebyshev_smoother` needs an upper bound of the spectrum of $M^{-1}A$; a mode
-above it is amplified, so pad the power-iteration estimate as PETSc does:
+Choose the Chebyshev interval to cover the modes that coarsening discards.
+For the periodic five-point Laplacian with diagonal scaling, the eigenvalues
+are $1-(\cos\theta_x+\cos\theta_y)/2$. Halving both grid dimensions
+makes a mode high frequency when either absolute angle reaches $\pi/2$.
+These eigenvalues span $[0.5,2]$, so the ratio is 4. The degree-three
+worst-case error factor on this band is 0.074 with ratio 4 and 0.275
+with the default ratio 10 at the same upper endpoint.
 
 ```python
-import jax, jax.numpy as jnp
+import jax.numpy as jnp
 import solvax as sx
 
 lap = lambda u: 4.0 * u - sum(jnp.roll(u, k, a) for a in (0, 1) for k in (1, -1))
 diag = jnp.full((64, 64), 4.0)
-lam = 1.1 * sx.lambda_max_estimate(lap, jax.random.normal(jax.random.PRNGKey(0), (64, 64)), inverse=diag)
-smooth = sx.chebyshev_smoother(diag, lam, degree=3)  # 3 matvecs per application
-x = smooth(lap, jnp.zeros((64, 64)), jnp.ones((64, 64)))
+smooth = sx.chebyshev_smoother(diag, 2.0, ratio=4.0, degree=3)
+rhs = (-1.0) ** jnp.indices(diag.shape).sum(axis=0)
+x = smooth(lap, jnp.zeros_like(rhs), rhs)
 ```
+
+When the spectrum is unknown, `lambda_max_estimate` depends on the start
+vector and the iteration count. Each step needs one sum reduction for the
+norm. When the sum of squares overflows, underflows or is zero, that step
+first divides by the largest entry magnitude, so extreme finite scales give
+finite results. A zero result can mean a zero start or a
+nullspace direction. Retry with an independent start and check convergence.
+A factor of 1.1 can still miss the top eigenvalue. Prefer an analytic bound
+when available.
 
 On a periodic 2-D Poisson problem preconditioned by a V(1,1) cycle, CG reached
 1e-10 in 7 iterations with degree 3 against 8 with three damped-Jacobi sweeps
