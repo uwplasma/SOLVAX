@@ -170,7 +170,9 @@ def jacobi_smoother(
     the worst high-frequency amplification factor to ``1/3`` per sweep.
     With full coarsening of the 2-D five-point Laplacian the scaled
     high-frequency spectrum spans [0.5, 2], so the minimax weight is
-    ``omega = 4/5`` and the corresponding factor is ``3/5``.
+    ``omega = 4/5`` and the corresponding factor is ``3/5`` (Trottenberg
+    et al., section 2.1). Undamped Jacobi (``omega = 1``) leaves the
+    highest frequencies untouched and is *not* a smoother.
 
     Args:
         diagonal: ``diag(A)`` with the shape of the iterate.
@@ -228,26 +230,40 @@ def lambda_max_estimate(
         raise ValueError("iterations must be >= 1")
     apply_inverse = _inverse_action(inverse)
 
-    def normalize(v):
-        # Scale before squaring. The common factor cancels in the unit vector
-        # and is restored in the norm, so its derivative is unnecessary.
-        # A complex magnitude can overflow even when both components are finite.
-        peaks = [
-            jnp.max(jnp.maximum(jnp.abs(jnp.real(x)), jnp.abs(jnp.imag(x))), initial=0)
-            for x in jax.tree.leaves(v)
-        ]
-        peak = lax.stop_gradient(jnp.max(jnp.stack(peaks)))
-        divisor = jnp.where(peak == 0, 1.0, peak)
-        scaled = jax.tree.map(lambda x: x / divisor, v)
-        squared = sum(jnp.vdot(x, x).real for x in jax.tree.leaves(scaled))
-        norm = jnp.sqrt(jnp.where(peak == 0, 1.0, squared))
-        # Keep XLA from combining two divisions into x / (divisor * norm).
-        return jax.tree.map(lambda x: x * jnp.reciprocal(norm), scaled), peak * norm
+    def squares(v):
+        return sum(jnp.sum((x * jnp.conj(x)).real) for x in jax.tree.leaves(v))
+
+    def normalize(make):
+        # ``make`` builds the vector; the rare branch rebuilds it, so the common
+        # branch keeps it fused with the reduction and the division.
+        v = make()
+        squared = squares(v)
+        plain = jnp.isfinite(squared) & (squared >= jnp.sqrt(jnp.finfo(squared.dtype).tiny))
+
+        def rescaled():
+            # Zero, or squares that overflow or underflow: divide by the largest
+            # magnitude first, capped so its reciprocal stays normal. The factor
+            # cancels in the unit vector, so it carries no derivative.
+            v = make()
+            peak = jnp.max(jnp.stack([jnp.max(jnp.abs(x), initial=0) for x in jax.tree.leaves(v)]))
+            peak = lax.stop_gradient(jnp.minimum(peak, 1 / jnp.finfo(peak.dtype).tiny))
+            divisor = jnp.where(peak == 0, 1, peak)
+            squared = squares(jax.tree.map(lambda x: x / divisor, v))
+            norm = jnp.sqrt(jnp.where(peak == 0, 1, squared))
+            return divisor, norm, peak * norm
+
+        def unscaled():
+            norm = jnp.sqrt(jnp.where(plain, squared, 1))
+            return jnp.ones_like(norm), norm, norm
+
+        divisor, norm, size = lax.cond(plain, unscaled, rescaled)
+        # Keep XLA from combining the two divisions into x / (divisor * norm).
+        return jax.tree.map(lambda x: x / divisor * jnp.reciprocal(norm), v), size
 
     def body(_, state):
-        return normalize(apply_inverse(matvec(state[0])))
+        return normalize(lambda: apply_inverse(matvec(state[0])))
 
-    return lax.fori_loop(0, int(iterations), body, normalize(x0))[1]
+    return lax.fori_loop(0, int(iterations), body, normalize(lambda: x0))[1]
 
 
 def chebyshev_smoother(
@@ -270,7 +286,8 @@ def chebyshev_smoother(
     (lambda_max (1 + 1/ratio))``.
 
     Use a positive upper bound for ``lambda_max``. Above the interval,
-    the polynomial can amplify error. Choose the lower endpoint to include
+    the polynomial amplifies error (by 1.75 at ``1.15 lambda_max`` for
+    degree 4 and ratio 10). Choose the lower endpoint to include
     the frequencies that the coarse grid cannot represent.
 
     Args:
@@ -280,6 +297,9 @@ def chebyshev_smoother(
         ratio: ``lambda_max`` over the lower end of the targeted interval
             (> 1). For fully coarsened periodic 2-D five-point Poisson with
             diagonal scaling, high frequencies span [0.5, 2], giving ratio 4.
+            The default is PETSc's; hypre uses 1/0.3 and pyamg 33. On a 2-D
+            Poisson multigrid-preconditioned CG, ratios 3.3 to 10 gave the
+            same iteration counts within one, and 30 needed up to twice as many.
         degree: polynomial degree (static int, >= 1).
 
     Returns:

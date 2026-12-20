@@ -568,6 +568,8 @@ def test_power_iteration_zero_start_and_nullspace(dtype):
     assert values.dtype == starts.real.dtype
     grad = jax.grad(lambda v: jax.vmap(estimate)(v).sum())(starts)
     assert jnp.isfinite(grad).all()
+    assert jax.jvp(estimate, (starts[0],), (starts[2],))[1] == 0
+    assert (jax.grad(estimate)(starts[0]) == 0).all()
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64, jnp.complex64, jnp.complex128])
@@ -596,6 +598,31 @@ def test_power_iteration_finite_components_with_unrepresentable_magnitude(dtype)
         return lambda_max_estimate(lambda y: y, x, iterations=3)
 
     np.testing.assert_allclose(jax.jit(estimate)(start), 1, rtol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64, jnp.complex64, jnp.complex128])
+def test_power_iteration_scales_the_start_before_the_first_matvec(dtype):
+    start = jnp.full(2, 0.8 * float(jnp.finfo(dtype).max), dtype=dtype)
+    matrix = jnp.diag(jnp.array([2, 1], dtype=dtype))
+    estimate = lambda_max_estimate(lambda y: matrix @ y, start, iterations=40)
+    np.testing.assert_allclose(estimate, 2, rtol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [jnp.complex64, jnp.complex128])
+def test_power_iteration_complex_starts_with_extreme_parts(dtype):
+    huge, tiny = 0.8 * float(jnp.finfo(dtype).max), float(jnp.finfo(dtype).tiny)
+    starts = jnp.array(
+        [
+            [complex(huge, -huge), complex(huge, huge)],
+            [complex(tiny, tiny), complex(-tiny, tiny)],
+            [complex(huge, tiny), complex(tiny, -huge)],
+            [complex(tiny, huge), complex(-tiny, huge)],
+        ],
+        dtype=dtype,
+    )
+    eig = jnp.array([1.0, 2.0], dtype=starts.real.dtype)
+    values = jax.jit(jax.vmap(lambda x: lambda_max_estimate(lambda y: eig * y, x, iterations=40)))
+    np.testing.assert_allclose(values(starts), 2, rtol=1e-6)
 
 
 def test_power_iteration_zero_tree_and_clustered_spectrum():
