@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 SCRIPT = """
@@ -150,7 +152,7 @@ assert bool(reference.converged)
 inner = solvax.axis_inner_product("m")
 
 
-def sharded_solve(alpha_local, theta_local, rhs_local):
+def sharded_solve(alpha_local, theta_local, rhs_local, options=dict(inner_product=inner)):
     def matvec(x):
         rolled = jax.lax.ppermute(
             x, "m", perm=[(i, (i + 1) % 4) for i in range(4)]
@@ -159,7 +161,7 @@ def sharded_solve(alpha_local, theta_local, rhs_local):
         return alpha_local * x - 1j * theta_local * neighbor
 
     solution = solvax.gmres(
-        matvec, rhs_local, rtol=1.0e-12, max_restarts=200, inner_product=inner
+        matvec, rhs_local, rtol=1.0e-12, max_restarts=200, **options
     )
     return solution.x, solution.residual_norm
 
@@ -177,6 +179,20 @@ x_sharded, residual = shard_map(
 gap = float(jnp.max(jnp.abs(x_sharded - reference.x)))
 scale = float(jnp.max(jnp.abs(reference.x)))
 assert gap < 1.0e-10 * max(scale, 1.0), gap
+
+# With axis_name the matrix path makes two reductions per iteration. Outside the
+# 32-row Arnoldi stage there are four norms and one exchange for the residual.
+flat = shard_map(
+    lambda *shards: sharded_solve(*shards, options=dict(axis_name="m", restart=32)),
+    mesh=mesh,
+    in_specs=(PartitionSpec("m"), PartitionSpec("m"), PartitionSpec("m")),
+    out_specs=(PartitionSpec("m"), PartitionSpec()),
+    **check_off,
+)
+x_flat, _ = flat(alpha, theta, rhs)
+assert float(jnp.max(jnp.abs(x_flat - reference.x))) < 1.0e-10 * max(scale, 1.0)
+counts = solvax.count_collectives(flat, alpha, theta, rhs)
+assert counts["collective-permute"] == 2 and counts["all-reduce"] <= 2 + 4, counts
 
 import numpy as np
 
@@ -233,3 +249,50 @@ def test_axis_inner_product_weights_in_process() -> None:
     assert jnp.allclose(got, expected)
     plain = jax.vmap(solvax.axis_inner_product("m"), axis_name="m")(u, v)
     assert jnp.allclose(plain, jnp.vdot(u, v))
+
+
+@pytest.mark.parametrize("restart", [20, 100])
+def test_gmres_axis_name_matches_the_unsplit_solve(restart) -> None:
+    # Loss of orthogonality of classical Gram-Schmidt with two passes stays at
+    # rounding level whatever the conditioning: Giraud, Langou, Rozloznik &
+    # van den Eshof, Numer. Math. 101, 87 (2005).
+    import jax
+    import jax.numpy as jnp
+
+    import solvax
+    from solvax.krylov import _array_norm, _fgmres_cycle
+
+    b = jax.random.normal(jax.random.PRNGKey(1), (512,))
+    single = b.dtype == jnp.float32
+    d = jnp.logspace(0, -2, 512)
+    split = lambda v: v.reshape(4, -1)  # noqa: E731
+    options = dict(restart=restart, rtol=1e-4 if single else 1e-10, max_restarts=300)
+
+    def solve(d, b, **kw):
+        return solvax.gmres(lambda v: d * v, b, **options, **kw)
+
+    whole = jax.jit(solve)(d, b)
+    parts = jax.vmap(lambda d, b: solve(d, b, axis_name="m"), axis_name="m")(split(d), split(b))
+    assert bool(whole.converged) and bool(parts.converged.all())
+    assert abs(int(parts.iterations[0]) - int(whole.iterations)) <= 1
+    assert jnp.max(jnp.abs(parts.x.ravel() - whole.x)) < 1e2 * options["rtol"] * jnp.max(jnp.abs(whole.x))
+
+    def basis(d, b):
+        beta, empty = _array_norm(b, "m"), jnp.zeros((b.size, 0), b.dtype)
+        out = _fgmres_cycle(lambda v: d * v, lambda v: v, b, beta, 0 * beta, restart, empty, empty,
+                            fixed_work=False, axis_name="m")
+        return out[2], out[4][0]
+
+    steps, shards = jax.vmap(basis, axis_name="m")(split(jnp.logspace(0, -14, 512)), split(b))
+    V = jnp.concatenate(list(shards), axis=1)[: int(steps[0])]
+    assert int(steps[0]) == restart
+    assert jnp.max(jnp.abs(V @ V.T - jnp.eye(restart))) < 50 * jnp.finfo(b.dtype).eps
+
+
+def test_gmres_axis_name_needs_a_flat_array() -> None:
+    import jax.numpy as jnp
+
+    import solvax
+
+    with pytest.raises(ValueError, match="axis_name"):
+        solvax.gmres(lambda v: v, jnp.ones((2, 2)), axis_name="m")

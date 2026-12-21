@@ -76,6 +76,11 @@ the solution afterward, or supply an `inner_product` such as
 the shape-general PyTree path and the operator, initial guess, and
 preconditioner must preserve that array/PyTree structure.
 
+Inside `shard_map`, pass `axis_name=` when `b` is a flat local shard. GMRES
+then stays on its matrix path and makes two reductions per iteration: one for
+the first Gram-Schmidt pass, one for the second pass and the norm. Call
+`shard_map` with `check_vma=False`.
+
 ### Output
 
 `KrylovSolution` contains `x`, true `residual_norm`, total inner
