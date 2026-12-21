@@ -156,6 +156,39 @@ def test_pcg_is_scale_invariant_and_jacobi_reduces_iterations():
     assert jnp.allclose(jacobi.x, scaled.x, rtol=tolerance)
 
 
+@pytest.mark.parametrize("single_reduction", [False, True])
+@pytest.mark.parametrize("decades", [0.0, 1.0])
+def test_pcg_error_obeys_the_chebyshev_bound(single_reduction, decades):
+    """``|e_k|_A <= 2 ((sqrt(kappa) - 1) / (sqrt(kappa) + 1))^k |e_0|_A`` (Shewchuk 1994, Eq. 52).
+
+    ``A = S L S`` with ``L`` the 1D Dirichlet Laplacian and ``M = S^2``, so ``kappa`` is that of
+    ``L``, whose eigenvalues are ``4 sin^2(j pi / (2 (n + 1)))``. Since ``r = A e``, the stopping
+    norm ``sqrt(r^T A^-1 r)`` makes the residual history the A-norm of the error.
+    """
+    n, steps = 32, 20
+    scale = jnp.logspace(0.0, decades, n)
+    laplacian = 2.0 * jnp.eye(n) - jnp.eye(n, k=1) - jnp.eye(n, k=-1)
+    matrix = scale[:, None] * laplacian * scale
+    inverse = jnp.linalg.inv(laplacian) / scale[:, None] / scale
+    rhs = scale * jax.random.normal(jax.random.key(0), (n,))
+    solution = pcg(
+        lambda v: matrix @ v,
+        rhs,
+        precond=lambda r: r / scale**2,
+        norm=lambda r: jnp.sqrt(r @ inverse @ r),
+        rtol=0.0,
+        max_steps=steps,
+        single_reduction=single_reduction,
+    )
+    errors = solution.residual_history
+    root = 1.0 / jnp.tan(jnp.pi / (2 * (n + 1)))  # sqrt(kappa)
+    ratio = errors / (2.0 * ((root - 1) / (root + 1)) ** jnp.arange(steps + 1) * errors[0])
+    error = solution.x - inverse @ rhs
+    tolerance = float(jnp.finfo(rhs.dtype).eps) ** 0.5
+    assert jnp.isclose(errors[-1], jnp.sqrt(error @ matrix @ error), rtol=tolerance)
+    assert jnp.all(jnp.diff(errors) < 0) and jnp.all(ratio <= 1.0)
+
+
 def test_pcg_validates_inputs_and_status_names():
     with pytest.raises(ValueError, match="max_steps"):
         pcg(lambda x: x, jnp.ones(1), max_steps=-1)
