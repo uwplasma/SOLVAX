@@ -182,11 +182,16 @@ def _tree_dot(left: PyTree, right: PyTree) -> jax.Array:
     return sum(products[1:], products[0])
 
 
-def _tree_norm(value: PyTree, inner_product: InnerProduct) -> jax.Array:
-    squared = jnp.maximum(jnp.real(inner_product(value, value)), 0.0)
+def _root(squared: jax.Array) -> jax.Array:
+    """Square root of a squared norm, with a zero derivative at and below zero."""
+    squared = jnp.maximum(jnp.real(squared), 0.0)
     positive = squared > 0
     norm = jnp.where(positive, jnp.sqrt(jnp.where(positive, squared, 1.0)), 0.0)
     return jnp.where(jnp.isnan(squared), squared, norm)
+
+
+def _tree_norm(value: PyTree, inner_product: InnerProduct) -> jax.Array:
+    return _root(inner_product(value, value))
 
 
 def _array_norm(value: jax.Array, axis_name: str | None = None) -> jax.Array:
@@ -194,10 +199,7 @@ def _array_norm(value: jax.Array, axis_name: str | None = None) -> jax.Array:
     squared = jnp.vdot(value, value)
     if axis_name is not None:
         squared = lax.psum(squared, axis_name)
-    squared = jnp.maximum(jnp.real(squared), 0.0)
-    positive = squared > 0
-    norm = jnp.where(positive, jnp.sqrt(jnp.where(positive, squared, 1.0)), 0.0)
-    return jnp.where(jnp.isnan(squared), squared, norm)
+    return _root(squared)
 
 
 def _tree_basis(value: PyTree, size: int) -> PyTree:
@@ -296,7 +298,7 @@ def _reduced_cgs2(V: jax.Array, w: jax.Array, axis_name: str):
     w = w - h1 @ V
     reduced = lax.psum(jnp.append(jnp.conj(V) @ w, jnp.vdot(w, w)), axis_name)
     h2, squared = reduced[:-1], jnp.real(reduced[-1])
-    norm = jnp.sqrt(jnp.maximum(squared - jnp.sum(jnp.abs(h2) ** 2), 0.0))
+    norm = _root(squared - jnp.sum(jnp.abs(h2) ** 2))
     return h1 + h2, w - h2 @ V, norm
 
 

@@ -275,7 +275,8 @@ def test_gmres_axis_name_matches_the_unsplit_solve(restart) -> None:
     parts = jax.vmap(lambda d, b: solve(d, b, axis_name="m"), axis_name="m")(split(d), split(b))
     assert bool(whole.converged) and bool(parts.converged.all())
     assert abs(int(parts.iterations[0]) - int(whole.iterations)) <= 1
-    assert jnp.max(jnp.abs(parts.x.ravel() - whole.x)) < 1e2 * options["rtol"] * jnp.max(jnp.abs(whole.x))
+    allowed = 1e2 * options["rtol"] * jnp.max(jnp.abs(whole.x))
+    assert jnp.max(jnp.abs(parts.x.ravel() - whole.x)) < allowed
 
     def basis(d, b):
         beta, empty = _array_norm(b, "m"), jnp.zeros((b.size, 0), b.dtype)
@@ -287,6 +288,26 @@ def test_gmres_axis_name_matches_the_unsplit_solve(restart) -> None:
     V = jnp.concatenate(list(shards), axis=1)[: int(steps[0])]
     assert int(steps[0]) == restart
     assert jnp.max(jnp.abs(V @ V.T - jnp.eye(restart))) < 50 * jnp.finfo(b.dtype).eps
+
+
+def test_gmres_axis_name_gradient_at_exact_breakdown() -> None:
+    # The Krylov space of A = a I has one dimension, so the first step leaves
+    # w = 0 exactly. x = b / a gives d sum(x) / da = -sum(b) / a^2.
+    import jax
+    import jax.numpy as jnp
+
+    import solvax
+
+    b = jnp.ones((4, 4))
+
+    def total(a):
+        solve = lambda b: solvax.gmres(  # noqa: E731
+            lambda v: a * v, b, restart=3, rtol=1e-6, max_restarts=1,
+            fixed_work=True, axis_name="m")
+        return jnp.sum(jax.vmap(solve, axis_name="m")(b).x)
+
+    value, slope = jax.value_and_grad(total)(2.0)
+    assert jnp.allclose(value, 8.0) and jnp.allclose(slope, -4.0)
 
 
 def test_gmres_axis_name_needs_a_flat_array() -> None:
