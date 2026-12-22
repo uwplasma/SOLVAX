@@ -156,6 +156,39 @@ def test_pcg_is_scale_invariant_and_jacobi_reduces_iterations():
     assert jnp.allclose(jacobi.x, scaled.x, rtol=tolerance)
 
 
+@pytest.mark.parametrize("single_reduction", [False, True])
+@pytest.mark.parametrize("decades", [0.0, 1.0])
+def test_pcg_error_obeys_the_chebyshev_bound(single_reduction, decades):
+    """``|e_k|_A <= 2 ((sqrt(kappa) - 1) / (sqrt(kappa) + 1))^k |e_0|_A`` (Shewchuk 1994, Eq. 52).
+
+    ``A = S L S`` with ``L`` the 1D Dirichlet Laplacian and ``M = S^2``, so ``kappa`` is that of
+    ``L``, whose eigenvalues are ``4 sin^2(j pi / (2 (n + 1)))``. Since ``r = A e``, the stopping
+    norm ``sqrt(r^T A^-1 r)`` makes the residual history the A-norm of the error.
+    """
+    n, steps = 32, 20
+    scale = jnp.logspace(0.0, decades, n)
+    laplacian = 2.0 * jnp.eye(n) - jnp.eye(n, k=1) - jnp.eye(n, k=-1)
+    matrix = scale[:, None] * laplacian * scale
+    inverse = jnp.linalg.inv(laplacian) / scale[:, None] / scale
+    rhs = scale * jax.random.normal(jax.random.key(0), (n,))
+    solution = pcg(
+        lambda v: matrix @ v,
+        rhs,
+        precond=lambda r: r / scale**2,
+        norm=lambda r: jnp.sqrt(r @ inverse @ r),
+        rtol=0.0,
+        max_steps=steps,
+        single_reduction=single_reduction,
+    )
+    errors = solution.residual_history
+    root = 1.0 / jnp.tan(jnp.pi / (2 * (n + 1)))  # sqrt(kappa)
+    ratio = errors / (2.0 * ((root - 1) / (root + 1)) ** jnp.arange(steps + 1) * errors[0])
+    error = solution.x - inverse @ rhs
+    tolerance = float(jnp.finfo(rhs.dtype).eps) ** 0.5
+    assert jnp.isclose(errors[-1], jnp.sqrt(error @ matrix @ error), rtol=tolerance)
+    assert jnp.all(jnp.diff(errors) < 0) and jnp.all(ratio <= 1.0)
+
+
 def test_pcg_validates_inputs_and_status_names():
     with pytest.raises(ValueError, match="max_steps"):
         pcg(lambda x: x, jnp.ones(1), max_steps=-1)
@@ -286,6 +319,9 @@ def test_pcg_linear_solve_supports_jacfwd_vmap_and_hessian():
     a0 = jnp.array([[4.0, 1.0, 0.0], [1.0, 3.0, 0.5], [0.0, 0.5, 2.0]])
     b0 = jnp.array([1.0, -2.0, 3.0])
     theta = jnp.array([1.2, 0.5, 0.8])
+    floor = 16 * float(jnp.finfo(a0.dtype).eps)
+    tight = {"rtol": max(1.0e-10, floor), "atol": max(1.0e-12, floor)}
+    loose = {"rtol": max(1.0e-9, floor), "atol": max(1.0e-11, floor)}
 
     def vec_both(t):
         sol = pcg_linear_solve(
@@ -303,21 +339,17 @@ def test_pcg_linear_solve_supports_jacfwd_vmap_and_hessian():
         (vec_both, lambda t: jnp.linalg.solve(a0 + jnp.diag(t), b0 * t[0])),
         (vec_const_rhs, lambda t: jnp.linalg.solve(a0 + jnp.diag(t), b0)),
     ):
-        assert jnp.allclose(
-            jax.jacfwd(fn)(theta), jax.jacfwd(ref)(theta), rtol=1.0e-10, atol=1.0e-12
-        )
+        assert jnp.allclose(jax.jacfwd(fn)(theta), jax.jacfwd(ref)(theta), **tight)
         batch = jnp.stack([theta, 1.3 * theta])
         assert jnp.allclose(
             jax.vmap(jax.jacfwd(fn))(batch),
             jax.vmap(jax.jacfwd(ref))(batch),
-            rtol=1.0e-10,
-            atol=1.0e-12,
+            **tight,
         )
         assert jnp.allclose(
             jax.hessian(lambda t, f=fn: jnp.sum(f(t) ** 2))(theta),
             jax.hessian(lambda t, r=ref: jnp.sum(r(t) ** 2))(theta),
-            rtol=1.0e-9,
-            atol=1.0e-11,
+            **loose,
         )
 
 

@@ -1,3 +1,4 @@
+import math
 from fractions import Fraction
 
 import jax
@@ -52,6 +53,47 @@ def test_observed_order_matches_tableau(pair):
         return
     e1, e2 = advance(pair, 40), advance(pair, 80)
     assert np.log2(e1 / e2) == pytest.approx(pair.order, abs=0.15)
+
+
+def graft(tree):
+    """Every tree with one leaf more than ``tree``, a sorted tuple of its subtrees."""
+    yield tuple(sorted((*tree, ())))
+    for i, sub in enumerate(tree):
+        for grown in graft(sub):
+            yield tuple(sorted((*tree[:i], grown, *tree[i + 1 :])))
+
+
+def size(tree):
+    return 1 + sum(map(size, tree))
+
+
+def density(tree):
+    return size(tree) * math.prod(map(density, tree))
+
+
+def stage_weights(a, tree):
+    return math.prod((a @ stage_weights(a, sub) for sub in tree), start=np.ones(len(a)))
+
+
+@pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
+def test_order_conditions_hold_on_every_rooted_tree(pair):
+    # Order p needs sum_i b_i Phi_i(t) = 1/gamma(t) for each rooted tree t of up to p vertices
+    # (Butcher 1963). Both weight rows meet their order and miss a condition of the next one.
+    trees = [{()}]
+    while len(trees) < 9:
+        trees.append({grown for tree in trees[-1] for grown in graft(tree)})
+    assert [len(level) for level in trees] == [1, 1, 2, 4, 9, 20, 48, 115, 286]  # OEIS A000081
+    a = np.zeros((len(pair.b), len(pair.b)))
+    for i, row in enumerate(pair.a, 1):
+        a[i, : len(row)] = row
+    np.testing.assert_allclose(a.sum(1), pair.c, rtol=0, atol=1e-14)
+    b = np.array(pair.b)
+    for weights, order in ((b, pair.order), (b - np.array(pair.e), pair.embedded_order)):
+        defects = [
+            max(abs(weights @ stage_weights(a, tree) - 1 / density(tree)) for tree in level)
+            for level in trees[: order + 1]
+        ]
+        assert max(defects[:-1]) < 1e-14 and defects[-1] > 1e-8
 
 
 @pytest.mark.parametrize("pair", list(PAIRS.values()), ids=list(PAIRS))
