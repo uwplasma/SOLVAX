@@ -644,8 +644,8 @@ def _block_thomas_solve_regenerated(
     if int(rhs.shape[0]) != n_blocks:
         raise ValueError("rhs leading dimension must equal n_blocks")
 
-    fdt = delta_lu.dtype
     work = jnp.result_type(rhs, factors.work_dtype)
+    fdt = _same_kind(delta_lu.dtype, work)
     trans = 1 if transpose else 0
     swap = lambda block: jnp.swapaxes(block, -1, -2)  # noqa: E731
     read = lambda values, index: jax.lax.dynamic_index_in_dim(  # noqa: E731
@@ -656,7 +656,7 @@ def _block_thomas_solve_regenerated(
     )
 
     def tsolve(lu, piv, v):
-        return lu_solve((lu, piv), v.astype(fdt), trans=trans).astype(work)
+        return lu_solve((lu.astype(fdt), piv), v.astype(fdt), trans=trans).astype(work)
 
     def down_step(carry, inputs):
         z_next, values = carry
@@ -719,8 +719,8 @@ def _block_thomas_solve_normalized(
     """
     delta_lu, delta_piv, coupling, upper = factors
     coupling, upper = jnp.asarray(coupling), jnp.asarray(upper)
-    fdt = delta_lu.dtype
     work = jnp.result_type(rhs, coupling)
+    fdt = _same_kind(delta_lu.dtype, work)
     n = rhs.shape[0]
     trans = 1 if transpose else 0
     swap = lambda a: jnp.swapaxes(a, -1, -2)  # noqa: E731
@@ -732,7 +732,7 @@ def _block_thomas_solve_normalized(
     )
 
     def tsolve(lu, piv, v):
-        return lu_solve((lu, piv), v.astype(fdt), trans=trans).astype(work)
+        return lu_solve((lu.astype(fdt), piv), v.astype(fdt), trans=trans).astype(work)
 
     def up_step(carry, inputs):
         y_next, values = carry
@@ -940,14 +940,14 @@ def _cyclic_reduction_solve(
     the same tree: ``x_e = S^{-T}(b_e - T^T b_o)``, ``x_o = E^{-T}(b_o - G^T
     x_e)``.
     """
-    rhs = jnp.asarray(rhs)
-    fdt = factors.leaf.delta_lu.dtype
     work = jnp.result_type(rhs, factors.leaf.coupling)
+    rhs = jnp.asarray(rhs, work)
+    fdt = _same_kind(factors.leaf.delta_lu.dtype, work)
     trans = int(transpose)
 
     def odd_solve(level, v):
         return jax.vmap(lambda a, b, r: lu_solve((a, b), r.astype(fdt), trans=trans))(
-            level.odd_lu, level.odd_piv, v
+            level.odd_lu.astype(fdt), level.odd_piv, v
         ).astype(work)
 
     def pad(v, n):  # append zero rows up to length n
@@ -1244,8 +1244,8 @@ def block_thomas_solve_ops(
     n_blocks = int(blocks.shape[0])
     if int(rhs.shape[0]) != n_blocks:
         raise ValueError("rhs leading dimension must equal n_blocks")
-    fdt = blocks.dtype
     work = jnp.result_type(rhs, factors.work_dtype)
+    fdt = _same_kind(blocks.dtype, work)
 
     # Recompute coupling weights in reverse mode instead of saving a copy per scan step.
     def apply(k, z, *, which, transpose):
@@ -1260,7 +1260,7 @@ def block_thomas_solve_ops(
     if factors.store == "lu":
 
         def inverse(k, v):
-            factor = (read(blocks, k), read(pivots, k))
+            factor = (read(blocks, k).astype(fdt), read(pivots, k))
             return lu_solve(factor, v.astype(fdt), trans=int(transpose)).astype(work)
 
     else:
