@@ -2,6 +2,7 @@
 
 from functools import partial
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -22,6 +23,7 @@ from solvax import (
     block_thomas_truncated_fn_with_residual,
     block_tridiag_matvec,
     block_tridiag_relative_residual,
+    direct,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -1510,6 +1512,94 @@ def test_cyclic_reduction_derivatives_and_transforms():
     )
     with pytest.raises(ValueError, match="cutoff"):
         block_cyclic_reduction_factor(lower, diag, upper, cutoff=0)
+
+
+ROUTES = ["stored", "normalized", "generated", "cyclic", "ops", "inverse"]
+
+
+def factor_by(route, lower, diag, upper, factor_dtype=None):
+    """Return ``(solve, factors)`` of one storage policy."""
+    n_blocks = diag.shape[0]
+    if route == "cyclic":
+        factors = block_cyclic_reduction_factor(
+            lower, diag, upper, factor_dtype=factor_dtype, cutoff=2
+        )
+    elif route == "generated":
+        factors = block_thomas_factor_fn(
+            lambda k: (lower[k], diag[k], upper[k]),
+            n_blocks,
+            store_offdiagonals=False,
+            factor_dtype=factor_dtype,
+        )
+    elif route in ("ops", "inverse"):
+
+        def couple(bands, k, x, which, transpose):
+            inside = k > 0 if which == "lower" else k < n_blocks - 1
+            block = bands[which == "upper"][k] * inside
+            return (block.T if transpose else block) @ x
+
+        store = "lu" if route == "ops" else "inverse"
+        return direct.block_thomas_solve_ops, direct.block_thomas_factor_ops(
+            diag, couple, (lower, upper), factor_dtype=factor_dtype, store=store
+        )
+    else:
+        factors = block_thomas_factor(
+            lower, diag, upper, factor_dtype=factor_dtype, normalized=route == "normalized"
+        )
+    return block_thomas_solve, factors
+
+
+@pytest.mark.parametrize("factor_dtype,tol", [(None, 1e-13), (jnp.float32, 1e-6)])
+@pytest.mark.parametrize("complex_bands", [False, True])
+@pytest.mark.parametrize("route", ROUTES)
+def test_solve_when_only_the_bands_or_only_the_rhs_are_complex(
+    route, complex_bands, factor_dtype, tol
+):
+    """``A x = b`` holds in the complex numbers when one side is real, in both directions."""
+    (lower, diag, upper, rhs), dense = make_system(7, 3, 2, seed=21)
+    if complex_bands:
+        (*others, _), other = make_system(7, 3, seed=24)
+        lower, diag, upper = jax.tree.map(
+            lambda a, b: a + 0.5j * b, [lower, diag, upper], others
+        )
+        dense = dense + 0.5j * other
+    else:
+        rhs = rhs + 1j * rhs[::-1]
+    solve, factors = factor_by(route, lower, diag, upper, factor_dtype)
+    b = np.asarray(rhs).reshape(21, 2)
+    for transpose, matrix in ((False, dense), (True, dense.T)):
+        x = np.asarray(solve(factors, rhs, transpose=transpose)).reshape(21, 2)
+        assert np.linalg.norm(matrix @ x - b) < tol * np.linalg.norm(b)
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+@pytest.mark.parametrize("route", ROUTES)
+def test_complex_rhs_derivatives_are_those_of_its_two_real_solves(route, transpose):
+    """With real factors ``x = x(Re b) + i x(Im b)``, and so do its jvp and vjp."""
+    (lower, diag, upper, rhs), _ = make_system(7, 3, seed=23)
+    solve, factors = factor_by(route, lower, diag, upper)
+    varied, fixed = eqx.partition(factors, eqx.is_inexact_array)
+
+    def whole(varied, b):
+        return solve(eqx.combine(varied, fixed), b, transpose=transpose)
+
+    def parts(varied, b):
+        return whole(varied, b.real) + 1j * whole(varied, b.imag)
+
+    point = (varied, rhs + 1j * rhs[::-1])
+    tangent = jax.tree.map(jnp.cos, point)
+    results = []
+    for f in (whole, parts):
+        x, dx = jax.jvp(f, point, tangent)
+        results.append((x, dx, jax.vjp(f, *point)[1](jnp.sin(x))))
+    jax.tree.map(partial(np.testing.assert_allclose, rtol=1e-10, atol=1e-13), *results)
+
+
+def test_block_thomas_of_real_bands_and_complex_rhs():
+    (lower, diag, upper, rhs), dense = make_system(5, 3, seed=22)
+    rhs = rhs + 1j * rhs[::-1]
+    x = np.asarray(block_thomas(lower, diag, upper, rhs)).ravel()
+    np.testing.assert_allclose(dense @ x, np.asarray(rhs).ravel(), rtol=1e-12)
 
 
 def test_complex_shift_on_real_bands_keeps_its_imaginary_part():
