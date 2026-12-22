@@ -27,6 +27,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from solvax._reuse import reuse_compile
 from solvax.krylov import gmres
 
 PyTree = Any
@@ -664,7 +665,7 @@ def pseudo_transient_continuation(
 
 
 @partial(
-    jax.jit,
+    reuse_compile,
     static_argnames=(
         "residual_fn",
         "mass",
@@ -739,7 +740,10 @@ def adaptive_continuation(
 
     Args:
         residual_fn: residual ``F(x, alpha)``; ``alpha`` is passed as a traced
-            scalar array, and the function is a static ``jit`` argument (hashable).
+            scalar array. Outside ``jax.jit`` the function is
+            traced on every call. New arrays reuse the compiled solve, unless the
+            function is itself jitted. A new Python or NumPy scalar compiles
+            again, so pass such a value as ``jnp.asarray(value)``.
         x0: state at ``alpha0``, used as the initial guess of the first stage.
         alpha0: starting parameter value (finite); the direction toward
             ``continuation_config.target`` is fixed from it.
@@ -870,7 +874,7 @@ def pseudo_arclength_residual(
 
 
 @partial(
-    jax.jit,
+    reuse_compile,
     static_argnames=(
         "residual_fn",
         "config",
@@ -964,7 +968,8 @@ def pseudo_arclength_corrector(
     reuse one compiled executable.  Provide at most one preconditioner.
 
     Args:
-        residual_fn: residual ``F(x, alpha)``; a static ``jit`` argument.
+        residual_fn: residual ``F(x, alpha)``, traced on every call, as in
+            :func:`adaptive_continuation`.
         initial: initial bordered state ``(x, alpha)``.
         tangent: branch tangent ``(t_x, t_alpha)`` (dynamic).
         predictor: predicted point ``(x_p, alpha_p)`` (dynamic).

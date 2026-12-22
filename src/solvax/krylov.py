@@ -60,7 +60,7 @@ import jax.numpy as jnp
 from jax import lax
 from jax.scipy.linalg import solve_triangular
 
-from solvax._reuse import call_reusing_compile
+from solvax._reuse import reuse_compile
 
 PyTree = Any
 MatVec = Callable[[PyTree], PyTree]
@@ -894,7 +894,10 @@ def _gmres_impl(
 
     Args:
         matvec: the operator ``v -> A v`` on an array or pytree; must be pure
-            JAX (traceable) and preserve the input structure.
+            JAX (traceable) and preserve the input structure. Outside ``jax.jit`` the function is
+            traced on every call. New arrays reuse the compiled solve, unless the
+            function is itself jitted. A new Python or NumPy scalar compiles
+            again, so pass such a value as ``jnp.asarray(value)``.
         b: right-hand side: a scalar, an array of any rank, or a pytree.
             Pytree leaves must have one common inexact dtype.
         x0: initial guess (defaults to zeros).
@@ -1022,7 +1025,8 @@ def _gcrot_impl(
     supported here, use :func:`gmres`, which is pytree-native.
 
     Args:
-        matvec: the operator ``v -> A v``, on arrays shaped like ``b``.
+        matvec: the operator ``v -> A v``, on arrays shaped like ``b``;
+            traced on every call, as in :func:`gmres`.
         b: right-hand side, an array of any rank; ``n`` below is its size.
         x0: initial guess (defaults to zeros).
         precond: right preconditioner ``v -> M^{-1} v`` (identity default).
@@ -1139,24 +1143,12 @@ def _gcrot_impl(
     return KrylovSolution(x.reshape(shape), res, iters, converged, (C, U), drift)
 
 
-def _reusing(impl, fn_names, static_names):
-    """Public entry that compiles ``impl`` once per operator code and shapes."""
-
-    @functools.wraps(impl)
-    def solve(matvec, b, **kw):
-        fns = {"matvec": matvec, **{k: kw.pop(k, None) for k in fn_names}}
-        static = {k: kw.pop(k) for k in static_names if k in kw}
-        return call_reusing_compile(impl, fns, {"b": b, **kw}, static)
-
-    return solve
-
-
-gmres = _reusing(
+gmres = reuse_compile(
     _gmres_impl,
     ("precond", "inner_product"),
     ("restart", "max_restarts", "fixed_work", "fixed_precond"),
 )
-gcrot = _reusing(
+gcrot = reuse_compile(
     _gcrot_impl,
     ("precond",),
     ("m", "k", "max_restarts", "recycle_strategy", "fixed_precond"),
