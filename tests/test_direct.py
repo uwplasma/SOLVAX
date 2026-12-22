@@ -22,6 +22,7 @@ from solvax import (
     block_thomas_truncated_fn_with_residual,
     block_tridiag_matvec,
     block_tridiag_relative_residual,
+    direct,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -1357,6 +1358,46 @@ def test_normalized_solve_derivatives_match_the_dense_equation():
         jnp.stack([x, 2 * x, -x]),
         atol=1e-12,
     )
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+def test_normalized_solve_derivatives_equal_those_of_its_sweeps(transpose):
+    """The implicit rule returns the derivatives of the substitution itself, in the
+    right-hand side and in every factor, to second order and under vmap."""
+    (lower, diag, upper, rhs), _ = make_system(6, 3, 2, seed=11)
+    lu, piv, *bands = block_thomas_factor(lower, diag, upper, normalized=True)
+
+    def derivatives(solve):
+        def loss(leaves, b):
+            factors = NormalizedBlockTridiagFactors(leaves[0], piv, *leaves[1:])
+            return jnp.sum(jnp.sin(solve(factors, b, transpose)))
+
+        grad = jax.grad(loss, argnums=(0, 1))
+        point = ([lu, *bands], rhs)
+        batch = jax.vmap(grad, in_axes=(None, 0))(point[0], jnp.stack([rhs, -2.0 * rhs]))
+        return jax.jvp(grad, point, jax.tree.map(jnp.cos, point)), batch
+
+    jax.tree.map(
+        lambda a, b: np.testing.assert_allclose(a, b, rtol=1e-11, atol=1e-13),
+        derivatives(block_thomas_solve),
+        derivatives(direct._block_thomas_solve_normalized),
+    )
+
+
+def test_reverse_mode_in_the_rhs_saves_no_band_of_normalized_factors():
+    if jax.default_backend() != "cpu":
+        pytest.skip("XLA:CPU buffer-plan contract")
+    (lower, diag, upper, rhs), _ = make_system(40, 20, seed=12)
+    factors = block_thomas_factor(lower, diag, upper, normalized=True)
+    solve = partial(block_thomas_solve, factors)
+    transforms = {
+        "grad": jax.grad(lambda b: jnp.sum(jnp.sin(solve(b)))),
+        "linear_transpose": lambda c: jax.linear_transpose(solve, rhs)(c)[0],
+    }
+    for name, transform in transforms.items():
+        compiled = jax.jit(transform).lower(rhs).compile()
+        used = compiled.memory_analysis().temp_size_in_bytes
+        assert used < 0.25 * upper.nbytes, (name, used, upper.nbytes)
 
 
 @pytest.mark.parametrize("route", ["stored", "normalized", "cyclic"])
