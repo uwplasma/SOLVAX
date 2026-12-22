@@ -16,7 +16,7 @@ import inspect
 
 import jax
 import numpy as np
-from jax.extend.core import ClosedJaxpr, Jaxpr, Literal
+from jax.extend.core import ClosedJaxpr, Jaxpr, Literal, primitives
 
 
 class _Same:
@@ -34,12 +34,24 @@ class _Same:
 
 # The rules in these parameters serve differentiation; a cached program only runs forward.
 _RULES = {"jvp_jaxpr_fun", "jvp_jaxpr_thunk", "fwd_jaxpr_thunk", "bwd", "out_trees"}
+_WRAPPERS = [getattr(primitives, name) for name in (
+    "custom_jvp_call_p", "custom_vjp_call_p", "custom_vjp_call_jaxpr_p",  # the last one: older JAX
+) if hasattr(primitives, name)]
+_MISSING = object()  # a slot that JAX declares but leaves unset
+
+
+def _params(e, names):
+    """Parameters of an equation; only JAX's own derivative wrappers carry rules to leave out."""
+    params = e.params
+    if any(e.primitive is wrapper for wrapper in _WRAPPERS):
+        params = {k: v for k, v in params.items() if k not in _RULES}
+    return _key(params, names)
 
 
 def _context(ctx):
     """Settings an equation was traced under: mesh, metadata, random-number mode."""
     fields = getattr(type(ctx), "__slots__", None) or vars(ctx)
-    return tuple(_key(getattr(ctx, f), {}) for f in fields if not f.startswith("_"))
+    return tuple(_key(getattr(ctx, f, _MISSING), {}) for f in fields if not f.startswith("_"))
 
 
 def _numbers(value):
@@ -66,14 +78,14 @@ def _key(value, names):
             atoms(program.constvars),
             atoms(program.invars),
             tuple(
-                (e.primitive, atoms(e.invars), atoms(e.outvars), _key(e.params, names),
+                (e.primitive, atoms(e.invars), atoms(e.outvars), _params(e, names),
                  _context(e.ctx))
                 for e in program.eqns
             ),
             atoms(program.outvars),
         )
     if isinstance(value, dict):
-        return tuple((k, _key(v, names)) for k, v in sorted(value.items()) if k not in _RULES)
+        return tuple((k, _key(v, names)) for k, v in sorted(value.items()))
     if isinstance(value, (tuple, list)):
         return type(value), tuple(_key(v, names) for v in value)
     if isinstance(value, (np.ndarray, np.generic, jax.Array, float, complex)):

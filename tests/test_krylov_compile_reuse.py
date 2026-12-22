@@ -132,6 +132,23 @@ def test_host_function_is_told_apart_by_identity():
     assert jnp.allclose(solve(lambda v: 8 * np.asarray(v)), 1 / 8)
 
 
+def test_operator_parameter_named_like_a_derivative_rule_is_kept():
+    """``bwd`` is ignored in JAX's own derivative wrappers only; here it changes the operator."""
+    from jax.extend.core import Primitive
+    from jax.interpreters import mlir
+
+    def scale(v, *, bwd):
+        return v * (4.0 if bwd else 2.0)
+
+    op = Primitive("directed_scale")
+    op.def_impl(scale)
+    op.def_abstract_eval(lambda v, *, bwd: v)
+    mlir.register_lowering(op, mlir.lower_fun(scale, multiple_results=False))
+    for flag in (False, True, False):
+        x = gmres(lambda v, flag=flag: op.bind(v, bwd=flag), jnp.ones(4), rtol=1e-12).x
+        assert jnp.allclose(x, 0.25 if flag else 0.5)
+
+
 def test_cache_of_programs_is_bounded(monkeypatch):
     monkeypatch.setattr(_reuse, "_LIMIT", 2)
     monkeypatch.setattr(_reuse, "_PROGRAMS", {})
