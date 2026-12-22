@@ -1202,7 +1202,12 @@ def block_thomas_solve_ops(
         raise ValueError("rhs leading dimension must equal n_blocks")
     fdt = blocks.dtype
     work = jnp.result_type(rhs, factors.work_dtype)
-    apply = partial(factors.couple, factors.params)
+
+    # Recompute coupling weights in reverse mode instead of saving a copy per scan step.
+    def apply(k, z, *, which, transpose):
+        couple = partial(factors.couple, factors.params, which=which, transpose=transpose)
+        return jax.checkpoint(couple, prevent_cse=False)(k, z)
+
     vector = rhs.ndim == 2
     buffer = (rhs[..., None] if vector else rhs).astype(work)
     read = lambda values, k: jax.lax.dynamic_index_in_dim(values, k, 0, keepdims=False)  # noqa: E731
