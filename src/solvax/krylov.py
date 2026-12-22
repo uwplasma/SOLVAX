@@ -182,19 +182,24 @@ def _tree_dot(left: PyTree, right: PyTree) -> jax.Array:
     return sum(products[1:], products[0])
 
 
+def _root(squared: jax.Array) -> jax.Array:
+    """Square root of a squared norm, with a zero derivative at and below zero."""
+    squared = jnp.maximum(jnp.real(squared), 0.0)
+    positive = squared > 0
+    norm = jnp.where(positive, jnp.sqrt(jnp.where(positive, squared, 1.0)), 0.0)
+    return jnp.where(jnp.isnan(squared), squared, norm)
+
+
 def _tree_norm(value: PyTree, inner_product: InnerProduct) -> jax.Array:
-    squared = jnp.maximum(jnp.real(inner_product(value, value)), 0.0)
-    positive = squared > 0
-    norm = jnp.where(positive, jnp.sqrt(jnp.where(positive, squared, 1.0)), 0.0)
-    return jnp.where(jnp.isnan(squared), squared, norm)
+    return _root(inner_product(value, value))
 
 
-def _array_norm(value: jax.Array) -> jax.Array:
+def _array_norm(value: jax.Array, axis_name: str | None = None) -> jax.Array:
     """Euclidean norm with a finite zero cotangent at the zero vector."""
-    squared = jnp.maximum(jnp.real(jnp.vdot(value, value)), 0.0)
-    positive = squared > 0
-    norm = jnp.where(positive, jnp.sqrt(jnp.where(positive, squared, 1.0)), 0.0)
-    return jnp.where(jnp.isnan(squared), squared, norm)
+    squared = jnp.vdot(value, value)
+    if axis_name is not None:
+        squared = lax.psum(squared, axis_name)
+    return _root(squared)
 
 
 def _tree_basis(value: PyTree, size: int) -> PyTree:
@@ -281,6 +286,22 @@ def _filled_cgs(V: jax.Array, w: jax.Array, rows: jax.Array):
     return h, lax.fori_loop(0, chunks, subtract, w)
 
 
+def _reduced_cgs2(V: jax.Array, w: jax.Array, axis_name: str):
+    """Two Gram-Schmidt passes on row shards of ``V`` and ``w`` in two reductions.
+
+    The second reduction also carries ``||w||^2`` after the first pass, which
+    gives the final norm by Pythagoras: the second pass removes only the
+    rounding left in the span of ``V``, so the subtraction does not cancel
+    short of breakdown.
+    """
+    h1 = lax.psum(jnp.conj(V) @ w, axis_name)
+    w = w - h1 @ V
+    reduced = lax.psum(jnp.append(jnp.conj(V) @ w, jnp.vdot(w, w)), axis_name)
+    h2, squared = reduced[:-1], jnp.real(reduced[-1])
+    norm = _root(squared - jnp.sum(jnp.abs(h2) ** 2))
+    return h1 + h2, w - h2 @ V, norm
+
+
 def _masked_rotations(apply_rotation, count, size, values):
     """Apply rotations ``0..count-1`` with a static ``size``-trip loop.
 
@@ -307,6 +328,7 @@ def _fgmres_cycle(
     *,
     fixed_work: bool,
     store_z: bool = True,
+    axis_name: str | None = None,
 ):
     """One flexible Arnoldi cycle of size ``m`` on the deflated operator.
 
@@ -330,6 +352,10 @@ def _fgmres_cycle(
             dropped and ``dx`` is formed as ``M^{-1} (V y)``, one extra
             preconditioner application per cycle for half the basis memory
             (the returned factorization then carries an empty ``Z``).
+        axis_name: mesh axis the vectors are split over inside ``shard_map``
+            (``k = 0`` only). The cycle then runs in stages with a static
+            basis size of 32, 64, 128, ... rows, so a step works on filled
+            rows without an inner loop.
 
     Returns:
         Tuple ``(dx, adx, k_done, res_est, factorization)``: the correction
@@ -346,7 +372,7 @@ def _fgmres_cycle(
     beta_safe = jnp.where(beta > 0, beta, 1.0)
     # Long cycles orthogonalize against the filled rows only, chunk by chunk;
     # the basis is padded to whole chunks (rows past m stay zero).
-    partial = not fixed_work and m + 1 > 2 * _ORTHO_CHUNK
+    partial = axis_name is None and not fixed_work and m + 1 > 2 * _ORTHO_CHUNK
     rows = -(-(m + 1) // _ORTHO_CHUNK) * _ORTHO_CHUNK if partial else m + 1
     zeros = functools.partial(jnp.zeros_like, r0, dtype)  # typed like r0 inside shard_map
     V = zeros(shape=(rows, n)).at[0].set(r0 / beta_safe)
@@ -357,22 +383,26 @@ def _fgmres_cycle(
     Q = zeros(shape=(m + 1, m + 1)) + jnp.eye(m + 1, dtype=dtype)
     g = zeros(shape=(m + 1,)).at[0].set(beta)
 
-    def cond_fun(state):
+    def cond_fun(state, stop=m):
         j, _, _, _, _, _, _, _, res_est = state
-        return (j < m) & (res_est > tol)
+        return (j < stop) & (res_est > tol)
 
-    def body_fun(state):
+    def body_fun(state, stop=m):
         j, V, Z, H, R, B, Q, g, _ = state
 
         z = _gmres_precondition(precond, V[j])
         w = _gmres_matvec(matvec, z)
         with jax.named_scope("solvax.gmres.arnoldi_reductions"):
             b_j = _adjoint(C) @ w  # project out the recycled image space
-            w = w - C @ b_j
+            if axis_name is None:
+                w = w - C @ b_j
 
             # CGS2: two passes of classical Gram-Schmidt against the padded
             # basis (zero rows beyond j contribute nothing).
-            if partial:
+            if axis_name is not None:
+                h, w, h_next = _reduced_cgs2(V[:stop], w, axis_name)
+                h = jnp.pad(h, (0, m + 1 - stop))
+            elif partial:
                 h1, w = _filled_cgs(V, w, j + 1)
                 h2, w = _filled_cgs(V, w, j + 1)
                 h = (h1 + h2)[: m + 1]
@@ -382,7 +412,8 @@ def _fgmres_cycle(
                 h2 = jnp.conj(V) @ w
                 w = w - h2 @ V
                 h = h1 + h2
-            h_next = _array_norm(w)
+            if axis_name is None:
+                h_next = _array_norm(w)
         V = V.at[j + 1].set(w / jnp.where(h_next > 0, h_next, 1.0))
         h = h.at[j + 1].set(h_next)
         H = H.at[:, j].set(h)  # unrotated column, keeps A Z = C B + V H
@@ -422,6 +453,15 @@ def _fgmres_cycle(
         fixed_init = (jnp.int32(0), V, Z, H, R, B, Q, g, beta)
         fixed_final, _ = lax.scan(scan_body, fixed_init, jnp.arange(m, dtype=jnp.int32))
         j_f, V, Z, H, R, B, Q, g, res_est = fixed_final
+    elif axis_name is not None:
+        state, stop = init, 0
+        while stop < m:
+            stop = min(max(2 * stop, _ORTHO_CHUNK), m)
+            state = lax.while_loop(
+                functools.partial(cond_fun, stop=stop),
+                functools.partial(body_fun, stop=stop), state,
+            )
+        j_f, V, Z, H, R, B, Q, g, res_est = state
     else:
         j_f, V, Z, H, R, B, Q, g, res_est = lax.while_loop(
             cond_fun, body_fun, init
@@ -593,6 +633,7 @@ def _restarted(
     fixed_work: bool,
     zero_initial: bool = False,
     fixed_precond: bool = False,
+    axis_name: str | None = None,
 ):
     """Outer restart loop shared by :func:`gmres` (k = 0) and :func:`gcrot`.
 
@@ -608,6 +649,7 @@ def _restarted(
         C: recycle image basis ``(n, k)``, orthonormal up to zero padding.
         U: recycle source basis ``(n, k)`` with ``A U = C``.
         fill: number of recycle columns filled so far (``int32``).
+        axis_name: mesh axis the vectors are split over, for ``"none"`` only.
         recycling: static recycle update: ``"none"`` skips it entirely
             (``k`` may be 0), ``"fifo"`` keeps the cycle's own correction,
             ``"harmonic"`` deflates the smallest harmonic Ritz pairs.
@@ -631,11 +673,12 @@ def _restarted(
         ctr = _adjoint(C) @ r
         x = x + U @ ctr
         r = r - C @ ctr
-        beta = _array_norm(r)
+        beta = _array_norm(r, axis_name)
 
         dx, adx, k_done, _, factorization = _fgmres_cycle(
             matvec, precond, r, beta, tol, m, C, U, fixed_work=fixed_work,
             store_z=not fixed_precond or recycling == "harmonic",
+            axis_name=axis_name,
         )
         x = x + dx
         # Recompute the residual exactly at the restart boundary (one extra
@@ -643,7 +686,7 @@ def _restarted(
         # orthogonality drift, and a stale small estimate would end the loop
         # while the true residual is still large.
         r = b - _gmres_matvec(matvec, x)
-        res = _array_norm(r)
+        res = _array_norm(r, axis_name)
 
         if recycling == "fifo":
             # Keep the cycle's own optimal correction. One projection pass
@@ -669,7 +712,7 @@ def _restarted(
     init = (
         x0,
         r0,
-        _array_norm(r0),
+        _array_norm(r0, axis_name),
         jnp.zeros_like(r0, jnp.int32, shape=()),
         jnp.zeros_like(r0, jnp.int32, shape=()),
         C,
@@ -878,6 +921,7 @@ def _gmres_impl(
     max_restarts: int = 50,
     fixed_work: bool = False,
     fixed_precond: bool = False,
+    axis_name: str | None = None,
 ) -> KrylovSolution:
     """Restarted flexible GMRES with right preconditioning.
 
@@ -926,10 +970,18 @@ def _gmres_impl(
             for a flexible (nonlinear or varying) preconditioner, and for a
             nearly singular one: forming ``M^{-1}(V y)`` amplifies roundoff
             by ``||M^{-1}||`` (a 1e8 gain made a cycle diverge).
+        axis_name: mesh axis that splits a flat ``b`` inside ``shard_map``
+            (called with ``check_vma=False``). ``b``, ``x0`` and the operands
+            of ``matvec`` and ``precond`` are then local shards, and an
+            iteration makes two reductions: the first Gram-Schmidt pass, and
+            the second one together with the norm. For arrays of higher rank
+            or pytrees use ``inner_product``.
 
     Returns:
         A :class:`KrylovSolution` with ``recycle=None``.
     """
+    if axis_name is not None and (inner_product is not None or jnp.ndim(b) != 1):
+        raise ValueError("axis_name needs a flat array b and no inner_product")
     if (inner_product is not None or jax.tree.structure(b) != jax.tree.structure(0)
             or jnp.ndim(b) != 1):
         b = jax.tree.map(jnp.asarray, b)
@@ -962,14 +1014,14 @@ def _gmres_impl(
     zero_initial = x0 is None
     x0 = jnp.zeros_like(b) if x0 is None else jnp.asarray(x0)
     precond = _identity if precond is None else precond
-    tol = jnp.maximum(atol, rtol * _array_norm(b))
+    tol = jnp.maximum(atol, rtol * _array_norm(b, axis_name))
 
     empty = jnp.zeros((n, 0), b.dtype)
     x, res, iters, converged, _, _, _ = _restarted(
         matvec, b, x0, precond, restart, tol, max_restarts,
         empty, empty, jnp.int32(0), recycling="none",
         fixed_work=fixed_work, zero_initial=zero_initial,
-        fixed_precond=fixed_precond,
+        fixed_precond=fixed_precond, axis_name=axis_name,
     )
     return KrylovSolution(x, res, iters, converged, None)
 
@@ -1149,7 +1201,7 @@ def _gcrot_impl(
 gmres = reuse_compile(
     _gmres_impl,
     ("precond", "inner_product"),
-    ("restart", "max_restarts", "fixed_work", "fixed_precond"),
+    ("restart", "max_restarts", "fixed_work", "fixed_precond", "axis_name"),
 )
 gcrot = reuse_compile(
     _gcrot_impl,
