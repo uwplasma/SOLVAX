@@ -644,8 +644,8 @@ def _block_thomas_solve_regenerated(
     if int(rhs.shape[0]) != n_blocks:
         raise ValueError("rhs leading dimension must equal n_blocks")
 
-    fdt = delta_lu.dtype
     work = jnp.result_type(rhs, factors.work_dtype)
+    fdt = _same_kind(delta_lu.dtype, work)
     trans = 1 if transpose else 0
     swap = lambda block: jnp.swapaxes(block, -1, -2)  # noqa: E731
     read = lambda values, index: jax.lax.dynamic_index_in_dim(  # noqa: E731
@@ -656,7 +656,7 @@ def _block_thomas_solve_regenerated(
     )
 
     def tsolve(lu, piv, v):
-        return lu_solve((lu, piv), v.astype(fdt), trans=trans).astype(work)
+        return lu_solve((lu.astype(fdt), piv), v.astype(fdt), trans=trans).astype(work)
 
     def down_step(carry, inputs):
         z_next, values = carry
@@ -719,8 +719,8 @@ def _block_thomas_solve_normalized(
     """
     delta_lu, delta_piv, coupling, upper = factors
     coupling, upper = jnp.asarray(coupling), jnp.asarray(upper)
-    fdt = delta_lu.dtype
     work = jnp.result_type(rhs, coupling)
+    fdt = _same_kind(delta_lu.dtype, work)
     n = rhs.shape[0]
     trans = 1 if transpose else 0
     swap = lambda a: jnp.swapaxes(a, -1, -2)  # noqa: E731
@@ -732,7 +732,7 @@ def _block_thomas_solve_normalized(
     )
 
     def tsolve(lu, piv, v):
-        return lu_solve((lu, piv), v.astype(fdt), trans=trans).astype(work)
+        return lu_solve((lu.astype(fdt), piv), v.astype(fdt), trans=trans).astype(work)
 
     def up_step(carry, inputs):
         y_next, values = carry
@@ -808,6 +808,47 @@ class CyclicReductionFactors(NamedTuple):
 def _blocks_times(blocks, x, transpose=False):
     """``blocks[k] @ x[k]`` (or ``blocks[k].T @ x[k]``) for vector or matrix ``x[k]``."""
     return _einsum("kji,kj...->ki..." if transpose else "kij,kj...->ki...", blocks, x)
+
+
+def _block_thomas_implicit_normalized(
+    factors: NormalizedBlockTridiagFactors, rhs: jax.Array, transpose: bool
+) -> jax.Array:
+    """:func:`_block_thomas_solve_normalized`, differentiated through ``A x = b``, not its scans.
+
+    A cotangent of ``rhs`` is one solve in the other direction, so no block read
+    is saved. Factor derivatives come from ``A x = U_hat (L_hat x)``.
+    """
+    delta_lu, delta_piv, coupling, upper = factors = NormalizedBlockTridiagFactors(
+        *map(jnp.asarray, factors)
+    )
+    work = jnp.result_type(rhs, coupling)
+
+    def diagonal(v):  # Delta_k v_k or Delta_k^T v_k
+        order = jax.lax.linalg.lu_pivots_to_permutation(delta_piv, delta_piv.shape[-1])
+        order = order.reshape(order.shape + (1,) * (v.ndim - 2))
+        unit_lower, triangular = jnp.tril(delta_lu, -1), jnp.triu(delta_lu)
+        if transpose:
+            v = jnp.take_along_axis(v, order, 1)
+            return _blocks_times(triangular, v + _blocks_times(unit_lower, v, True), True)
+        v = _blocks_times(triangular, v)
+        v = v + _blocks_times(unit_lower, v)
+        return jnp.take_along_axis(v, jnp.argsort(order, 1), 1)
+
+    # Rematerialized so that building the transposed operator computes nothing.
+    @partial(jax.checkpoint, prevent_cse=False)
+    def matvec(x):
+        if transpose:
+            y = diagonal(x).at[1:].add(_blocks_times(upper[:-1], x[:-1], True))
+            return y.at[:-1].add(_blocks_times(coupling[1:], y[1:], True)).astype(work)
+        y = x.at[1:].add(_blocks_times(coupling[1:], x[:-1]))
+        return diagonal(y).at[:-1].add(_blocks_times(upper[:-1], y[1:])).astype(work)
+
+    return jax.lax.custom_linear_solve(
+        matvec,
+        rhs.astype(work),
+        solve=lambda _, b: _block_thomas_solve_normalized(factors, b, transpose),
+        transpose_solve=lambda _, b: _block_thomas_solve_normalized(factors, b, not transpose),
+    )
 
 
 def block_cyclic_reduction_factor(
@@ -899,14 +940,14 @@ def _cyclic_reduction_solve(
     the same tree: ``x_e = S^{-T}(b_e - T^T b_o)``, ``x_o = E^{-T}(b_o - G^T
     x_e)``.
     """
-    rhs = jnp.asarray(rhs)
-    fdt = factors.leaf.delta_lu.dtype
     work = jnp.result_type(rhs, factors.leaf.coupling)
+    rhs = jnp.asarray(rhs, work)
+    fdt = _same_kind(factors.leaf.delta_lu.dtype, work)
     trans = int(transpose)
 
     def odd_solve(level, v):
         return jax.vmap(lambda a, b, r: lu_solve((a, b), r.astype(fdt), trans=trans))(
-            level.odd_lu, level.odd_piv, v
+            level.odd_lu.astype(fdt), level.odd_piv, v
         ).astype(work)
 
     def pad(v, n):  # append zero rows up to length n
@@ -983,6 +1024,9 @@ def block_thomas_solve(
     the stored ``C_k`` and apply each Schur LU once rather than twice, with the
     same transpose and adjoint contracts, and so do the
     :class:`CyclicReductionFactors` of :func:`block_cyclic_reduction_factor`.
+    Normalized factors also use the least memory in reverse mode: a cotangent of
+    ``rhs`` is one more solve, where the other kinds save their off-diagonal
+    blocks from both sweeps.
 
     Args:
         factors: output of :func:`block_thomas_factor` or
@@ -1004,7 +1048,7 @@ def block_thomas_solve(
     if isinstance(factors, GeneratedBlockTridiagFactors):
         return _block_thomas_solve_regenerated(factors, rhs, transpose)
     if isinstance(factors, NormalizedBlockTridiagFactors):
-        return _block_thomas_solve_normalized(factors, rhs, transpose)
+        return _block_thomas_implicit_normalized(factors, rhs, transpose)
     if isinstance(factors, CyclicReductionFactors):
         return _cyclic_reduction_solve(factors, rhs, transpose)
     delta_lu, delta_piv, lower, upper = factors
@@ -1200,8 +1244,8 @@ def block_thomas_solve_ops(
     n_blocks = int(blocks.shape[0])
     if int(rhs.shape[0]) != n_blocks:
         raise ValueError("rhs leading dimension must equal n_blocks")
-    fdt = blocks.dtype
     work = jnp.result_type(rhs, factors.work_dtype)
+    fdt = _same_kind(blocks.dtype, work)
 
     # Recompute coupling weights in reverse mode instead of saving a copy per scan step.
     def apply(k, z, *, which, transpose):
@@ -1216,7 +1260,7 @@ def block_thomas_solve_ops(
     if factors.store == "lu":
 
         def inverse(k, v):
-            factor = (read(blocks, k), read(pivots, k))
+            factor = (read(blocks, k).astype(fdt), read(pivots, k))
             return lu_solve(factor, v.astype(fdt), trans=int(transpose)).astype(work)
 
     else:
