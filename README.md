@@ -34,7 +34,8 @@ pip install solvax            # JAX-native core
 pip install "solvax[native]"  # adds the SciPy host-side sparse bridge
 ```
 
-SOLVAX supports Python 3.10 and later with JAX 0.4.38 and later. See
+SOLVAX supports Python 3.10 and later with JAX 0.4.38 and later, except 0.10.0
+to 0.11.0, which can deadlock on CPU. See
 [Getting started](https://solvax.readthedocs.io/en/latest/getting_started.html)
 for a JAX 0.5.0 to 0.8.1 constant-folding defect that affects captured arrays.
 

@@ -14,8 +14,16 @@ The optional native bridge needs SciPy:
 pip install "solvax[native]"
 ```
 
-Install a JAX accelerator build separately, following the JAX instructions for
-the target CUDA or TPU platform. SOLVAX does not select the JAX backend.
+For a GPU, name the JAX accelerator build in the same command, with the extra
+that JAX documents for the target CUDA or TPU platform:
+
+```bash
+pip install -U solvax "jax[cuda12]!=0.10.*,!=0.11.0.*"
+```
+
+The version range keeps out the JAX releases that SOLVAX excludes (see below);
+without it, some installers pick an older SOLVAX and one of those releases.
+SOLVAX does not select the JAX backend.
 
 The v0.7.3 wheel built from this tree is 54 KiB. Core dependencies are JAX and
 Equinox; SciPy remains optional for the host-side native bridge. SOLVAX does
@@ -33,6 +41,11 @@ elementwise operation to wrong values, with no error
 vectors. Pass such arrays to the jitted function as arguments instead of closing
 over them, or set `XLA_FLAGS=--xla_disable_hlo_passes=constant_folding`.
 SOLVAX warns at import on these versions.
+
+JAX 0.10.0 to 0.11.0 are excluded, because on CPU a program with several batched
+triangular solves can stop forever with no error
+([jax-ml/jax#41975](https://github.com/jax-ml/jax/pull/41975)). The newest usable
+JAX on Python 3.11 is 0.9.2.
 
 ## The operator contract
 
