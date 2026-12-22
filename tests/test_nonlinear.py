@@ -16,6 +16,7 @@ import pytest
 from solvax import (
     ContinuationConfig,
     PseudoTransientConfig,
+    _reuse,
     adaptive_continuation,
     eisenstat_walker_forcing,
     pseudo_arclength_corrector,
@@ -502,11 +503,7 @@ def test_pseudo_arclength_constraint_uses_the_callers_inner_product():
 
 
 def test_pseudo_arclength_reuses_compile_for_dynamic_branch_data():
-    traces = 0
-
     def residual(x, alpha):
-        nonlocal traces
-        traces += 1
         return jnp.asarray([x[0] ** 2 + alpha - 1.0])
 
     def precond(state, rhs, dt, tangent, predictor):
@@ -528,7 +525,7 @@ def test_pseudo_arclength_reuses_compile_for_dynamic_branch_data():
         predictor=(jnp.asarray([0.1]), jnp.asarray(0.98)),
         **common,
     )
-    first_traces = traces
+    programs = len(_reuse._PROGRAMS)
     second = pseudo_arclength_corrector(
         residual,
         (jnp.asarray([0.2]), jnp.asarray(0.95)),
@@ -536,8 +533,7 @@ def test_pseudo_arclength_reuses_compile_for_dynamic_branch_data():
         predictor=(jnp.asarray([0.18]), jnp.asarray(0.96)),
         **common,
     )
-    assert first_traces > 0
-    assert traces == first_traces
+    assert len(_reuse._PROGRAMS) == programs > 0
     assert bool(first.converged)
     assert bool(second.converged)
 
