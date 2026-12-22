@@ -319,6 +319,9 @@ def test_pcg_linear_solve_supports_jacfwd_vmap_and_hessian():
     a0 = jnp.array([[4.0, 1.0, 0.0], [1.0, 3.0, 0.5], [0.0, 0.5, 2.0]])
     b0 = jnp.array([1.0, -2.0, 3.0])
     theta = jnp.array([1.2, 0.5, 0.8])
+    floor = 16 * float(jnp.finfo(a0.dtype).eps)
+    tight = {"rtol": max(1.0e-10, floor), "atol": max(1.0e-12, floor)}
+    loose = {"rtol": max(1.0e-9, floor), "atol": max(1.0e-11, floor)}
 
     def vec_both(t):
         sol = pcg_linear_solve(
@@ -336,21 +339,17 @@ def test_pcg_linear_solve_supports_jacfwd_vmap_and_hessian():
         (vec_both, lambda t: jnp.linalg.solve(a0 + jnp.diag(t), b0 * t[0])),
         (vec_const_rhs, lambda t: jnp.linalg.solve(a0 + jnp.diag(t), b0)),
     ):
-        assert jnp.allclose(
-            jax.jacfwd(fn)(theta), jax.jacfwd(ref)(theta), rtol=1.0e-10, atol=1.0e-12
-        )
+        assert jnp.allclose(jax.jacfwd(fn)(theta), jax.jacfwd(ref)(theta), **tight)
         batch = jnp.stack([theta, 1.3 * theta])
         assert jnp.allclose(
             jax.vmap(jax.jacfwd(fn))(batch),
             jax.vmap(jax.jacfwd(ref))(batch),
-            rtol=1.0e-10,
-            atol=1.0e-12,
+            **tight,
         )
         assert jnp.allclose(
             jax.hessian(lambda t, f=fn: jnp.sum(f(t) ** 2))(theta),
             jax.hessian(lambda t, r=ref: jnp.sum(r(t) ** 2))(theta),
-            rtol=1.0e-9,
-            atol=1.0e-11,
+            **loose,
         )
 
 
