@@ -2,6 +2,7 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from solvax import _reuse, adaptive_continuation, gcrot, gmres, pseudo_arclength_corrector
@@ -92,6 +93,43 @@ def test_key_follows_the_program_and_its_settings():
 
     assert key(2, True) == key(2, True) and hash(key(2, True)) == hash(key(2, True))
     assert len({key(2, True), key(3, True), key(2, False)}) == 3
+
+
+@pytest.mark.parametrize("impl", ["threefry2x32", "rbg"])
+def test_jitted_operator_with_a_typed_random_key(impl):
+    """The key is a constant of the inner program: another key is another operator."""
+    b = jnp.ones(3)
+
+    def solve(seed):
+        key = jax.random.key(seed, impl=impl)
+        matvec = jax.jit(lambda v: (2 + jax.random.uniform(key)) * v)
+        expected = 1 / (2 + jax.random.uniform(key))
+        assert jnp.allclose(gmres(matvec, b, rtol=1e-12).x, expected)
+        # Under an outer jit with nothing traced, the key is still read as numbers.
+        assert jnp.allclose(jax.jit(lambda: gmres(matvec, b, rtol=1e-12).x)(), expected)
+        return expected
+
+    assert solve(0) != solve(1)
+
+
+def test_host_function_is_told_apart_by_identity():
+    """One host function compiles once and is read as it is now; another one is another operator."""
+    scale = [2.0]
+
+    def host(v):
+        return scale[0] * np.asarray(v)
+
+    def solve(function):
+        def matvec(v):
+            return jax.pure_callback(function, v, v)
+        return gmres(matvec, jnp.ones(3), rtol=1e-12).x
+
+    count = []
+    with jax.log_compiles(), _capture(count):
+        for scale[0] in (2.0, 4.0, 5.0):
+            assert jnp.allclose(solve(host), 1 / scale[0])
+    assert len(count) == 1
+    assert jnp.allclose(solve(lambda v: 8 * np.asarray(v)), 1 / 8)
 
 
 def test_cache_of_programs_is_bounded(monkeypatch):

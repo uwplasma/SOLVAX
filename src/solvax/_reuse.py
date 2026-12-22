@@ -42,12 +42,20 @@ def _context(ctx):
     return tuple(_key(getattr(ctx, f), {}) for f in fields if not f.startswith("_"))
 
 
+def _numbers(value):
+    """The array as NumPy; a typed random key as the integers it holds."""
+    if jax.dtypes.issubdtype(getattr(value, "dtype", None), jax.dtypes.prng_key):
+        with jax.ensure_compile_time_eval():
+            value = jax.random.key_data(value)
+    return np.asarray(value)
+
+
 def _key(value, names):
     """Hashable form of a program (or a parameter in it) that names variables by order."""
     if isinstance(value, (ClosedJaxpr, Jaxpr)):
         def atoms(variables):
             return tuple(
-                (_key(np.asarray(v.val), names), v.aval) if isinstance(v, Literal)
+                (_key(_numbers(v.val), names), v.aval) if isinstance(v, Literal)
                 else (names.setdefault(v, len(names)), v.aval)
                 for v in variables
             )
@@ -69,8 +77,10 @@ def _key(value, names):
     if isinstance(value, (tuple, list)):
         return type(value), tuple(_key(v, names) for v in value)
     if isinstance(value, (np.ndarray, np.generic, jax.Array, float, complex)):
-        array = np.asarray(value)
-        return type(value), array.dtype, array.shape, array.tobytes()
+        array = _numbers(value)
+        return type(value), getattr(value, "dtype", array.dtype), array.shape, array.tobytes()
+    if hasattr(value, "callback_func"):  # pure_callback, io_callback: a new wrapper in each trace
+        return type(value), _Same(value.callback_func), value.in_tree
     if callable(value) and not isinstance(value, type):
         return _Same(value)
     try:

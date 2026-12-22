@@ -743,7 +743,10 @@ def adaptive_continuation(
             scalar array. Outside ``jax.jit`` the function is
             traced on every call. New arrays reuse the compiled solve, unless the
             function is itself jitted. A new Python or NumPy scalar compiles
-            again, so pass such a value as ``jnp.asarray(value)``.
+            again, so pass such a value as ``jnp.asarray(value)``. Every call compiles
+            with ``jax.debug.callback``, and with a ``jax.pure_callback`` whose host
+            function is a new object, such as a lambda or a method like ``A.dot``
+            written inside ``residual_fn``.
         x0: state at ``alpha0``, used as the initial guess of the first stage.
         alpha0: starting parameter value (finite); the direction toward
             ``continuation_config.target`` is fixed from it.

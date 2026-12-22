@@ -897,7 +897,10 @@ def _gmres_impl(
             JAX (traceable) and preserve the input structure. Outside ``jax.jit`` the function is
             traced on every call. New arrays reuse the compiled solve, unless the
             function is itself jitted. A new Python or NumPy scalar compiles
-            again, so pass such a value as ``jnp.asarray(value)``.
+            again, so pass such a value as ``jnp.asarray(value)``. Every call compiles
+            with ``jax.debug.callback``, and with a ``jax.pure_callback`` whose host
+            function is a new object, such as a lambda or a method like ``A.dot``
+            written inside ``matvec``.
         b: right-hand side: a scalar, an array of any rank, or a pytree.
             Pytree leaves must have one common inexact dtype.
         x0: initial guess (defaults to zeros).
