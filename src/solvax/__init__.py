@@ -309,7 +309,7 @@ def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__) | set(_LAZY_MODULES))
 
 
-__version__ = "0.44.0"
+__version__ = "0.44.1"
 
 if __import__("jax").__version_info__[:3] < (0, 12):  # these can stop for ever on the CPU
     if __import__("os").environ.get("SOLVAX_DISABLE_CPU_HANG_GUARDS", "0") in ("", "0"):
