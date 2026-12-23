@@ -218,8 +218,23 @@ jobs:
         run: uv pip install -e '.[dev]'
       - run: python -c "import jax; print(jax.__version__)"
         if: needs.changes.outputs.code != 'false'
-      - run: pytest -n "$CI_THREADS" tests/test_generalized_eigenpairs.py tests/test_cpu_hangs.py
+      - run: |
+          mkdir -p artifacts/coverage
+          pytest -n "$CI_THREADS" tests/test_generalized_eigenpairs.py tests/test_cpu_hangs.py \
+            --cov --cov-report= --cov-fail-under=0
+        env:
+          COVERAGE_FILE: artifacts/coverage/.coverage.jax-${{ matrix.jax }}
         if: needs.changes.outputs.code != 'false'
+      # The LAPACK and FFT guards of solvax._cpu_hangs act on these releases, not on the latest.
+      - name: Save covered test evidence
+        if: ${{ needs.changes.outputs.code != 'false' && (matrix.jax == '0.11.0' || matrix.jax == '0.11.2') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/coverage/.coverage.jax-${{ matrix.jax }}
+          key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-jax-${{ matrix.jax }}
+      - name: Clean workspace
+        if: ${{ needs.changes.outputs.code != 'false' && (always()) }}
+        run: rm -rf artifacts
 
   test:
     needs: changes
@@ -403,7 +418,7 @@ jobs:
 
   coverage:
     name: Combined branch coverage
-    needs: [changes, test]
+    needs: [changes, test, eigenpairs-jax]
     if: needs.changes.outputs.code != 'false'
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 3
@@ -432,6 +447,16 @@ jobs:
         with:
           path: artifacts/coverage/.coverage.adv
           key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-adv
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/coverage/.coverage.jax-0.11.0
+          key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-jax-0.11.0
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/coverage/.coverage.jax-0.11.2
+          key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-jax-0.11.2
           fail-on-cache-miss: true
       # Statements and branches are gated separately: the combined figure hid a
       # branch coverage below 95%. Each gate is the measured value rounded down;
