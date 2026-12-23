@@ -53,6 +53,8 @@ several processes are not supported by JAX itself. Some cases are not covered:
   waited for.
 - `xla_cpu_multi_thread_eigen=true`, in `XLA_FLAGS` or in the `compiler_options`
   of `jax.jit`, turns the FFT threads on again on 0.11.1 and 0.11.2 and can hang.
+- On 0.11.1 and 0.11.2 the thread setting applies to every CPU program, not only
+  to those with FFTs.
 - A callback that waits for something the calling thread does later never ends,
   because the call now waits for the callback.
 - With JAX 0.4.38, callbacks started from several threads, or nested ones, can

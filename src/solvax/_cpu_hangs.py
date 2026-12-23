@@ -89,8 +89,8 @@ def _guard_lapack() -> None:
 def _guard_fft() -> None:
     """JAX 0.11.1 and 0.11.2: FFTs that are ready together; run each on one thread.
 
-    Matrix products and convolutions take as long as without it. A caller who sets the
-    option keeps that choice.
+    The option reaches every CPU program. The matrix products and convolutions measured
+    took as long as without it. A caller who sets the option keeps that choice.
     """
     flag = "xla_cpu_multi_thread_eigen"
     named = flag in os.environ.get("XLA_FLAGS", "")
