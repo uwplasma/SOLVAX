@@ -34,6 +34,13 @@ vectors. Pass such arrays to the jitted function as arguments instead of closing
 over them, or set `XLA_FLAGS=--xla_disable_hlo_passes=constant_folding`.
 SOLVAX warns at import on these versions.
 
+Some programs stop for ever on the CPU with JAX older than 0.12: batched linear
+algebra that is ready together (0.10.0 to 0.11.0), FFTs that are ready together
+(0.11.1 and 0.11.2), and JAX work inside a host callback while other programs
+wait (all older versions). `import solvax` works around the three for every CPU
+program compiled after it, by smaller batches, single-threaded FFTs, and waiting
+for programs with a callback. JAX 0.12 and later are left as they are.
+
 ## The operator contract
 
 Most iterative SOLVAX routines accept a callable `matvec` implementing
