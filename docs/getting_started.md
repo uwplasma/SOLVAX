@@ -37,9 +37,28 @@ SOLVAX warns at import on these versions.
 Some programs stop for ever on the CPU with JAX older than 0.12: batched linear
 algebra that is ready together (0.10.0 to 0.11.0), FFTs that are ready together
 (0.11.1 and 0.11.2), and JAX work inside a host callback while other programs
-wait (all older versions). `import solvax` works around the three for every CPU
-program compiled after it, by smaller batches, single-threaded FFTs, and waiting
-for programs with a callback. JAX 0.12 and later are left as they are.
+wait (all older versions). `import solvax` works around the three by smaller
+batches, single-threaded FFTs, and waiting for each CPU program that has a host
+callback, so an error in the callback is raised at the call. JAX 0.12 and later
+are left as they are. Set
+`SOLVAX_DISABLE_CPU_HANG_GUARDS=1` before the import to turn this off.
+
+This changes the whole process, not only calls to SOLVAX, and covers programs
+traced after the import. Import SOLVAX in every process; ordered callbacks over
+several processes are not supported by JAX itself. Some cases are not covered:
+
+- A function traced before the import, exported without SOLVAX, or exported with
+  open matrix sizes keeps its linear algebra as it is.
+- A function with `jax.pure_callback` that was called before the import is not
+  waited for.
+- `xla_cpu_multi_thread_eigen=true`, in `XLA_FLAGS` or in the `compiler_options`
+  of `jax.jit`, turns the FFT threads on again on 0.11.1 and 0.11.2 and can hang.
+- A callback that waits for something the calling thread does later never ends,
+  because the call now waits for the callback.
+- With JAX 0.4.38, callbacks started from several threads, or nested ones, can
+  still use up a small thread pool.
+- With JAX 0.10.0 to 0.11.0, a large batch sharded over several CPU devices
+  outside `shard_map` is copied whole to each device and needs the memory for it.
 
 ## The operator contract
 
