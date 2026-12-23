@@ -311,6 +311,9 @@ def __dir__() -> list[str]:
 
 __version__ = "0.44.0"
 
+if __import__("jax").__version_info__[:3] < (0, 12):  # these can stop for ever on the CPU
+    if __import__("os").environ.get("SOLVAX_DISABLE_CPU_HANG_GUARDS", "0") in ("", "0"):
+        import_module("solvax._cpu_hangs")
 if (0, 5) <= __import__("jax").__version_info__[:3] < (0, 8, 2):
     __import__("warnings").warn(
         "JAX 0.5.0 to 0.8.1 constant-fold a gather along a non-leading axis of an array "

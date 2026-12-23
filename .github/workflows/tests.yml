@@ -153,7 +153,8 @@ jobs:
   # Reverse mode through `generalized_eigenpairs` transposes scans, and JAX's scan transpose
   # has changed behavior between releases: a rule that passed on 0.4.38 and 0.10 failed on
   # 0.6.2-0.9.2. The main lanes pin only the floor and the latest, so this one runs the
-  # eigenpair tests alone on each release in between.
+  # eigenpair tests on each release in between. Programs that stop for ever on the CPU
+  # without solvax._cpu_hangs run here too: 0.11.0 and 0.11.2 have different hangs.
   eigenpairs-jax:
     needs: changes
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -166,6 +167,8 @@ jobs:
           - {jax: "0.6.2", python: "3.12"}
           - {jax: "0.7.2", python: "3.12"}
           - {jax: "0.9.2", python: "3.12"}
+          - {jax: "0.11.0", python: "3.12"}
+          - {jax: "0.11.2", python: "3.12"}
           - {jax: latest, python: "3.12"}
     runs-on: ${{ needs.changes.outputs.code == 'false' && 'ubuntu-latest' || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest') }}
     timeout-minutes: 20
@@ -215,8 +218,23 @@ jobs:
         run: uv pip install -e '.[dev]'
       - run: python -c "import jax; print(jax.__version__)"
         if: needs.changes.outputs.code != 'false'
-      - run: pytest -n "$CI_THREADS" tests/test_generalized_eigenpairs.py
+      - run: |
+          mkdir -p artifacts/coverage
+          pytest -n "$CI_THREADS" tests/test_generalized_eigenpairs.py tests/test_cpu_hangs.py \
+            --cov --cov-report= --cov-fail-under=0
+        env:
+          COVERAGE_FILE: artifacts/coverage/.coverage.jax-${{ matrix.jax }}
         if: needs.changes.outputs.code != 'false'
+      # The LAPACK and FFT guards of solvax._cpu_hangs act on these releases, not on the latest.
+      - name: Save covered test evidence
+        if: ${{ needs.changes.outputs.code != 'false' && (matrix.jax == '0.11.0' || matrix.jax == '0.11.2') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/coverage/.coverage.jax-${{ matrix.jax }}
+          key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-jax-${{ matrix.jax }}
+      - name: Clean workspace
+        if: ${{ needs.changes.outputs.code != 'false' && (always()) }}
+        run: rm -rf artifacts
 
   test:
     needs: changes
@@ -244,7 +262,7 @@ jobs:
               tests/test_least_squares.py tests/test_compression.py tests/test_equilibration.py
               tests/test_gpu.py tests/test_hygiene.py tests/test_krylov_compile_reuse.py
               tests/test_ci_inventory.py tests/test_derivative_contracts.py
-              tests/test_docs_coverage.py
+              tests/test_docs_coverage.py tests/test_cpu_hangs.py
           - os: ubuntu-latest
             python: "3.12"
             stack: current
@@ -400,7 +418,7 @@ jobs:
 
   coverage:
     name: Combined branch coverage
-    needs: [changes, test]
+    needs: [changes, test, eigenpairs-jax]
     if: needs.changes.outputs.code != 'false'
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 3
@@ -429,6 +447,16 @@ jobs:
         with:
           path: artifacts/coverage/.coverage.adv
           key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-adv
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/coverage/.coverage.jax-0.11.0
+          key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-jax-0.11.0
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: artifacts/coverage/.coverage.jax-0.11.2
+          key: solvax-coverage-${{ github.run_id }}-${{ github.run_attempt }}-jax-0.11.2
           fail-on-cache-miss: true
       # Statements and branches are gated separately: the combined figure hid a
       # branch coverage below 95%. Each gate is the measured value rounded down;
