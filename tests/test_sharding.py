@@ -29,6 +29,7 @@ import solvax.parallel
 from solvax import (
     available_cpus,
     chunk_map,
+    flux_form_operator,
     gcrot,
     gmres,
     linear_solve,
@@ -667,3 +668,78 @@ def test_slab_lines_reject_invalid_layout_and_shape_changes():
     )
     with pytest.raises(ValueError, match="preserve the shape"):
         jax.eval_shape(mapped, jax.ShapeDtypeStruct((16, 3), jnp.float32))
+
+
+_KINDS = {
+    "walls": (("dirichlet", "neumann"), "neumann"),
+    "held": (("neumann", "dirichlet"), "periodic"),
+    "periodic": ("periodic", "dirichlet"),
+}
+
+
+def _flux_operators(planes, kinds, devices):
+    rng = np.random.default_rng(planes)
+    widths = [rng.uniform(0.5, 1.5, planes), rng.uniform(0.5, 1.5, 3)]
+    k, s = rng.uniform(1.0, 4.0, (planes, 3)), rng.uniform(0.1, 1.0, (planes, 3))
+    mesh = Mesh(np.array(jax.devices()[:devices]), ("x",))
+    whole = flux_form_operator(widths, _KINDS[kinds], k, s, 0.7)
+    split = flux_form_operator(widths, _KINDS[kinds], k, s, 0.7, slab_mesh=mesh)
+    return whole, split, jnp.asarray(rng.standard_normal((4, planes, 3)))
+
+
+@pytest.mark.parametrize(
+    ("planes", "devices", "kinds"),
+    [(12, 4, "walls"), (13, 2, "periodic"), (13, 4, "held"), (5, 4, "periodic"), (5, 4, "walls")],
+)
+def test_split_flux_operator_matches_one_device(planes, devices, kinds):
+    # 13 planes leave the last block short; 5 on 4 devices leave the last device without a plane.
+    whole, split, v = _flux_operators(planes, kinds, devices)
+
+    def outputs(op, k, x):
+        op = op.with_coefficients(conductivity=k)
+        g = op.conductances()
+        return g, op.apply(x), op.apply(x, conductances=g), op.solve(x, rtol=1e-13)[0]
+
+    def run(op):
+        def loss(k, x):
+            return sum(jnp.sum(jnp.sin(a)) for a in jax.tree.leaves(outputs(op, k, x)))
+
+        k = op.conductivity
+        return (
+            outputs(op, k, v[0]),
+            jax.grad(loss, (0, 1))(k, v[0]),
+            jax.jvp(lambda k, x: outputs(op, k, x), (k, v[0]), (v[1], v[2])),
+            jax.vmap(op.apply)(v),
+            jax.vmap(jax.grad(lambda x: jnp.sum(jnp.sin(op.apply(x)))))(v),
+        )
+
+    expected, got = jax.jit(lambda: run(whole))(), jax.jit(lambda: run(split))()
+    for a, b in zip(jax.tree.leaves(expected), jax.tree.leaves(got), strict=True):
+        np.testing.assert_allclose(b, a, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("planes", [32, 31])
+def test_split_flux_operator_moves_two_planes_per_application(planes):
+    _, op, v = _flux_operators(planes, "walls", 4)
+
+    def moves(times):
+        def apply(x, g):
+            x = jax.lax.with_sharding_constraint(x, NamedSharding(op.slab_mesh, P("x")))
+            for _ in range(times):
+                x = jnp.sin(op.apply(x, conductances=g))
+            return jnp.sum(x)
+
+        return solvax.parallel.count_collectives(apply, v[0], op.conductances())
+
+    # The difference leaves out what lines up the face arrays (one more plane than cells) once.
+    once, twice = moves(1), moves(2)
+    assert twice["collective-permute"] - once["collective-permute"] == 2
+    assert twice["total"] - once["total"] == 2
+    assert twice["all-gather"] == twice["all-to-all"] == 0
+    assert _flux_operators(planes, "walls", 1)[1].slab_mesh is None  # one device: the usual path
+
+
+def test_flux_operator_rejects_a_mesh_with_two_axes():
+    mesh = Mesh(np.array(jax.devices()[:4]).reshape(2, 2), ("x", "y"))
+    with pytest.raises(ValueError, match="exactly one axis"):
+        flux_form_operator([np.ones(4)], ("neumann",), 1.0, 1.0, 1.0, slab_mesh=mesh)
