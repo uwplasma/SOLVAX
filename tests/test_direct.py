@@ -1720,7 +1720,10 @@ def test_mixed_real_complex_checkpointed_and_truncated_values(complex_bands):
 
 
 @pytest.mark.parametrize("complex_bands", [False, True])
-@pytest.mark.parametrize("kind", ["checkpointed", "truncated", "truncated_fn", "truncated_fn_window"])
+@pytest.mark.parametrize(
+    "kind",
+    ["checkpointed", "truncated", "truncated_fn", "truncated_fn_window"],
+)
 def test_mixed_real_complex_checkpointed_and_truncated_gradients(kind, complex_bands):
     """Reverse-mode gradients match central finite differences in both mixed directions."""
     n_blocks, m, keep = 6, 3, 2
