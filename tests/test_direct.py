@@ -1670,3 +1670,107 @@ def test_shift_keeps_the_band_precision():
     for shift, dtype in ((np.float64(0.5), jnp.float32), (0.5 + 1j, jnp.complex64)):
         factors = block_thomas_factor(lower, 4 * diag, upper, shift=jnp.asarray(shift))
         assert factors.delta_lu.dtype == dtype
+
+
+@pytest.mark.parametrize("complex_bands", [False, True])
+def test_mixed_real_complex_checkpointed_and_truncated_values(complex_bands):
+    """Checkpointed and truncated solves keep the imaginary part in both mixed directions."""
+    n_blocks, m, keep = 6, 3, 2
+    (lower, diag, upper, rhs), dense = make_system(n_blocks, m, 2, seed=25)
+    if complex_bands:
+        (*others, _), other = make_system(n_blocks, m, seed=26)
+        lower, diag, upper = jax.tree.map(
+            lambda a, b: a + 0.5j * b, [lower, diag, upper], others
+        )
+        dense = dense + 0.5j * other
+    else:
+        rhs = rhs + 1j * rhs[::-1]
+
+    rhs_head = rhs.at[keep:].set(0.0)
+    exact_full = np.linalg.solve(dense, np.asarray(rhs).reshape(n_blocks * m, 2))
+    exact_head = np.linalg.solve(dense, np.asarray(rhs_head).reshape(n_blocks * m, 2))[
+        : keep * m
+    ]
+
+    x_ckpt = block_thomas_checkpointed_fn(
+        lambda k: (lower[k], diag[k], upper[k]), n_blocks, rhs
+    )
+    x_trunc = block_thomas_truncated(lower, diag, upper, rhs_head[:keep], keep)
+    x_tfn = block_thomas_truncated_fn(
+        lambda k: (lower[k], diag[k], upper[k]), n_blocks, rhs_head[:keep], keep
+    )
+    x_tfn_win = block_thomas_truncated_fn(
+        lambda p, k: (p[0][k], p[1][k], p[2][k]),
+        n_blocks,
+        rhs_head[:keep],
+        keep,
+        params=(lower, diag, upper),
+        adjoint_window=3,
+    )
+
+    assert jnp.iscomplexobj(x_ckpt)
+    np.testing.assert_allclose(
+        np.asarray(x_ckpt).reshape(n_blocks * m, 2), exact_full, rtol=1e-12, atol=1e-12
+    )
+    for sol in (x_trunc, x_tfn, x_tfn_win):
+        assert jnp.iscomplexobj(sol)
+        np.testing.assert_allclose(
+            np.asarray(sol).reshape(keep * m, 2), exact_head, rtol=1e-12, atol=1e-12
+        )
+
+
+@pytest.mark.parametrize("complex_bands", [False, True])
+@pytest.mark.parametrize(
+    "kind",
+    ["checkpointed", "truncated", "truncated_fn", "truncated_fn_window"],
+)
+def test_mixed_real_complex_checkpointed_and_truncated_gradients(kind, complex_bands):
+    """Reverse-mode gradients match central finite differences in both mixed directions."""
+    n_blocks, m, keep = 6, 3, 2
+    (lower, diag, upper, rhs), _ = make_system(n_blocks, m, seed=27)
+    if complex_bands:
+        (*others, _), _ = make_system(n_blocks, m, seed=28)
+        lower, diag, upper = jax.tree.map(
+            lambda a, b: a + 0.5j * b, [lower, diag, upper], others
+        )
+    else:
+        rhs = rhs + 1j * rhs[::-1]
+    rhs_low = rhs[:keep]
+
+    def solve(scale, rhs_scale):
+        scaled_diag = diag * scale
+        if kind == "checkpointed":
+            return block_thomas_checkpointed_fn(
+                lambda k: (lower[k], scaled_diag[k], upper[k]), n_blocks, rhs * rhs_scale
+            )
+        if kind == "truncated":
+            return block_thomas_truncated(
+                lower, scaled_diag, upper, rhs_low * rhs_scale, keep
+            )
+        if kind == "truncated_fn":
+            return block_thomas_truncated_fn(
+                lambda k: (lower[k], scaled_diag[k], upper[k]),
+                n_blocks,
+                rhs_low * rhs_scale,
+                keep,
+            )
+        return block_thomas_truncated_fn(
+            lambda p, k: (lower[k], diag[k] * p, upper[k]),
+            n_blocks,
+            rhs_low * rhs_scale,
+            keep,
+            params=scale,
+            adjoint_window=n_blocks,
+        )
+
+    def loss(scale, rhs_scale):
+        x = solve(scale, rhs_scale)
+        return jnp.sum(jnp.real(x * jnp.conj(x)))
+
+    point = (jnp.asarray(1.1), jnp.asarray(0.85))
+    grad_scale, grad_rhs = jax.grad(loss, argnums=(0, 1))(*point)
+    eps = 1e-6
+    fd_scale = (loss(point[0] + eps, point[1]) - loss(point[0] - eps, point[1])) / (2 * eps)
+    fd_rhs = (loss(point[0], point[1] + eps) - loss(point[0], point[1] - eps)) / (2 * eps)
+    assert np.isclose(float(grad_scale), float(fd_scale), rtol=1e-5, atol=1e-8)
+    assert np.isclose(float(grad_rhs), float(fd_rhs), rtol=1e-5, atol=1e-8)

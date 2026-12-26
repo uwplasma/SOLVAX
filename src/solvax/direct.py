@@ -370,18 +370,25 @@ def _block_thomas_checkpointed_impl(
 ) -> jax.Array:
     """Generated one-shot solve retaining one segment plus radial checkpoints."""
     lower_last, diag_last, upper_last = block_fn(jnp.int32(n_blocks - 1))
-    last = lu_factor(diag_last)
+    band_dtype = jnp.result_type(lower_last, diag_last, upper_last)
+    work = jnp.result_type(band_dtype, rhs)
+    rhs = jnp.asarray(rhs, work)
+    last = lu_factor(diag_last.astype(band_dtype))
+    lower_last = lower_last.astype(band_dtype)
+    upper_last = upper_last.astype(band_dtype)
     sigma_last = rhs[-1]
     n_segments = (n_blocks + checkpoint_size - 1) // checkpoint_size
 
     def eliminate(carry, index):
         delta_next, lower_next, sigma_next = carry
         lower, diagonal, upper = block_fn(index)
+        lower = lower.astype(band_dtype)
+        upper = upper.astype(band_dtype)
         solved_lower = lu_solve(delta_next, lower_next)
-        delta = lu_factor(diagonal - _matmul(upper, solved_lower))
+        delta = lu_factor((diagonal - _matmul(upper, solved_lower)).astype(band_dtype))
         down = jnp.swapaxes(lower_next, -1, -2) if transpose else upper
-        solved_sigma = lu_solve(delta_next, sigma_next, trans=1 if transpose else 0)
-        sigma = rhs[index] - _matmul(down, solved_sigma)
+        solved_sigma = _lu_solve_mixed(delta_next, sigma_next, trans=1 if transpose else 0)
+        sigma = (rhs[index] - _matmul(down, solved_sigma)).astype(work)
         return (delta, lower, sigma), upper
 
     checkpoint_lu = jnp.zeros((n_segments,) + last[0].shape, last[0].dtype)
@@ -444,8 +451,8 @@ def _block_thomas_checkpointed_impl(
         lus = lus.at[final].set(delta_end[0])
         pivs = pivs.at[final].set(delta_end[1])
         sigmas = sigmas.at[final].set(sigma_end)
-        lowers = lowers.at[final].set(lower_end)
-        uppers = uppers.at[final].set(upper_end)
+        lowers = lowers.at[final].set(lower_end.astype(band_dtype))
+        uppers = uppers.at[final].set(upper_end.astype(band_dtype))
 
         def recompute(step, state):
             delta, lower_next, sigma, lu_values, piv_values, sigma_values, lo, up = state
@@ -493,10 +500,10 @@ def _block_thomas_checkpointed_impl(
                 correction = jax.lax.cond(
                     index == 0,
                     lambda _: jnp.zeros_like(sigma),
-                    lambda _: _matmul(up, x_prev),
+                    lambda _: _matmul(up, x_prev).astype(work),
                     operand=None,
                 )
-                x = lu_solve(delta, sigma - correction, trans=1 if transpose else 0)
+                x = _lu_solve_mixed(delta, sigma - correction, trans=1 if transpose else 0)
                 return x, upper, values.at[index].set(x)
 
             return jax.lax.cond(local < length, active, lambda value: value, state)
@@ -557,8 +564,12 @@ def block_thomas_checkpointed_fn(
     if int(rhs.shape[0]) != n_blocks:
         raise ValueError("rhs leading dimension must equal n_blocks")
 
+    l0, d0, u0 = jax.eval_shape(block_fn, jnp.int32(0))
+    work = jnp.result_type(l0.dtype, d0.dtype, u0.dtype, rhs)
+    rhs = jnp.asarray(rhs, work)
+
     def matvec(x, *, transposed):
-        values = [jnp.zeros_like(x[0]) for _ in range(n_blocks)]
+        values = [jnp.zeros_like(x[0], work) for _ in range(n_blocks)]
         for index in range(n_blocks):
             lower, diagonal, upper = block_fn(jnp.int32(index))
             if transposed:
@@ -1399,9 +1410,27 @@ def block_tridiag_relative_residual(
     return residual_norm / jnp.maximum(rhs_norm, tiny)
 
 
+def _lu_solve_mixed(delta, rhs: jax.Array, *, trans: int = 0) -> jax.Array:
+    """Solve ``delta x = rhs`` in the complex precision of ``delta`` when ``rhs`` is complex."""
+    work = jnp.result_type(delta[0], rhs)
+    fdt = _same_kind(delta[0].dtype, work)
+    return lu_solve(
+        (delta[0].astype(fdt), delta[1]),
+        rhs.astype(fdt),
+        trans=trans,
+    ).astype(work)
+
+
+def _project_cotangent(cotangent: jax.Array, like: jax.Array) -> jax.Array:
+    """Project a differentiated cotangent back to a primal array's dtype."""
+    if jnp.issubdtype(like.dtype, jnp.complexfloating):
+        return cotangent.astype(like.dtype)
+    return jnp.real(cotangent).astype(like.dtype)
+
+
 def _solve_matrix_and_rhs(delta, matrix_rhs, rhs):
     """Keep matrix-side arithmetic independent of the source column count."""
-    return lu_solve(delta, matrix_rhs), lu_solve(delta, rhs)
+    return lu_solve(delta, matrix_rhs.astype(delta[0].dtype)), _lu_solve_mixed(delta, rhs)
 
 
 def mixed_precision_block_thomas(
@@ -1526,6 +1555,15 @@ def _block_thomas_truncated_impl(
     if rhs_low.shape[0] != k:
         raise ValueError("rhs_low must have keep_lowest leading blocks")
 
+    band_dtype = jnp.result_type(lower, diag, upper)
+    work = jnp.result_type(band_dtype, rhs_low)
+    lower, diag, upper = (
+        lower.astype(band_dtype),
+        diag.astype(band_dtype),
+        upper.astype(band_dtype),
+    )
+    rhs_low = jnp.asarray(rhs_low, work)
+
     # Tail sweep (blocks n-1 .. k): carry only the running Schur complement.
     def tail_step(carry, inputs):
         delta_next = carry
@@ -1545,7 +1583,7 @@ def _block_thomas_truncated_impl(
         x, solved_sigma = _solve_matrix_and_rhs(
             (delta_next_lu, delta_next_piv), l_next, sigma_next
         )
-        sigma_j = b_j - _matmul(u_j, solved_sigma)
+        sigma_j = (b_j - _matmul(u_j, solved_sigma)).astype(work)
         # Prevent merging the Schur and source GEMMs.
         lu_j, piv_j = lu_factor(d_j - _matmul(_schur_barrier(u_j), x))
         return (lu_j, piv_j, sigma_j), (lu_j, piv_j, sigma_j)
@@ -1559,7 +1597,7 @@ def _block_thomas_truncated_impl(
         upper_head = upper_head.at[-1].set(0.0)
         lower_next = jnp.concatenate([lower_next, lower[:1]], axis=0)
 
-    carry0 = (delta_tail[0], delta_tail[1], jnp.zeros_like(rhs_low[0]))
+    carry0 = (delta_tail[0], delta_tail[1], jnp.zeros_like(rhs_low[0], work))
     head_inputs = (diag[:k], upper_head, lower_next, rhs_low)
     _, (lus, pivs, sigmas) = jax.lax.scan(
         head_step, carry0, head_inputs, reverse=True
@@ -1567,10 +1605,10 @@ def _block_thomas_truncated_impl(
 
     def up_step(x_prev, inputs):
         lu_j, piv_j, l_j, sigma_j = inputs
-        x_j = lu_solve((lu_j, piv_j), sigma_j - _matmul(l_j, x_prev))
+        x_j = _lu_solve_mixed((lu_j, piv_j), sigma_j - _matmul(l_j, x_prev))
         return x_j, x_j
 
-    x0 = lu_solve((lus[0], pivs[0]), sigmas[0])
+    x0 = _lu_solve_mixed((lus[0], pivs[0]), sigmas[0])
     inputs_up = (lus[1:], pivs[1:], lower[1:k], sigmas[1:])
     _, xs = jax.lax.scan(up_step, x0, inputs_up)
     return jnp.concatenate([x0[None], xs], axis=0)
@@ -1826,6 +1864,13 @@ def _block_thomas_selected_fn_state(
     if rhs_low.shape[0] != source_blocks:
         raise ValueError("rhs_low must have source_blocks leading blocks")
 
+    l_last, d_last, u_last = block_fn(jnp.int32(n - 1))
+    band_dtype = jnp.result_type(l_last, d_last, u_last)
+    work = jnp.result_type(band_dtype, rhs_low)
+    rhs_low = jnp.asarray(rhs_low, work)
+    l_last = l_last.astype(band_dtype)
+    last_delta = lu_factor(d_last.astype(band_dtype))
+
     # Zero-pad the source up to the retained length: the extra rows carry no
     # forcing, so padding changes nothing mathematically and lets the head
     # sweep below run over the retained window uniformly.
@@ -1839,27 +1884,25 @@ def _block_thomas_selected_fn_state(
     if k < n:
         # Tail sweep (blocks n-1 .. k): carry the running Schur complement
         # and the L block of the row just processed (needed one step below).
-        l_last, d_last, _ = block_fn(jnp.int32(n - 1))
-        tail_carry0 = (lu_factor(d_last), l_last)
+        tail_carry0 = (last_delta, l_last)
 
         def tail_step(carry, j):
             delta_next, l_next = carry
             l_j, d_j, u_j = block_fn(j)
             x = lu_solve(delta_next, l_next)
-            delta_j = lu_factor(d_j - _matmul(u_j, x))
-            return (delta_j, l_j), None
+            delta_j = lu_factor((d_j - _matmul(u_j, x)).astype(band_dtype))
+            return (delta_j, l_j.astype(band_dtype)), None
 
         (delta_head, l_head), _ = jax.lax.scan(
             tail_step, tail_carry0, jnp.arange(k, n - 1, dtype=jnp.int32), reverse=True
         )
-        head_carry0 = (delta_head, l_head, jnp.zeros_like(rhs_low[0]))
+        head_carry0 = (delta_head, l_head, jnp.zeros_like(rhs_low[0], work))
         head_inputs = (jnp.arange(k, dtype=jnp.int32), rhs_low)
     else:
         # Full recovery starts at the actual top block. Solving a dummy
         # identity system here needlessly factors/solves zero RHSs and tapes
         # those operations in reverse mode. The top U block is never used.
-        l_last, d_last, _ = block_fn(jnp.int32(n - 1))
-        head_carry0 = (lu_factor(d_last), l_last, rhs_low[-1])
+        head_carry0 = (last_delta, l_last, rhs_low[-1])
         head_inputs = (jnp.arange(k - 1, dtype=jnp.int32), rhs_low[:-1])
 
     def head_step(carry, inputs):
@@ -1867,8 +1910,9 @@ def _block_thomas_selected_fn_state(
         j, b_j = inputs
         l_j, d_j, u_j = block_fn(j)
         x, solved_sigma = _solve_matrix_and_rhs(delta_next, l_next, sigma_next)
-        sigma_j = b_j - _matmul(u_j, solved_sigma)
-        delta_j = lu_factor(d_j - _matmul(_schur_barrier(u_j), x))
+        sigma_j = (b_j - _matmul(u_j, solved_sigma)).astype(work)
+        delta_j = lu_factor((d_j - _matmul(_schur_barrier(u_j), x)).astype(band_dtype))
+        l_j = l_j.astype(band_dtype)
         return (delta_j, l_j, sigma_j), (delta_j[0], delta_j[1], sigma_j, l_j)
 
     _, (lus, pivs, sigmas, ls) = jax.lax.scan(
@@ -1883,10 +1927,10 @@ def _block_thomas_selected_fn_state(
 
     def up_step(x_prev, inputs):
         lu_j, piv_j, l_j, sigma_j = inputs
-        x_j = lu_solve((lu_j, piv_j), sigma_j - _matmul(l_j, x_prev))
+        x_j = _lu_solve_mixed((lu_j, piv_j), sigma_j - _matmul(l_j, x_prev))
         return x_j, x_j
 
-    x0 = lu_solve((lus[0], pivs[0]), sigmas[0])
+    x0 = _lu_solve_mixed((lus[0], pivs[0]), sigmas[0])
     inputs_up = (lus[1:], pivs[1:], ls[1:], sigmas[1:])
     _, xs = jax.lax.scan(up_step, x0, inputs_up)
     solution = jnp.concatenate([x0[None], xs], axis=0)
@@ -2044,7 +2088,7 @@ def _truncated_fn_bwd(block_fn, n_blocks, keep_lowest, adjoint_window, residuals
     )
 
     # Exact source cotangent: bar b = P_K lambda, independent of the window.
-    rhs_bar = lam_window[:k]
+    rhs_bar = _project_cotangent(lam_window[:k], rhs_low)
 
     # Exact retained-row cotangents, pulled back through the generator's own
     # VJP at each index. Live state is O((W+1) m^2) plus the params cotangent,
@@ -2053,8 +2097,11 @@ def _truncated_fn_bwd(block_fn, n_blocks, keep_lowest, adjoint_window, residuals
 
     def accumulate(carry, inputs):
         j, l_bar, d_bar, u_bar = inputs
-        _, pullback = jax.vjp(lambda p: block_fn(p, j), params)
-        (contribution,) = pullback((l_bar, d_bar, u_bar))
+        primal_blocks, pullback = jax.vjp(lambda p: block_fn(p, j), params)
+        projected = jax.tree.map(
+            _project_cotangent, (l_bar, d_bar, u_bar), primal_blocks
+        )
+        (contribution,) = pullback(projected)
         return jax.tree.map(jnp.add, carry, contribution), None
 
     zero = jax.tree.map(jnp.zeros_like, params)
@@ -2118,7 +2165,7 @@ def _truncated_fn_masked_bwd(
     lam_window, _, _, _, _ = _block_thomas_selected_fn_state(
         transposed_block_fn, n, ct, k, retained_rows
     )
-    rhs_bar = lam_window[:k]
+    rhs_bar = _project_cotangent(lam_window[:k], rhs_low)
 
     lower_bar, diag_bar, upper_bar = _retained_row_cotangents(lam_window, x_window)
     weights = row_mask.astype(lower_bar.dtype).reshape((-1,) + (1,) * (lower_bar.ndim - 1))
@@ -2128,8 +2175,11 @@ def _truncated_fn_masked_bwd(
 
     def accumulate(carry, inputs):
         j, l_bar, d_bar, u_bar = inputs
-        _, pullback = jax.vjp(lambda p: block_fn(p, j), params)
-        (contribution,) = pullback((l_bar, d_bar, u_bar))
+        primal_blocks, pullback = jax.vjp(lambda p: block_fn(p, j), params)
+        projected = jax.tree.map(
+            _project_cotangent, (l_bar, d_bar, u_bar), primal_blocks
+        )
+        (contribution,) = pullback(projected)
         return jax.tree.map(jnp.add, carry, contribution), None
 
     zero = jax.tree.map(jnp.zeros_like, params)
