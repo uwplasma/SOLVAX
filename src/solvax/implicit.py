@@ -530,8 +530,8 @@ def _default_tangent_solve(
     complex array is solved as the real system of twice the size, so ``g``
     (and ``M``) need only be real-linear (a residual with ``conj`` is
     handled). A mixed real and complex pytree adds imaginary coordinates
-    only for complex leaves. A complex scalar is always
-    solved as the dense real 2 x 2 system.
+    only for complex leaves. A complex scalar solves
+    its real 2 x 2 system in closed form.
     """
     options = dict(rtol=rtol, restart=restart, max_restarts=max_restarts)
     if jax.tree.structure(y).num_nodes != 1:
@@ -576,9 +576,13 @@ def _default_tangent_solve(
         return unravel(x)
     y = jnp.asarray(y)
     if y.ndim == 0:
+        a = g(jnp.ones_like(y))
         if not jnp.iscomplexobj(y):
-            return y / g(jnp.ones_like(y))
-        dense_limit, precond = 1, None
+            return y / a
+        # g(u + i v) = u a + v b for real u and v, holomorphic or not.
+        b = g(1j * jnp.ones_like(y))
+        det = (a.conj() * b).imag
+        return jax.lax.complex(-(b.conj() * y).imag / det, (a.conj() * y).imag / det)
     if jnp.iscomplexobj(y):
         # Solve the real 2n system, valid for any R-linear g (holomorphic or not).
         n = y.size
