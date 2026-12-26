@@ -722,13 +722,20 @@ def test_split_flux_operator_matches_one_device(planes, devices, kinds):
 def test_split_flux_operator_moves_two_planes_per_application(planes):
     _, op, v = _flux_operators(planes, "walls", 4)
 
-    def apply(x, g):
-        x = jax.lax.with_sharding_constraint(x, NamedSharding(op.slab_mesh, P("x")))
-        return jnp.sum(jnp.sin(op.apply(x, conductances=g)))
+    def moves(times):
+        def apply(x, g):
+            x = jax.lax.with_sharding_constraint(x, NamedSharding(op.slab_mesh, P("x")))
+            for _ in range(times):
+                x = jnp.sin(op.apply(x, conductances=g))
+            return jnp.sum(x)
 
-    counts = solvax.parallel.count_collectives(apply, v[0], op.conductances())
-    assert counts["collective-permute"] == 2
-    assert counts["all-gather"] == counts["all-to-all"] == 0
+        return solvax.parallel.count_collectives(apply, v[0], op.conductances())
+
+    # The difference leaves out what lines up the face arrays (one more plane than cells) once.
+    once, twice = moves(1), moves(2)
+    assert twice["collective-permute"] - once["collective-permute"] == 2
+    assert twice["total"] - once["total"] == 2
+    assert twice["all-gather"] == twice["all-to-all"] == 0
     assert _flux_operators(planes, "walls", 1)[1].slab_mesh is None  # one device: the usual path
 
 
