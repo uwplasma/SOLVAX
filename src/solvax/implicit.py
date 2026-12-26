@@ -518,7 +518,7 @@ def _default_tangent_solve(
     """Solve the linearised system ``g(x) = y`` for the root tangent.
 
     ``g`` is the (linear) Jacobian-vector product of ``f`` at the root. For
-    scalars a single division suffices. Up to ``dense_limit`` unknowns, and
+    real scalars a single division suffices. Up to ``dense_limit`` unknowns, and
     without ``precond``, the dense Jacobian is materialised eight rows (VJPs of
     ``g``) at a time, so the scratch memory of building it does not grow with
     the size, and solved with :func:`jnp.linalg.solve`; otherwise restarted GMRES on ``g`` runs
@@ -527,11 +527,11 @@ def _default_tangent_solve(
     preconditioned by ``M`` and its transposed system by ``M_T`` from
     ``precond = (M, M_T)``, and the tangent is NaN if it does not converge.
     ``M_T=None`` with a given ``M`` uses ``jax.linear_transpose(M)``. A
-    complex vector is solved as the real system of twice the size, so ``g``
+    complex array is solved as the real system of twice the size, so ``g``
     (and ``M``) need only be real-linear (a residual with ``conj`` is
     handled). A mixed real and complex pytree adds imaginary coordinates
-    only for complex leaves. A complex scalar uses the division and
-    requires a holomorphic residual.
+    only for complex leaves. A complex scalar is always
+    solved as the dense real 2 x 2 system.
     """
     options = dict(rtol=rtol, restart=restart, max_restarts=max_restarts)
     if jax.tree.structure(y).num_nodes != 1:
@@ -576,7 +576,9 @@ def _default_tangent_solve(
         return unravel(x)
     y = jnp.asarray(y)
     if y.ndim == 0:
-        return y / g(jnp.ones_like(y))
+        if not jnp.iscomplexobj(y):
+            return y / g(jnp.ones_like(y))
+        dense_limit, precond = 1, None
     if jnp.iscomplexobj(y):
         # Solve the real 2n system, valid for any R-linear g (holomorphic or not).
         n = y.size
@@ -663,8 +665,8 @@ def root_solve(
             ``(x_root, aux)``.
         tangent_solve: optional callable ``tangent_solve(g, y) -> x`` solving
             the linearised system ``g(x) = y``, where ``g`` is the Jacobian
-            of ``f`` at the root as a linear map. Defaults to a scalar
-            division for scalar problems, a dense :func:`jnp.linalg.solve`
+            of ``f`` at the root as a linear map. Defaults to a
+            division for real scalar problems, a dense :func:`jnp.linalg.solve`
             of the materialised Jacobian up to ``dense_limit`` unknowns, and
             matrix-free restarted GMRES above it, whose tangent is NaN when
             GMRES does not reach a relative residual of ``tangent_rtol``
@@ -674,9 +676,8 @@ def root_solve(
             cheaper on a well-conditioned Jacobian but returns NaN on a hard one (even a non-normal
             Jacobian of condition 1e2), where the remedy is
             ``dense_limit=n``, ``tangent_precond`` or a ``tangent_solve``. Complex
-            vector and pytree roots may be non-holomorphic (``conj`` in ``f``):
-            each complex entry contributes two real coordinates. Complex scalar
-            roots require a holomorphic ``f``.
+            roots may be non-holomorphic (``conj`` in ``f``): each complex
+            entry contributes two real coordinates.
         dense_limit: largest number of unknowns for which the default
             tangent forms the dense ``n x n`` Jacobian (static). Ignored
             when ``tangent_solve`` or ``tangent_precond`` is given.
@@ -855,11 +856,6 @@ def _scalar_newton(f, x0, bracket, accept, max_iter, damped):
     return x, jnp.stack([it, status]).astype(jnp.abs(x).dtype)
 
 
-def _complex_scalar_tangent(g, y, dense_limit=DENSE_TANGENT_LIMIT):
-    """Complex scalar tangent as the real 2 x 2 system (valid without holomorphy)."""
-    return _default_tangent_solve(lambda u: g(u[0])[None], y[None], dense_limit)[0]
-
-
 def certified_root(
     f: Callable,
     x0: jax.Array,
@@ -957,8 +953,6 @@ def certified_root(
         def solve(g, x):
             return solver(g, x), jnp.full((2,), -1.0, jnp.abs(x0).dtype)
 
-    if tangent_solve is None and jnp.iscomplexobj(x0) and x0.ndim == 0:
-        tangent_solve = partial(_complex_scalar_tangent, dense_limit=dense_limit)
     x, aux = root_solve(
         f, x0, solve, tangent_solve=tangent_solve, dense_limit=dense_limit,
         tangent_precond=tangent_precond, tangent_rtol=tangent_rtol,
