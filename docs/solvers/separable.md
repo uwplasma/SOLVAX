@@ -79,6 +79,11 @@ along its axis. The first periodic face supplies both copies of the seam.
 The override applies only to that matrix action. The built-in `solve` and `lift`
 still use the cell conductivity.
 
+When axis zero is split over devices, pass `slab_mesh=mesh`, a mesh with one axis, to
+`flux_form_operator`. The operator and the conductances then exchange one plane with each
+neighbour. The plane count need not divide by the device count. The preconditioner of the
+built-in `solve` and `lift` are not changed by this.
+
 $A$ is symmetric positive definite and is solved by `pcg_linear_solve`, preconditioned by
 the separable inverse at the volume-mean $k$ and $s$ fixed when the operator is built
 (one material: one iteration; large contrasts cost more iterations as the mesh refines).
