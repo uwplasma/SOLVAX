@@ -1032,6 +1032,50 @@ def test_root_solve_non_holomorphic_complex_tangent(dense_limit):
                        rtol=1e-9)
 
 
+@pytest.mark.parametrize("shape", [(), (1,), (3,)])
+@pytest.mark.parametrize("dense_limit", [1024, 0])
+@pytest.mark.parametrize(
+    "residual",
+    [
+        lambda z, p: z**3 + 2 * z - p,  # holomorphic
+        lambda z, p: z**3 + 2 * z + 0.5 * jnp.conj(z) - p,  # conj of the unknown
+        lambda z, p: z**3 + 2 * z - p * jnp.conj(p) - p,  # conj of the parameter
+    ],
+    ids=["holomorphic", "conj-root", "conj-parameter"],
+)
+def test_root_solve_complex_parameter_matches_differences(residual, dense_limit, shape):
+    # L(p) = Re sum(conj(c) z(p)) is a real function of a complex p, so
+    # dL = Re sum(g dp) with g = jax.grad(L). Central differences with h = 1e-5
+    # have truncation and rounding errors near 1e-10.
+    size = int(np.prod(shape))
+    p = jnp.array([0.7 + 0.4j, -0.3 + 0.8j, 0.5 - 0.6j])[:size].reshape(shape)
+    c = jnp.array([0.6 - 1.1j, 1.0 + 0.2j, -0.4 + 0.9j])[:size].reshape(shape)
+
+    def newton(f, z):
+        def real(u):
+            w = f((u[:size] + 1j * u[size:]).reshape(shape))
+            return jnp.concatenate([w.real.ravel(), w.imag.ravel()])
+
+        u = jnp.concatenate([z.real.ravel(), z.imag.ravel()])
+        for _ in range(12):
+            u = u - jnp.linalg.solve(jax.jacfwd(real)(u), real(u))
+        return (u[:size] + 1j * u[size:]).reshape(shape)
+
+    @jax.jit
+    def loss(q):
+        root = root_solve(lambda z: residual(z, q), q / 2, newton, dense_limit=dense_limit)
+        return jnp.sum(jnp.conj(c) * root).real
+
+    grad = jax.grad(loss)(p)
+    h = 1e-5
+    for direction in (1.0 + 0j, 1j):
+        v = jnp.full(shape, direction)
+        difference = (loss(p + h * v) - loss(p - h * v)) / (2 * h)
+        forward = jax.jvp(loss, (p,), (v,))[1]
+        np.testing.assert_allclose(forward, difference, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(jnp.sum(grad * v).real, difference, rtol=0, atol=1e-8)
+
+
 # Preconditioned tangents. The residual f(x) = A x + 10 x^3 - 10 p b uses a
 # central-difference advection-diffusion operator A = -D2 + 50 D1 on 1200 cells:
 # nonsymmetric, cond(df/dx) = 7.0e4 at the root, and unpreconditioned GMRES(50)
