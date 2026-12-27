@@ -245,7 +245,7 @@ Jacobian GMRES is already cheaper at 512 unknowns, but unpreconditioned GMRES
 fails on hard Jacobians (a random non-normal one of condition 1e2 is enough),
 and then the tangent is NaN. The remedy is `dense_limit=n` or a preconditioned
 tangent solver. Complex vector roots are solved as the real system of size
-`2n`, so `f` may contain `conj`; complex scalar roots need a holomorphic `f`.
+`2n`, so `f` may contain `conj`, also for a scalar root.
 Reverse mode transposes a custom tangent solver, so wrap a Krylov solve in
 `jax.lax.custom_linear_solve`:
 
