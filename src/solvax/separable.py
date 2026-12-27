@@ -359,6 +359,48 @@ def _pad(x, axis, kind, odd=False):
     return jnp.concatenate([low, x, high], axis=axis)
 
 
+def _on_slabs(local, mesh, periodic, cells, last=()):
+    """``local(j, shift, *cells, *last)`` on each device's planes of axis 0, ``j`` their indices.
+
+    ``shift(x, 1)`` holds plane ``j - 1`` at ``j`` and ``shift(x, -1)`` plane ``j + 1``: one plane
+    per device moves. A plane outside the grid is zero, or wrapped if ``periodic``. ``last`` are
+    arrays every device gets whole. The blocks are equal: a count of planes that the devices do
+    not divide is filled up with zero planes, which are cut off again.
+    """
+    from solvax.parallel import _CHECK_KEYWORD, _shard_map
+
+    name, n, ndim = mesh.axis_names[0], cells[0].shape[0], cells[0].ndim
+    size = -(-n // mesh.size)
+    owner, end = divmod(n - 1, size)  # where the last plane is
+    up = [(d, d + 1) for d in range(owner)] + [(owner, 0)] * periodic
+    down = [(b, a) for a, b in up]
+
+    def block(*args):
+        device = lax.axis_index(name)
+        j = (device * size + jnp.arange(size)).reshape([-1] + [1] * (ndim - 1))
+
+        def shift(x, step):
+            if step == 1:
+                top = jnp.where(device == owner, x[end : end + 1], x[-1:])
+                return jnp.concatenate([lax.ppermute(top, name, up), x[:-1]])
+            ghost = lax.ppermute(x[:1], name, down)
+            return jnp.where(j == n - 1, ghost, jnp.concatenate([x[1:], ghost]))
+
+        return local(j, shift, *args)
+
+    fill = [(0, size * mesh.size - n, 0)] + [(0, 0, 0)] * (ndim - 1)
+    split, whole = jax.sharding.PartitionSpec(name), jax.sharding.PartitionSpec()
+    check: dict[str, Any] = {_CHECK_KEYWORD: False}
+    mapped = _shard_map(
+        block,
+        mesh=mesh,
+        in_specs=(split,) * len(cells) + (whole,) * len(last),
+        out_specs=split,
+        **check,
+    )
+    return mapped(*(lax.pad(x, jnp.zeros((), x.dtype), fill) for x in cells), *last)[:n]
+
+
 class FluxFormOperator(eqx.Module):
     """``A x = V (shift x - coefficient div(G grad x))`` on a rectilinear grid (module docstring).
 
@@ -381,6 +423,7 @@ class FluxFormOperator(eqx.Module):
         coefficient: Scalar ``c``.
         preconditioner: :class:`FastDiagonal` at the volume-mean coefficients.
         kinds: Static per-axis boundary kinds.
+        slab_mesh: Static one-axis mesh that splits axis 0, or ``None``.
     """
 
     widths: tuple[jax.Array, ...]
@@ -389,6 +432,7 @@ class FluxFormOperator(eqx.Module):
     coefficient: jax.Array
     preconditioner: FastDiagonal
     kinds: tuple[str, ...] = eqx.field(static=True)
+    slab_mesh: jax.sharding.Mesh | None = eqx.field(static=True, default=None)
 
     def with_coefficients(
         self, conductivity=None, shift=None, coefficient=None
@@ -415,6 +459,9 @@ class FluxFormOperator(eqx.Module):
         """Per axis ``1 / (d1/k1 + d2/k2)`` on its ``n + 1`` faces: flux per unit area per jump."""
         out = []
         for axis, kind in enumerate(self.kinds):
+            if axis == 0 and self.slab_mesh is not None:
+                out.append(self._split_conductances(kind == "periodic"))
+                continue
             k, half = _pad(self.conductivity, axis, kind), _pad(self._along(axis), axis, kind) / 2.0
             n = self.conductivity.shape[axis]
             out.append(
@@ -426,16 +473,50 @@ class FluxFormOperator(eqx.Module):
             )
         return tuple(out)
 
+    def _split_conductances(self, periodic):
+        n, r = self.conductivity.shape[0], self._along(0) / 2.0 / self.conductivity
+
+        def local(j, shift, r):
+            below = shift(r, 1) if periodic else jnp.where(j == 0, r, shift(r, 1))
+            return 1.0 / jnp.where(j < n, below + r, 1.0)
+
+        g = _on_slabs(local, self.slab_mesh, periodic, (r,))
+        last = g[:1] if periodic else 1.0 / (r[-1:] + r[-1:])
+        # Not a concatenation: along a split axis the compiler gathers the whole array for it.
+        faces = lax.pad(g, jnp.zeros((), g.dtype), [(0, 1, 0)] + [(0, 0, 0)] * (g.ndim - 1))
+        return jnp.where(jnp.arange(n + 1).reshape([-1] + [1] * (g.ndim - 1)) == n, last, faces)
+
+    def _split_difference(self, x, conductance):
+        """Flux through the upper face minus flux through the lower face of each cell, axis 0."""
+        n, (lower, upper) = x.shape[0], _ends(self.kinds[0])
+        periodic = lower == "periodic"
+
+        def local(j, shift, x, g, last):
+            below = shift(x, 1)
+            if not periodic:
+                below = jnp.where(j == 0, -x if lower == "dirichlet" else x, below)
+            flux = g * (x - below)
+            above = shift(flux, -1)
+            if not periodic:
+                ghost = -x if upper == "dirichlet" else x
+                above = jnp.where(j == n - 1, last * (ghost - x), above)
+            return above - flux
+
+        cells = (x, conductance[:n])
+        return _on_slabs(local, self.slab_mesh, periodic, cells, (conductance[n:],))
+
     def _apply(self, x, conductances):
         volumes = self.preconditioner.volumes
         out = 0.0 if self.preconditioner.singular else volumes * self.shift * x
         for axis, kind in enumerate(self.kinds):
-            n = x.shape[axis]
-            xp = _pad(x, axis, kind, odd=True)
-            flux = conductances[axis] * (_slab(xp, axis, 1, n + 2) - _slab(xp, axis, 0, n + 1))
-            out = out - self.coefficient * volumes / self._along(axis) * (
-                _slab(flux, axis, 1, n + 1) - _slab(flux, axis, 0, n)
-            )
+            if axis == 0 and self.slab_mesh is not None:
+                step = self._split_difference(x, conductances[0])
+            else:
+                n = x.shape[axis]
+                xp = _pad(x, axis, kind, odd=True)
+                flux = conductances[axis] * (_slab(xp, axis, 1, n + 2) - _slab(xp, axis, 0, n + 1))
+                step = _slab(flux, axis, 1, n + 1) - _slab(flux, axis, 0, n)
+            out = out - self.coefficient * volumes / self._along(axis) * step
         return out
 
     def apply(
@@ -458,7 +539,7 @@ class FluxFormOperator(eqx.Module):
             shape[axis] += 1
             if g.shape != tuple(shape):
                 raise ValueError(f"conductances on axis {axis} must have shape {tuple(shape)}")
-            if kind == "periodic":
+            if kind == "periodic" and (axis > 0 or self.slab_mesh is None):
                 faces[axis] = jnp.concatenate(
                     [_slab(g, axis, 0, shape[axis] - 1), _slab(g, axis, 0, 1)], axis=axis
                 )
@@ -534,7 +615,9 @@ class FluxFormOperator(eqx.Module):
         )
 
 
-def flux_form_operator(widths, kinds, conductivity, shift, coefficient) -> FluxFormOperator:
+def flux_form_operator(
+    widths, kinds, conductivity, shift, coefficient, *, slab_mesh=None
+) -> FluxFormOperator:
     """Build :class:`FluxFormOperator` on cells of ``widths`` (concrete, one 1-D array per axis).
 
     ``conductivity`` and ``shift`` are cell arrays or scalars, ``coefficient`` a scalar. The
@@ -548,10 +631,17 @@ def flux_form_operator(widths, kinds, conductivity, shift, coefficient) -> FluxF
         conductivity: Cell array or scalar ``k``, broadcast to the grid.
         shift: Cell array or scalar ``s``, broadcast to the grid.
         coefficient: Scalar ``c``.
+        slab_mesh: One-axis mesh over which the caller splits axis 0. The operator and the
+            conductances then send one plane to each neighbour, for any number of planes. The
+            values are the same to rounding. ``None`` or one device leaves the layout to JAX.
 
     Returns:
         The :class:`FluxFormOperator` with its preconditioner.
     """
+    if slab_mesh is not None and len(slab_mesh.axis_names) != 1:
+        raise ValueError("slab_mesh needs exactly one axis")
+    if slab_mesh is not None and slab_mesh.size == 1:
+        slab_mesh = None
     real = jnp.result_type(float)
     shape = tuple(len(w) for w in widths)
     k = jnp.broadcast_to(jnp.asarray(conductivity, real), shape)
@@ -566,7 +656,7 @@ def flux_form_operator(widths, kinds, conductivity, shift, coefficient) -> FluxF
         widths, kinds, shift=0.0 if _is_zero(s) else mean(s), coefficient=c * mean(k)
     )
     widths = tuple(jnp.asarray(w, real) for w in widths)
-    return FluxFormOperator(widths, k, s, c, lax.stop_gradient(pre), _kinds(kinds))
+    return FluxFormOperator(widths, k, s, c, lax.stop_gradient(pre), _kinds(kinds), slab_mesh)
 
 
 class FastDiagonalSchur(FastDiagonal):
