@@ -103,7 +103,13 @@ from solvax.implicit import (
     recycled_linear_solve,
     root_solve,
 )
-from solvax.krylov import RECYCLE_DRIFT_ADVISORY, KrylovSolution, gcrot, gmres
+from solvax.krylov import (
+    RECYCLE_DRIFT_ADVISORY,
+    KrylovSolution,
+    gcrot,
+    gmres,
+    krylov_status_name,
+)
 from solvax.least_squares import (
     LeastSquaresConfig,
     LeastSquaresHistory,
@@ -420,6 +426,7 @@ __all__ = [
     "KrylovSolution",
     "gmres",
     "gcrot",
+    "krylov_status_name",
     "PCGSolution",
     "PCGDiagnostics",
     "pcg",

@@ -51,7 +51,8 @@ solution = sx.gmres(
     restart=30,
     rtol=1e-8,
     atol=0.0,
-    max_restarts=50,
+    max_restarts=None,
+    max_steps=None,
     fixed_work=False,
 )
 ```
@@ -66,7 +67,8 @@ solution = sx.gmres(
 | `precond` | right inverse action `v -> M_j^{-1}v`; identity by default |
 | `restart` | maximum Arnoldi steps per cycle |
 | `rtol`, `atol` | true residual stopping tolerances |
-| `max_restarts` | maximum number of Arnoldi cycles |
+| `max_restarts` | maximum number of Arnoldi cycles (50 when `max_steps` is omitted) |
+| `max_steps` | optional exact cap on total Arnoldi steps across all cycles |
 | `fixed_work` | use fixed-length scans and mask converged slots |
 
 The optimized array path expects a flat one-dimensional right-hand side. For
@@ -305,6 +307,7 @@ differences; see `examples/18_complex_krylov_gradient.py`.
 - {func}`solvax.krylov.gmres`
 - {func}`solvax.krylov.gcrot`
 - {class}`solvax.krylov.KrylovSolution`
+- {func}`solvax.krylov.krylov_status_name`
 
 Runnable counterparts: `examples/02_advection_preconditioning.py`,
 `examples/03_recycled_continuation.py`, and

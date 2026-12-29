@@ -318,6 +318,7 @@ page, which gives the arguments, return values and result fields.
 | `gmres` | Restarted flexible GMRES with right preconditioning over arrays and pytrees. |
 | `gcrot` | GCROT(m, k) with Krylov subspace recycling across solves. |
 | `KrylovSolution` | Result of `gmres` and `gcrot`. |
+| `krylov_status_name` | Host: name of a concrete Krylov status code. |
 | `RECYCLE_DRIFT_ADVISORY` | Recycle-drift level above which a recycle space should be checked against a cold solve. |
 
 ### [PCG](https://solvax.readthedocs.io/en/latest/api/pcg.html)
