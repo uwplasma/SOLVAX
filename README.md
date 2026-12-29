@@ -526,6 +526,7 @@ shards `chunk_map` over a mesh and gives the `srun` line for multi-node runs.
 | `available_memory` | Free bytes on a device or the host, the budget for `auto_chunk_size`. |
 | `map_independent` | Host: run independent Python tasks in parallel, keeping order. |
 | `map_slab_lines` | Transform complete lines across first-axis slabs and return each slab to its owner. |
+| `shard_map` | JAX 0.4, 0.6, and 0.12 compatibility wrapper for `jax.shard_map` |
 | `shard_batch` | Run independent batch shards across devices. |
 | `slab_mesh` | Build a one-axis device mesh for equal slabs. |
 | `place` | Split compatible array leaves over a mesh and replicate the others. |

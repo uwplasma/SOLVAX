@@ -367,7 +367,7 @@ def _on_slabs(local, mesh, periodic, cells, last=()):
     arrays every device gets whole. The blocks are equal: a count of planes that the devices do
     not divide is filled up with zero planes, which are cut off again.
     """
-    from solvax.parallel import _CHECK_KEYWORD, _shard_map
+    from solvax.parallel import shard_map
 
     name, n, ndim = mesh.axis_names[0], cells[0].shape[0], cells[0].ndim
     size = -(-n // mesh.size)
@@ -390,13 +390,12 @@ def _on_slabs(local, mesh, periodic, cells, last=()):
 
     fill = [(0, size * mesh.size - n, 0)] + [(0, 0, 0)] * (ndim - 1)
     split, whole = jax.sharding.PartitionSpec(name), jax.sharding.PartitionSpec()
-    check: dict[str, Any] = {_CHECK_KEYWORD: False}
-    mapped = _shard_map(
+    mapped = shard_map(
         block,
         mesh=mesh,
         in_specs=(split,) * len(cells) + (whole,) * len(last),
         out_specs=split,
-        **check,
+        check_vma=False,
     )
     return mapped(*(lax.pad(x, jnp.zeros((), x.dtype), fill) for x in cells), *last)[:n]
 

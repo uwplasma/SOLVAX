@@ -157,6 +157,7 @@ from solvax.parallel import (
     place,
     place_by_spec,
     shard_batch,
+    shard_map,
     slab_mesh,
 )
 from solvax.pcg import PCGDiagnostics, PCGSolution, pcg, pcg_linear_solve, status_name
@@ -467,6 +468,7 @@ __all__ = [
     "place",
     "place_by_spec",
     "shard_batch",
+    "shard_map",
     "slab_mesh",
     "count_collectives",
     "additive_preconditioner",

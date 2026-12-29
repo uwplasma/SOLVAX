@@ -101,7 +101,7 @@ from jax.scipy.linalg import lu_factor, lu_solve
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
-from solvax.parallel import _CHECK_KEYWORD, _shard_map, place
+from solvax.parallel import place, shard_map
 from solvax.refine import as_low_precision
 from solvax.transfer import coarsening_plan, grid_transfer
 from solvax.tridiagonal import (
@@ -219,8 +219,8 @@ def _solve_blocks(
     if mesh is None:
         return solve(blocks, x)
     spec = P(mesh.axis_names[0])
-    return _shard_map(
-        solve, mesh=mesh, in_specs=(spec, spec), out_specs=spec, **{_CHECK_KEYWORD: False}
+    return shard_map(
+        solve, mesh=mesh, in_specs=(spec, spec), out_specs=spec, check_vma=False
     )(blocks, x)
 
 
@@ -360,12 +360,12 @@ def block_jacobi_from_operator(
     if mesh is not None and nb % mesh.shape[name]:
         raise ValueError(f"{nb} slices do not divide over {mesh.shape[name]} devices")
     local = nb // (1 if mesh is None else mesh.shape[name])
-    check = {_CHECK_KEYWORD: False}
-
     def per_device(function, in_specs, out_specs):
         if mesh is None:
             return function
-        return _shard_map(function, mesh=mesh, in_specs=in_specs, out_specs=out_specs, **check)
+        return shard_map(
+            function, mesh=mesh, in_specs=in_specs, out_specs=out_specs, check_vma=False
+        )
 
     def slices():  # global indices of the slices this device holds
         first = 0 if mesh is None else jax.lax.axis_index(name) * local

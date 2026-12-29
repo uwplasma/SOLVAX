@@ -221,17 +221,17 @@ for device, index in field.sharding.devices_indices_map(field.shape).items():
 ```
 
 To shift each complete line across device boundaries, use the same mesh
-and distribute the first axis. This example uses JAX's public `jax.shard_map`
-API and checks both the shift and its transpose.
+and distribute the first axis. This example uses `solvax.shard_map` (compatible across JAX 0.4, 0.6, and 0.12)
+and checks both the shift and its transpose.
 
 ```python
 import jax.numpy as jnp
-from solvax import map_slab_lines
+from solvax import map_slab_lines, shard_map
 
 def shift(lines, index, valid):
     return jnp.roll(lines, 1, axis=0)
 
-apply = jax.shard_map(
+apply = shard_map(
     lambda slab: map_slab_lines(shift, slab, mesh),
     mesh=mesh, in_specs=P("z"), out_specs=P("z"), check_vma=False,
 )

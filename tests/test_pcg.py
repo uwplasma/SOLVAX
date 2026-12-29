@@ -491,8 +491,7 @@ def test_pcg_inside_shard_map_needs_axis_inner_product():
     from jax.sharding import Mesh
     from jax.sharding import PartitionSpec as P
 
-    from solvax import axis_inner_product
-    from solvax.parallel import _CHECK_KEYWORD, _shard_map
+    from solvax import axis_inner_product, shard_map
 
     mesh = Mesh(np.array(jax.devices()[:2]), ("m",))
     n = 32
@@ -511,8 +510,9 @@ def test_pcg_inside_shard_map_needs_axis_inner_product():
             # rtol = 0: both shards run every step, so local products cannot desynchronise them.
             return pcg(matvec, b, rtol=0.0, max_steps=n, inner_product=inner_product).x
 
-        mapped = _shard_map(local, mesh=mesh, in_specs=(P("m"), P("m")), out_specs=P("m"),
-                            **{_CHECK_KEYWORD: False})
+        mapped = shard_map(
+            local, mesh=mesh, in_specs=(P("m"), P("m")), out_specs=P("m"), check_vma=False
+        )
         return jax.jit(mapped)(diagonal, rhs)
 
     error = lambda x: float(jnp.linalg.norm(x - exact) / jnp.linalg.norm(exact))  # noqa: E731

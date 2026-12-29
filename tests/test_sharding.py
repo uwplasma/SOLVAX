@@ -543,7 +543,7 @@ def test_host_memory_takes_the_smallest_limit(monkeypatch, tmp_path):
 @pytest.mark.parametrize("width", [1, 3, 4])
 def test_slab_lines_and_transpose(width):
     import solvax
-    from solvax.parallel import _CHECK_KEYWORD, _shard_map
+    from solvax.parallel import shard_map
 
     mesh = Mesh(np.array(jax.devices()[:8]), ("x",))
     x = jnp.arange(8 * width * 3, dtype=jnp.float32).reshape(8, width, 3) / 100
@@ -552,9 +552,9 @@ def test_slab_lines_and_transpose(width):
     def shift(lines, index, valid):
         return jnp.roll(lines, 1, axis=0) * jnp.where(valid, index + 1, 0)
 
-    mapped = _shard_map(
+    mapped = shard_map(
         lambda v: solvax.map_slab_lines(shift, v, mesh),
-        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), check_vma=False,
     )
     scale = 1 + jnp.arange(width * 3).reshape(width, 3)
     result, pullback = jax.vjp(jax.jit(mapped), x)
@@ -565,7 +565,7 @@ def test_slab_lines_and_transpose(width):
 
 def test_slab_prefix_sum_preserves_owners_and_rejects_wrong_committed_layouts():
     """A prefix sum depends on all preceding slabs, including across rank boundaries."""
-    from solvax.parallel import _CHECK_KEYWORD, _shard_map, map_slab_lines
+    from solvax.parallel import map_slab_lines, shard_map
 
     mesh = Mesh(np.array(jax.devices()[:8][::-1]), ("x",))
     layout = NamedSharding(mesh, P("x"))
@@ -575,9 +575,9 @@ def test_slab_prefix_sum_preserves_owners_and_rejects_wrong_committed_layouts():
     def prefix(lines, index, valid):
         return jnp.cumsum(lines, axis=0) * jnp.where(valid, index + 1, 0)
 
-    mapped = _shard_map(
+    mapped = shard_map(
         lambda v: map_slab_lines(prefix, v, mesh),
-        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), check_vma=False,
     )
     run = jax.jit(mapped, in_shardings=layout, out_shardings=layout)
     primal = jax.device_put(x, layout)
@@ -649,7 +649,7 @@ def test_place_by_spec_checks_combined_mesh_axis_size():
 
 
 def test_slab_lines_reject_invalid_layout_and_shape_changes():
-    from solvax.parallel import _CHECK_KEYWORD, _shard_map, map_slab_lines
+    from solvax.parallel import map_slab_lines, shard_map
 
     devices = np.array(jax.devices()[:8])
     mesh = Mesh(devices, ("x",))
@@ -662,9 +662,9 @@ def test_slab_lines_reject_invalid_layout_and_shape_changes():
         with pytest.raises(ValueError, match="one-axis mesh and nonempty slabs"):
             map_slab_lines(shorten, jnp.zeros(shape), layout)
 
-    mapped = _shard_map(
+    mapped = shard_map(
         lambda v: map_slab_lines(shorten, v, mesh),
-        mesh=mesh, in_specs=P("x"), out_specs=P("x"), **{_CHECK_KEYWORD: False},
+        mesh=mesh, in_specs=P("x"), out_specs=P("x"), check_vma=False,
     )
     with pytest.raises(ValueError, match="preserve the shape"):
         jax.eval_shape(mapped, jax.ShapeDtypeStruct((16, 3), jnp.float32))
@@ -743,3 +743,110 @@ def test_flux_operator_rejects_a_mesh_with_two_axes():
     mesh = Mesh(np.array(jax.devices()[:4]).reshape(2, 2), ("x", "y"))
     with pytest.raises(ValueError, match="exactly one axis"):
         flux_form_operator([np.ones(4)], ("neumann",), 1.0, 1.0, 1.0, slab_mesh=mesh)
+
+
+def test_shard_map_jax04_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import solvax.parallel as parallel_mod
+
+    seen: dict[str, object] = {}
+
+    def fake04(f, *, mesh, in_specs, out_specs, check_rep=True):
+        seen.update(mesh=mesh, in_specs=in_specs, out_specs=out_specs, check_rep=check_rep)
+        return f
+
+    monkeypatch.setattr(parallel_mod, "_raw_shard_map", fake04)
+    fake_mesh = type("M", (), {"axis_names": ("x", "y")})()
+    parallel_mod.shard_map(
+        lambda x: x,
+        mesh=fake_mesh,
+        in_specs=P("x"),
+        out_specs=P("x"),
+        check_vma=False,
+        axis_names=("x", "y"),
+    )
+    assert seen["check_rep"] is False
+    with pytest.raises(ValueError, match="axis_names"):
+        parallel_mod.shard_map(
+            lambda x: x, mesh=fake_mesh, in_specs=P("x"), out_specs=P("x"), axis_names=("x",)
+        )
+
+
+def test_shard_map_live_multidevice_axis_names_check_vma_and_ad() -> None:
+    import subprocess
+    import sys
+
+    script = """
+import inspect, jax, jax.numpy as jnp, numpy as np
+from jax.sharding import Mesh, PartitionSpec as P
+import solvax, solvax.parallel as parallel_mod
+jax.config.update("jax_enable_x64", True)
+devs = np.array(jax.devices()[:4])
+
+# 1. Real 2x2 mesh: strict axis_names subset on JAX 0.6+, ValueError + full mesh on JAX 0.4
+mesh2d = Mesh(devs.reshape(2, 2), ("x", "y"))
+arr = jnp.arange(16.0).reshape(4, 4)
+supports_axis_names = "axis_names" in inspect.signature(parallel_mod._raw_shard_map).parameters
+if supports_axis_names:
+    by_x = jax.jit(solvax.shard_map(
+        lambda z: z + jax.lax.psum(z, "x"),
+        mesh=mesh2d, in_specs=P("x", None), out_specs=P("x", None), axis_names=("x",),
+    ))
+    expected_x = arr + jnp.concatenate([arr[:2] + arr[2:], arr[:2] + arr[2:]], axis=0)
+    assert jnp.allclose(by_x(arr), expected_x)
+else:
+    try:
+        solvax.shard_map(
+            lambda z: z,
+            mesh=mesh2d, in_specs=P("x", None), out_specs=P("x", None), axis_names=("x",),
+        )
+    except ValueError as exc:
+        assert "axis_names" in str(exc)
+    else:
+        raise AssertionError("JAX 0.4 should reject strict axis_names subset")
+    full_fn = jax.jit(solvax.shard_map(
+        lambda z: z + jax.lax.psum(z, "x"),
+        mesh=mesh2d, in_specs=P("x", "y"), out_specs=P("x", "y"), axis_names=("x", "y"),
+    ))
+    expected_full = arr + jnp.concatenate([arr[:2] + arr[2:], arr[:2] + arr[2:]], axis=0)
+    assert jnp.allclose(full_fn(arr), expected_full)
+
+# 2. Public default check_vma=True catches invalid replication
+mesh1d = Mesh(devs, ("x",))
+bad = solvax.shard_map(lambda z: z, mesh=mesh1d, in_specs=P("x"), out_specs=P())
+try:
+    bad(jnp.arange(4.0))
+except ValueError as exc:
+    msg = str(exc).lower()
+    keys = ("replicated", "replication", "vma", "check_rep", "varying")
+    assert any(tok in msg for tok in keys), msg
+else:
+    raise AssertionError("check_vma=True should reject unreduced shard-varying output")
+
+# 3. 4-device primal, JVP, and VJP parity with explicit check_vma=False
+x = jnp.linspace(0.2, 1.5, 64)
+v = jnp.sin(x)
+def local(z):
+    left = jax.lax.ppermute(z, "x", [(i, (i + 1) % 4) for i in range(4)])
+    mean = jax.lax.psum(jnp.sum(z), "x") / 64.0
+    return z * z + 0.25 * left + mean
+fn = jax.jit(
+    solvax.shard_map(local, mesh=mesh1d, in_specs=P("x"), out_specs=P("x"), check_vma=False)
+)
+ref = lambda z: z * z + 0.25 * jnp.roll(z, 16) + jnp.mean(z)
+y_got, dy_got = jax.jvp(fn, (x,), (v,))
+y_ref, dy_ref = jax.jvp(ref, (x,), (v,))
+_, vjp_got = jax.vjp(fn, x)
+_, vjp_ref = jax.vjp(ref, x)
+assert float(jnp.max(jnp.abs(y_got - y_ref))) < 1e-13
+assert float(jnp.max(jnp.abs(dy_got - dy_ref))) < 1e-13
+assert float(jnp.max(jnp.abs(vjp_got(v)[0] - vjp_ref(v)[0]))) < 1e-12
+print("LIVE-OK")
+"""
+    env = dict(
+        os.environ, XLA_FLAGS="--xla_force_host_platform_device_count=4", JAX_PLATFORM_NAME="cpu"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=180
+    )
+    assert res.returncode == 0, res.stderr[-2000:]
+    assert "LIVE-OK" in res.stdout

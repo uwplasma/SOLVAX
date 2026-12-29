@@ -103,7 +103,6 @@ def test_sharded_krylov_contract() -> None:
 
 
 IN_SHARD_MAP_SCRIPT = """
-import inspect
 
 import jax
 import jax.numpy as jnp
@@ -112,22 +111,8 @@ jax.config.update("jax_enable_x64", True)
 
 from jax.sharding import Mesh, PartitionSpec
 
-# The same compatibility import solvax.parallel uses: shard_map is a
-# top-level export on current JAX and lives in jax.experimental on 0.4.
-try:
-    from jax import shard_map
-except ImportError:  # JAX 0.4
-    from jax.experimental.shard_map import shard_map
-
-# The flag that turns the varying-axis check off was renamed check_rep
-# -> check_vma in the same promotion. Ask the resolved function which
-# name it takes: a version comparison would encode the release the
-# rename landed in, which is a second fact to keep correct.
-_parameters = inspect.signature(shard_map).parameters
-_check_flag = "check_vma" if "check_vma" in _parameters else "check_rep"
-check_off = {_check_flag: False}
-
 import solvax
+from solvax import shard_map
 
 assert jax.device_count() == 4, jax.devices()
 mesh = Mesh(jax.devices(), axis_names=("m",))
@@ -173,7 +158,7 @@ x_sharded, residual = shard_map(
     mesh=mesh,
     in_specs=(PartitionSpec("m"), PartitionSpec("m"), PartitionSpec("m")),
     out_specs=(PartitionSpec("m"), PartitionSpec()),
-    **check_off,
+    check_vma=False,
 )(alpha, theta, rhs)
 
 gap = float(jnp.max(jnp.abs(x_sharded - reference.x)))
@@ -187,7 +172,7 @@ flat = shard_map(
     mesh=mesh,
     in_specs=(PartitionSpec("m"), PartitionSpec("m"), PartitionSpec("m")),
     out_specs=(PartitionSpec("m"), PartitionSpec()),
-    **check_off,
+    check_vma=False,
 )
 x_flat, _ = flat(alpha, theta, rhs)
 assert float(jnp.max(jnp.abs(x_flat - reference.x))) < 1.0e-10 * max(scale, 1.0)
@@ -209,7 +194,7 @@ def weighted(u_local, v_local, w_local):
 
 spec = PartitionSpec("x", "y")
 got = shard_map(
-    weighted, mesh=mesh2, in_specs=(spec, spec, spec), out_specs=PartitionSpec(), **check_off
+    weighted, mesh=mesh2, in_specs=(spec, spec, spec), out_specs=PartitionSpec(), check_vma=False
 )(u, v, w)
 expected = jnp.sum(jnp.conj(u) * w * v)
 assert abs(complex(got) - complex(expected)) < 1e-12 * abs(complex(expected)), (got, expected)

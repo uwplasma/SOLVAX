@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import multiprocessing
 import os
@@ -18,17 +19,50 @@ from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
 try:
-    from jax import shard_map as _shard_map
-
-    _CHECK_KEYWORD = "check_vma"
+    from jax import shard_map as _raw_shard_map
 except ImportError:  # JAX 0.4
     # A conditional import of the same name is a redefinition to a static
     # checker, which cannot know only one branch runs.
     from jax.experimental.shard_map import (  # type: ignore[no-redef]
-        shard_map as _shard_map,
+        shard_map as _raw_shard_map,
     )
 
-    _CHECK_KEYWORD = "check_rep"
+
+def shard_map(
+    f: Callable[..., Any],
+    *,
+    mesh: Mesh,
+    in_specs: Any,
+    out_specs: Any,
+    check_vma: bool = True,
+    axis_names: Iterable[str] | None = None,
+) -> Callable[..., Any]:
+    """Wrap JAX's ``shard_map`` across JAX 0.4, 0.6, and 0.12 releases.
+
+    Args:
+        f: Local per-shard callable.
+        mesh: Device mesh.
+        in_specs: Input partition specs.
+        out_specs: Output partition specs.
+        check_vma: Enable varying-axis check (default True, mapped to ``check_rep`` on JAX 0.4).
+        axis_names: Mesh axes to map (converted to ``frozenset``, supported on JAX 0.6+).
+
+    Returns:
+        Global callable executing ``f`` per shard.
+    """
+    params = inspect.signature(_raw_shard_map).parameters
+    kwargs: dict[str, Any] = {"mesh": mesh, "in_specs": in_specs, "out_specs": out_specs}
+    if "check_vma" in params:
+        kwargs["check_vma"] = check_vma
+    elif "check_rep" in params:
+        kwargs["check_rep"] = check_vma
+    if axis_names is not None:
+        names = frozenset(axis_names)
+        if "axis_names" in params:
+            kwargs["axis_names"] = names
+        elif names != frozenset(mesh.axis_names):
+            raise ValueError("Installed JAX does not support axis_names subsetting in shard_map")
+    return _raw_shard_map(f, **kwargs)
 
 InputT = TypeVar("InputT")
 OutputT = TypeVar("OutputT")
@@ -328,13 +362,12 @@ def shard_batch(
     output_axes: list[str | None] = [None] * output_rank
     output_axes[normalized_output_axis] = axis_name
     output_spec = P(*output_axes)
-    check: dict[str, Any] = {_CHECK_KEYWORD: check_vma}
-    return _shard_map(
+    return shard_map(
         local_function,
         mesh=mesh,
         in_specs=input_spec,
         out_specs=output_spec,
-        **check,
+        check_vma=check_vma,
     )
 
 
