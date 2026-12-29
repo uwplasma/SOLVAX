@@ -10,7 +10,14 @@ import jax.numpy as jnp
 from jax import lax
 from jax.flatten_util import ravel_pytree
 
-from solvax.krylov import KrylovSolution, gmres
+from solvax.krylov import (
+    CONVERGED,
+    HAPPY_BREAKDOWN,
+    MAX_ITERATIONS,
+    NONFINITE,
+    KrylovSolution,
+    gmres,
+)
 
 PyTree = Any
 
@@ -300,7 +307,7 @@ def affine_fixed_point_gmres(
                 max_restarts=solve_restarts,
             )
             flat, _ = ravel_pytree(solution.x)
-            return flat, solution.iterations
+            return flat, (solution.iterations, solution.status)
 
         return solve
 
@@ -309,7 +316,7 @@ def affine_fixed_point_gmres(
     adjoint_atol = atol if transpose_atol is None else transpose_atol
     adjoint_restarts = max_restarts if transpose_max_restarts is None else transpose_max_restarts
 
-    packed_solution, iterations = jax.lax.custom_linear_solve(
+    packed_solution, (iterations, solve_status) = jax.lax.custom_linear_solve(
         packed_operator,
         flat_residual,
         solve=solver(precond, rtol, atol, max_restarts),
@@ -336,12 +343,29 @@ def affine_fixed_point_gmres(
     residual_norm = jnp.sqrt(jnp.maximum(squared_norm, 0.0))
     initial_norm = jnp.sqrt(jnp.maximum(initial_squared_norm, 0.0))
     tolerance = jnp.maximum(atol, rtol * initial_norm)
+    finite = jnp.isfinite(residual_norm) & jnp.isfinite(tolerance)
+    converged = finite & (residual_norm <= tolerance)
+    status = jnp.where(
+        ~finite,
+        NONFINITE,
+        jnp.where(
+            converged,
+            jnp.where(solve_status == HAPPY_BREAKDOWN, HAPPY_BREAKDOWN, CONVERGED),
+            jnp.where(
+                (solve_status == CONVERGED) | (solve_status == HAPPY_BREAKDOWN),
+                MAX_ITERATIONS,
+                solve_status,
+            ),
+        ),
+    ).astype(jnp.int32)
     return KrylovSolution(
         x=x,
         residual_norm=residual_norm,
         iterations=iterations,
-        converged=residual_norm <= tolerance,
+        converged=converged,
         recycle=None,
+        recycle_drift=None,
+        status=status,
     )
 
 

@@ -66,6 +66,46 @@ PyTree = Any
 MatVec = Callable[[PyTree], PyTree]
 InnerProduct = Callable[[PyTree, PyTree], jax.Array]
 
+RUNNING = 0
+CONVERGED = 1
+MAX_ITERATIONS = 2
+NONFINITE = 4
+PRECONDITIONER_BREAKDOWN = 5
+BREAKDOWN = 6
+HAPPY_BREAKDOWN = 7
+
+STATUS_NAMES = {
+    RUNNING: "running",
+    CONVERGED: "converged",
+    MAX_ITERATIONS: "max_iterations",
+    NONFINITE: "nonfinite",
+    PRECONDITIONER_BREAKDOWN: "preconditioner_breakdown",
+    BREAKDOWN: "breakdown",
+    HAPPY_BREAKDOWN: "happy_breakdown",
+}
+
+
+def krylov_status_name(status: int | jax.Array) -> str:
+    """Return the host-readable name for a materialized Krylov status code.
+
+    Args:
+        status: integer status code, or a concrete array convertible by ``int``
+            (not a tracer).
+
+    Returns:
+        The name from :data:`STATUS_NAMES`, e.g. ``"converged"``.
+
+    Raises:
+        ValueError: for an unknown code.
+    """
+    code = int(status)
+    if code not in STATUS_NAMES:
+        raise ValueError(f"Unknown Krylov status code {code}")
+    return STATUS_NAMES[code]
+
+
+_SINGULAR_STEP = -1
+
 
 class KrylovSolution(NamedTuple):
     """Result of :func:`gmres` or :func:`gcrot`.
@@ -76,7 +116,8 @@ class KrylovSolution(NamedTuple):
             after the iteration, not the Givens estimate).
         iterations: total inner (Arnoldi) iterations across all cycles,
             ``int32``.
-        converged: whether ``residual_norm <= max(atol, rtol * ||b||)``.
+        converged: whether ``status`` is :data:`CONVERGED` or
+            :data:`HAPPY_BREAKDOWN` (true residual within tolerance).
         recycle: updated recycle pair ``(C, U)`` with fixed shapes
             ``(n, k)`` for :func:`gcrot`, ``None`` for :func:`gmres`.
             Unfilled columns are zero.
@@ -92,6 +133,8 @@ class KrylovSolution(NamedTuple):
             paying much further into the drift range than one might guess, and
             the penalty for keeping a stale pair is small, so this is a
             monitor rather than a trigger.
+        status: ``int32`` termination code from :data:`STATUS_NAMES`
+            (converted on the host with :func:`krylov_status_name`).
     """
 
     x: PyTree
@@ -100,6 +143,7 @@ class KrylovSolution(NamedTuple):
     converged: jax.Array
     recycle: tuple[jax.Array, jax.Array] | None = None
     recycle_drift: jax.Array | None = None
+    status: jax.Array | None = None
 
 
 #: Drift above which dropping the recycle pair is worth considering.
@@ -136,6 +180,129 @@ RECYCLE_DRIFT_ADVISORY = 0.6
 
 def _identity(v: jax.Array) -> jax.Array:
     return v
+
+
+def _resolve_budget(
+    restart: int,
+    max_restarts: int | None,
+    max_steps: int | None,
+    *,
+    fixed_work: bool,
+    min_cycle_size: int = 1,
+) -> tuple[int, int, int]:
+    """Resolve static ``(cycle_size, max_cycles, step_budget)`` from caller limits."""
+    if restart < 1:
+        raise ValueError(f"restart must be at least 1, got {restart}")
+    if max_restarts is not None and max_restarts < 0:
+        raise ValueError(f"max_restarts must be non-negative, got {max_restarts}")
+    if max_steps is not None and max_steps < 0:
+        raise ValueError(f"max_steps must be non-negative, got {max_steps}")
+    if max_steps is None:
+        cycles = 50 if max_restarts is None else max_restarts
+        return restart, cycles, restart * cycles
+    if max_steps == 0:
+        return restart, 0, 0
+    cycle_size = max(min_cycle_size, min(restart, max_steps))
+    min_cycles = (max_steps + cycle_size - 1) // cycle_size
+    if max_restarts is None:
+        cycles = min_cycles if fixed_work else max_steps
+    else:
+        cycles = min(max_restarts, min_cycles) if fixed_work else max_restarts
+    step_budget = min(max_steps, restart * cycles) if max_restarts is not None else max_steps
+    return cycle_size, cycles, step_budget
+
+
+def _initial_status(res0: jax.Array, tol: jax.Array) -> jax.Array:
+    """Classify the initial residual before entering the restart loop."""
+    finite0 = jnp.isfinite(res0) & jnp.isfinite(tol)
+    return jnp.where(
+        ~finite0, NONFINITE, jnp.where(res0 <= tol, CONVERGED, RUNNING)
+    ).astype(jnp.int32)
+
+
+def _step_cycle_status(
+    h_unrot: jax.Array,
+    h_next: jax.Array,
+    rho: jax.Array,
+    res_est: jax.Array,
+    tol: jax.Array,
+    breakdown_scale: jax.Array,
+    extra_finite: jax.Array | bool = True,
+) -> tuple[jax.Array, jax.Array]:
+    """Classify one Arnoldi step from globally reduced scalars only."""
+    col_sq = jnp.sum(jnp.real(h_unrot) ** 2 + jnp.imag(h_unrot) ** 2)
+    step_finite = jnp.isfinite(h_next) & jnp.isfinite(col_sq) & extra_finite
+    pivot_tol = breakdown_scale * lax.stop_gradient(_root(col_sq))
+    rho_mag = lax.stop_gradient(jnp.abs(rho))
+    singular_pivot = (~jnp.isfinite(rho_mag)) | (rho_mag <= pivot_tol)
+    vanished = lax.stop_gradient(h_next) <= pivot_tol
+    accept = step_finite & (~singular_pivot)
+    status = jnp.where(
+        ~step_finite,
+        NONFINITE,
+        jnp.where(
+            singular_pivot,
+            _SINGULAR_STEP,
+            jnp.where(
+                vanished,
+                jnp.where(res_est <= tol, HAPPY_BREAKDOWN, BREAKDOWN),
+                RUNNING,
+            ),
+        ),
+    ).astype(jnp.int32)
+    return accept, status
+
+
+def _resolve_cycle_status(
+    cycle_status: jax.Array,
+    precond: MatVec,
+    bad_vector: Callable[[], PyTree],
+    norm_fn: Callable[[PyTree], jax.Array],
+) -> jax.Array:
+    """Classify rejected steps against ``precond`` once after the Arnoldi loop."""
+    if precond is not _identity:
+        check = (cycle_status == NONFINITE) | (cycle_status == _SINGULAR_STEP)
+
+        def is_bad():
+            z_norm = norm_fn(_gmres_precondition(precond, bad_vector()))
+            return (~jnp.isfinite(z_norm)) | (z_norm == 0)
+
+        precond_failed = lax.cond(check, is_bad, lambda: jnp.asarray(False))
+        cycle_status = jnp.where(precond_failed, PRECONDITIONER_BREAKDOWN, cycle_status)
+    return jnp.where(cycle_status == _SINGULAR_STEP, BREAKDOWN, cycle_status).astype(jnp.int32)
+
+
+def _classify_cycle_status(
+    res: jax.Array,
+    tol: jax.Array,
+    cycle_status: jax.Array,
+    cand_ok: jax.Array | bool = True,
+) -> jax.Array:
+    """Map cycle status and recomputed true residual norm to outer status."""
+    finite_res = jnp.isfinite(res) & jnp.isfinite(tol)
+    reached = finite_res & (res <= tol)
+    eff_status = jnp.where(
+        cand_ok | (cycle_status == PRECONDITIONER_BREAKDOWN) | (cycle_status == NONFINITE),
+        cycle_status,
+        NONFINITE,
+    )
+    return jnp.where(
+        reached,
+        jnp.where(eff_status == HAPPY_BREAKDOWN, HAPPY_BREAKDOWN, CONVERGED),
+        jnp.where(
+            ~finite_res,
+            NONFINITE,
+            jnp.where(
+                eff_status == PRECONDITIONER_BREAKDOWN,
+                PRECONDITIONER_BREAKDOWN,
+                jnp.where(
+                    eff_status == NONFINITE,
+                    NONFINITE,
+                    jnp.where(eff_status == BREAKDOWN, BREAKDOWN, RUNNING),
+                ),
+            ),
+        ),
+    ).astype(jnp.int32)
 
 
 def _reshaped(fn: MatVec, shape: tuple[int, ...]) -> MatVec:
@@ -329,13 +496,15 @@ def _fgmres_cycle(
     fixed_work: bool,
     store_z: bool = True,
     axis_name: str | None = None,
+    step_limit: jax.Array | int | None = None,
 ):
     """One flexible Arnoldi cycle of size ``m`` on the deflated operator.
 
     Builds ``(I - C C^H) A Z = V Hbar`` with CGS2 orthogonalization and an
     incremental Givens-rotation least-squares solve, stopping early (via
     ``lax.while_loop`` over a zero-padded fixed-size basis) once the
-    residual estimate drops below ``tol``. Plain FGMRES is the special
+    residual estimate drops below ``tol``, the cycle step budget is reached,
+    or a happy or singular breakdown occurs. Plain FGMRES is the special
     case ``k = 0`` (empty ``C``/``U``).
 
     Args:
@@ -346,7 +515,7 @@ def _fgmres_cycle(
         tol: absolute residual tolerance for early exit.
         m: static cycle size.
         C: orthonormal recycle image basis, shape ``(n, k)`` (``k`` may
-            be 0); zero columns are inert.
+            be 0, zero columns are inert).
         U: recycle source basis with ``A U = C``, shape ``(n, k)``.
         store_z: keep ``Z = M^{-1} V``. With a fixed preconditioner it is
             dropped and ``dx`` is formed as ``M^{-1} (V y)``, one extra
@@ -356,22 +525,26 @@ def _fgmres_cycle(
             (``k = 0`` only). The cycle then runs in stages with a static
             basis size of 32, 64, 128, ... rows, so a step works on filled
             rows without an inner loop.
+        step_limit: optional dynamic cap ``<= m`` on inner steps for this cycle.
 
     Returns:
-        Tuple ``(dx, adx, k_done, res_est, factorization)``: the correction
-        ``dx = Z y - U B y``, its image ``adx = A dx`` (reconstructed from
-        the Arnoldi relation, no extra matvec), the number of inner steps
-        taken (``int32``), the final least-squares residual norm, and the
-        cycle's Arnoldi factorization ``(V, Z, H, B)`` for deflated
-        restarting.
+        Tuple ``(dx, adx, k_done, res_est, factorization, cycle_status)``: the
+        correction ``dx = Z y - U B y``, its image ``adx = A dx``
+        (reconstructed from the Arnoldi relation, no extra matvec), the number
+        of inner steps taken (``int32``), the final least-squares residual
+        norm, the cycle's Arnoldi factorization ``(V, Z, H, B)`` for deflated
+        restarting, and the cycle's ``int32`` status code.
     """
     n = r0.shape[0]
     dtype = r0.dtype
+    real_dtype = jnp.real(r0).dtype
     k = C.shape[1]
+    limit = jnp.asarray(m if step_limit is None else step_limit, dtype=jnp.int32)
+    breakdown_scale = jnp.asarray(4.0, real_dtype) * jnp.finfo(real_dtype).eps
 
     beta_safe = jnp.where(beta > 0, beta, 1.0)
-    # Long cycles orthogonalize against the filled rows only, chunk by chunk;
-    # the basis is padded to whole chunks (rows past m stay zero).
+    # Long cycles orthogonalize against the filled rows only, chunk by chunk.
+    # The basis is padded to whole chunks (rows past m stay zero).
     partial = axis_name is None and not fixed_work and m + 1 > 2 * _ORTHO_CHUNK
     rows = -(-(m + 1) // _ORTHO_CHUNK) * _ORTHO_CHUNK if partial else m + 1
     zeros = functools.partial(jnp.zeros_like, r0, dtype)  # typed like r0 inside shard_map
@@ -384,11 +557,11 @@ def _fgmres_cycle(
     g = zeros(shape=(m + 1,)).at[0].set(beta)
 
     def cond_fun(state, stop=m):
-        j, _, _, _, _, _, _, _, res_est = state
-        return (j < stop) & (res_est > tol)
+        j, _, _, _, _, _, _, _, res_est, cycle_status = state
+        return (j < jnp.minimum(stop, limit)) & (res_est > tol) & (cycle_status == RUNNING)
 
     def body_fun(state, stop=m):
-        j, V, Z, H, R, B, Q, g, _ = state
+        j, V, Z, H, R, B, Q, g, res_est, _ = state
 
         z = _gmres_precondition(precond, V[j])
         w = _gmres_matvec(matvec, z)
@@ -414,45 +587,46 @@ def _fgmres_cycle(
                 h = h1 + h2
             if axis_name is None:
                 h_next = _array_norm(w)
-        V = V.at[j + 1].set(w / jnp.where(h_next > 0, h_next, 1.0))
-        h = h.at[j + 1].set(h_next)
-        H = H.at[:, j].set(h)  # unrotated column, keeps A Z = C B + V H
 
+        h_unrot = h.at[j + 1].set(h_next)
         # Accumulated Givens rotations as one matrix: a matvec instead of a sequential loop.
-        h = Q @ h
-
-        # New rotation annihilating h[j + 1]; happy breakdown (rho == 0)
-        # degenerates to the identity rotation.
-        c_j, s_j, rho = _complex_givens(h[j], h[j + 1])
-        h = h.at[j].set(rho).at[j + 1].set(0.0)
+        h_rot = Q @ h_unrot
+        c_j, s_j, rho = _complex_givens(h_rot[j], h_rot[j + 1])
+        h_rot = h_rot.at[j].set(rho).at[j + 1].set(0.0)
         g_j = g[j]
-        g = g.at[j].set(c_j * g_j).at[j + 1].set(-jnp.conj(s_j) * g_j)
-        res_est = jnp.abs(g[j + 1])
+        g_next_j = c_j * g_j
+        g_next_j1 = -jnp.conj(s_j) * g_j
+        res_est_cand = jnp.abs(g_next_j1)
+        extra_finite = jnp.all(jnp.isfinite(b_j)) if k > 0 else True
+        accept_step, next_status = _step_cycle_status(
+            h_unrot, h_next, rho, res_est_cand, tol, breakdown_scale, extra_finite
+        )
 
-        R = R.at[:, j].set(h[:m])
-        B = B.at[:, j].set(b_j)
+        next_v = jnp.where(accept_step, w / jnp.where(h_next > 0, h_next, 1.0), 0.0)
+        V = V.at[j + 1].set(next_v)
+        H = H.at[:, j].set(jnp.where(accept_step, h_unrot, 0.0))
+        R = R.at[:, j].set(jnp.where(accept_step, h_rot[:m], 0.0))
+        B = B.at[:, j].set(jnp.where(accept_step, b_j, 0.0))
         if store_z:
-            Z = Z.at[j].set(z)
+            Z = Z.at[j].set(jnp.where(accept_step, z, 0.0))
         Qj, Qj1 = Q[j], Q[j + 1]
         Q = Q.at[j].set(c_j * Qj + s_j * Qj1).at[j + 1].set(-jnp.conj(s_j) * Qj + c_j * Qj1)
-        return (j + 1, V, Z, H, R, B, Q, g, res_est)
+        g = g.at[j].set(g_next_j).at[j + 1].set(g_next_j1)
+        res_est = jnp.where(accept_step, res_est_cand, res_est)
+        return (j + accept_step.astype(jnp.int32), V, Z, H, R, B, Q, g, res_est, next_status)
 
-    init = (jnp.zeros_like(beta, jnp.int32), V, Z, H, R, B, Q, g, beta)
+    zero_i32 = jnp.zeros_like(beta, jnp.int32)
+    init = (zero_i32, V, Z, H, R, B, Q, g, beta, zero_i32)
     if fixed_work:
         def scan_body(carry, index):
-            used_count, V, Z, H, R, B, Q, g, res_est = carry
-            active = res_est > tol
-            current = (index, V, Z, H, R, B, Q, g, res_est)
+            used_count, V, Z, H, R, B, Q, g, res_est, cycle_status = carry
+            active = (index < limit) & (res_est > tol) & (cycle_status == RUNNING)
+            current = (used_count, V, Z, H, R, B, Q, g, res_est, cycle_status)
             candidate = lax.cond(active, body_fun, lambda state: state, current)
-            _, V, Z, H, R, B, Q, g, res_est = candidate
-            return (
-                used_count + active.astype(jnp.int32), V, Z, H, R, B,
-                Q, g, res_est,
-            ), None
+            return candidate, None
 
-        fixed_init = (jnp.int32(0), V, Z, H, R, B, Q, g, beta)
-        fixed_final, _ = lax.scan(scan_body, fixed_init, jnp.arange(m, dtype=jnp.int32))
-        j_f, V, Z, H, R, B, Q, g, res_est = fixed_final
+        fixed_final, _ = lax.scan(scan_body, init, jnp.arange(m, dtype=jnp.int32))
+        j_f, V, Z, H, R, B, Q, g, res_est, cycle_status = fixed_final
     elif axis_name is not None:
         state, stop = init, 0
         while stop < m:
@@ -461,25 +635,37 @@ def _fgmres_cycle(
                 functools.partial(cond_fun, stop=stop),
                 functools.partial(body_fun, stop=stop), state,
             )
-        j_f, V, Z, H, R, B, Q, g, res_est = state
+        j_f, V, Z, H, R, B, Q, g, res_est, cycle_status = state
     else:
-        j_f, V, Z, H, R, B, Q, g, res_est = lax.while_loop(
+        j_f, V, Z, H, R, B, Q, g, res_est, cycle_status = lax.while_loop(
             cond_fun, body_fun, init
         )
 
-    # Triangular solve on the used leading block; unused columns get a unit
+    cycle_status = _resolve_cycle_status(
+        cycle_status,
+        precond,
+        lambda: V[j_f],
+        lambda v: _array_norm(v, axis_name),
+    )
+    # Triangular solve on the accepted leading block. Unused columns get a unit
     # diagonal and a zero right-hand side so they contribute y_i = 0.
     used = jnp.arange(m) < j_f
     R = R + jnp.diag(jnp.where(used, 0.0, 1.0).astype(dtype))
     y = solve_triangular(R, jnp.where(used, g[:m], 0.0), lower=False)
+    y_ok = jnp.all(jnp.isfinite(y))
+    y_safe = jnp.where(y_ok, y, 0.0)
 
     V = V[: m + 1]
     if store_z:
-        dx = y @ Z - U @ (B @ y)
+        dx = y_safe @ Z - U @ (B @ y_safe)
     else:
-        dx = _gmres_precondition(precond, y @ V[:m]) - U @ (B @ y)
-    adx = (H @ y) @ V
-    return dx, adx, j_f, res_est, (V, Z, H, B)
+        dx = lax.cond(
+            j_f > 0,
+            lambda: _gmres_precondition(precond, y_safe @ V[:m]) - U @ (B @ y_safe),
+            lambda: jnp.zeros_like(r0),
+        )
+    adx = (H @ y_safe) @ V
+    return dx, adx, j_f, res_est, (V, Z, H, B), cycle_status, y_ok
 
 
 def _orthonormalize_recycle(
@@ -625,6 +811,7 @@ def _restarted(
     m: int,
     tol: jax.Array,
     max_restarts: int,
+    max_steps: int,
     C: jax.Array,
     U: jax.Array,
     fill: jax.Array,
@@ -637,15 +824,13 @@ def _restarted(
 ):
     """Outer restart loop shared by :func:`gmres` (k = 0) and :func:`gcrot`.
 
-    The residual is carried by exact recurrences (``r -= C C^H r`` after the
-    outer projection, ``r -= A dx`` after each cycle, with ``A dx``
-    reconstructed from the Arnoldi relation), so each cycle costs no extra
-    matvec. The carried residual is recomputed exactly as ``b - A x`` at every
-    cycle boundary, so it is reported directly; ``zero_initial`` (a static
-    flag set when ``x0`` defaulted to zero) skips the initial ``A x0``.
+    The carried residual is recomputed exactly as ``b - A x`` at every cycle
+    boundary, so it is reported directly. ``zero_initial`` (a static flag set
+    when ``x0`` defaulted to zero) skips the initial ``A x0``.
 
     Args:
-        matvec, b, x0, precond, m, tol, max_restarts: as in :func:`gmres`.
+        matvec, b, x0, precond, m, tol, max_restarts, max_steps: as in
+            :func:`gmres`.
         C: recycle image basis ``(n, k)``, orthonormal up to zero padding.
         U: recycle source basis ``(n, k)`` with ``A U = C``.
         fill: number of recycle columns filled so far (``int32``).
@@ -655,83 +840,88 @@ def _restarted(
             ``"harmonic"`` deflates the smallest harmonic Ritz pairs.
 
     Returns:
-        ``(x, residual_norm, iterations, converged, C, U, fill)``.
+        ``(x, residual_norm, iterations, converged, C, U, fill, status)``.
     """
     dtype = b.dtype
     eps = jnp.finfo(dtype).eps
     k = C.shape[1]
     r0 = b if zero_initial else b - _gmres_matvec(matvec, x0)
+    res0 = _array_norm(r0, axis_name)
+    status0 = _initial_status(res0, tol)
 
     def cond_fun(state):
-        _, _, res, _, cycles, _, _, _ = state
-        return (res > tol) & (cycles < max_restarts)
+        _, _, _, iters, cycles, _, _, _, status = state
+        return (status == RUNNING) & (cycles < max_restarts) & (iters < max_steps)
 
     def body_fun(state):
-        x, r, _, iters, cycles, C, U, fill = state
+        x, r, res_prev, iters, cycles, C, U, fill, _ = state
 
         # Minimize over the recycled space first: x += U C^H r, r ⊥ C.
         ctr = _adjoint(C) @ r
-        x = x + U @ ctr
-        r = r - C @ ctr
-        beta = _array_norm(r, axis_name)
+        x_base = x + U @ ctr
+        r_base = r - C @ ctr
+        beta = _array_norm(r_base, axis_name)
+        step_limit = jnp.minimum(m, max_steps - iters)
 
-        dx, adx, k_done, _, factorization = _fgmres_cycle(
-            matvec, precond, r, beta, tol, m, C, U, fixed_work=fixed_work,
-            store_z=not fixed_precond or recycling == "harmonic",
-            axis_name=axis_name,
+        dx, adx, k_done, _, factorization, cycle_status, y_ok = _fgmres_cycle(
+            matvec, precond, r_base, beta, tol, m, C, U, fixed_work=fixed_work,
+            store_z=not fixed_precond or (k > 0 and recycling == "harmonic"),
+            axis_name=axis_name, step_limit=step_limit,
         )
-        x = x + dx
-        # Recompute the residual exactly at the restart boundary (one extra
-        # matvec per cycle): the incremental update r - adx inherits CGS2
-        # orthogonality drift, and a stale small estimate would end the loop
-        # while the true residual is still large.
-        r = b - _gmres_matvec(matvec, x)
-        res = _array_norm(r, axis_name)
+        x_cand = x_base + dx
+        # Recompute the true unpreconditioned residual at the restart boundary
+        # so CGS2 drift cannot mask an unconverged iterate.
+        r_cand = b - _gmres_matvec(matvec, x_cand)
+        res_cand = _array_norm(r_cand, axis_name)
+        cand_ok = jnp.isfinite(res_cand) & y_ok
+        keep_res = cand_ok | (k_done == 0)
+        x = jnp.where(cand_ok, x_cand, x)
+        r = jnp.where(keep_res, r_cand, r)
+        res = jnp.where(keep_res, res_cand, res_prev)
+        next_status = _classify_cycle_status(res, tol, cycle_status, cand_ok)
+        recycle_ok = (
+            cand_ok
+            & (cycle_status != NONFINITE)
+            & (cycle_status != PRECONDITIONER_BREAKDOWN)
+            & jnp.isfinite(res)
+        )
 
-        if recycling == "fifo":
-            # Keep the cycle's own optimal correction. One projection pass
-            # against C for numerical hygiene (adx is orthogonal to C in
-            # exact arithmetic), then FIFO insertion.
+        if k > 0 and recycling == "fifo":
             proj = _adjoint(C) @ adx
             c_new = adx - C @ proj
             u_new = dx - U @ proj
             nc = _array_norm(c_new)
-            ok = nc > eps * (1.0 + _array_norm(adx))
+            ok = recycle_ok & (nc > eps * (1.0 + _array_norm(adx)))
             nc_safe = jnp.where(ok, nc, 1.0)
             slot = jnp.mod(fill, k)
             C = jnp.where(ok, C.at[:, slot].set(c_new / nc_safe), C)
             U = jnp.where(ok, U.at[:, slot].set(u_new / nc_safe), U)
             fill = fill + ok.astype(fill.dtype)
-        elif recycling == "harmonic":
-            C, U, fill = _harmonic_recycle(
-                C, U, factorization, k_done, m, k, C.shape[0] * eps
+        elif k > 0 and recycling == "harmonic":
+            C, U, fill = lax.cond(
+                recycle_ok & (k_done > 0),
+                lambda: _harmonic_recycle(
+                    C, U, factorization, k_done, m, k, C.shape[0] * eps
+                ),
+                lambda: (C, U, fill),
             )
 
-        return (x, r, res, iters + k_done, cycles + 1, C, U, fill)
+        return (x, r, res, iters + k_done, cycles + 1, C, U, fill, next_status)
 
-    init = (
-        x0,
-        r0,
-        _array_norm(r0, axis_name),
-        jnp.zeros_like(r0, jnp.int32, shape=()),
-        jnp.zeros_like(r0, jnp.int32, shape=()),
-        C,
-        U,
-        fill,
-    )
+    zero_i32 = jnp.zeros_like(res0, jnp.int32)
+    init = (x0, r0, res0, zero_i32, zero_i32, C, U, fill, status0)
     if fixed_work:
         def scan_body(state, _):
-            active = state[2] > tol
+            active = (state[-1] == RUNNING) & (state[3] < max_steps)
             return lax.cond(active, body_fun, lambda value: value, state), None
 
         final, _ = lax.scan(scan_body, init, xs=None, length=max_restarts)
     else:
         final = lax.while_loop(cond_fun, body_fun, init)
-    # final[2] is the norm of the exact residual b - A x recomputed at the last
-    # cycle boundary (or of r0 when no cycle ran); recomputing it here only
-    # cost another operator application.
-    x, _, res, iters, _, C, U, fill = final
-    return x, res, iters, res <= tol, C, U, fill
+    x, _, res, iters, _, C, U, fill, status = final
+    status = jnp.where(status == RUNNING, MAX_ITERATIONS, status).astype(jnp.int32)
+    converged = (status == CONVERGED) | (status == HAPPY_BREAKDOWN)
+    return x, res, iters, converged, C, U, fill, status
 
 
 def _pytree_fgmres_cycle(
@@ -745,8 +935,12 @@ def _pytree_fgmres_cycle(
     dtype: jnp.dtype,
     *,
     fixed_work: bool,
+    step_limit: jax.Array | int | None = None,
 ):
     """Run one FGMRES cycle without flattening a pytree operand."""
+    real_dtype = jnp.real(beta).dtype
+    limit = jnp.asarray(restart if step_limit is None else step_limit, dtype=jnp.int32)
+    breakdown_scale = jnp.asarray(4.0, real_dtype) * jnp.finfo(real_dtype).eps
     basis = _tree_basis(residual, restart + 1)
     preconditioned = _tree_basis(residual, restart)
     beta_safe = jnp.where(beta > 0, beta, 1.0)
@@ -755,16 +949,16 @@ def _pytree_fgmres_cycle(
     )
     zeros = functools.partial(jnp.zeros_like, beta, dtype)  # typed like beta in shard_map
     triangular = zeros(shape=(restart, restart))
-    cosines = jnp.zeros_like(beta, jnp.real(beta).dtype, shape=(restart,))
+    cosines = jnp.zeros_like(beta, real_dtype, shape=(restart,))
     sines = zeros(shape=(restart,))
     rotated_rhs = zeros(shape=(restart + 1,)).at[0].set(beta)
 
     def cond_fun(state):
-        index, _, _, _, _, _, _, residual_estimate = state
-        return (index < restart) & (residual_estimate > tolerance)
+        index, _, _, _, _, _, _, residual_estimate, cycle_status = state
+        return (index < limit) & (residual_estimate > tolerance) & (cycle_status == RUNNING)
 
     def body_fun(state):
-        index, basis, z_basis, triangular, cosines, sines, rhs, _ = state
+        index, basis, z_basis, triangular, cosines, sines, rhs, residual_estimate, _ = state
         z = _gmres_precondition(precond, _tree_basis_get(basis, index))
         applied = _gmres_matvec(matvec, z)
 
@@ -775,11 +969,9 @@ def _pytree_fgmres_cycle(
             applied = _tree_sub(applied, _tree_basis_sum(second, basis))
             column = first + second
             next_norm = _tree_norm(applied, inner_product)
-        next_vector = jax.tree.map(
-            lambda x: x / jnp.where(next_norm > 0, next_norm, 1.0), applied
-        )
-        basis = _tree_basis_set(basis, index + 1, next_vector)
+
         column = column.at[index + 1].set(next_norm)
+        h_unrot = column
 
         def apply_rotation(i, values):
             first_value, second_value = values[i], values[i + 1]
@@ -793,17 +985,28 @@ def _pytree_fgmres_cycle(
         cosine, sine, diagonal = _complex_givens(column[index], column[index + 1])
         column = column.at[index].set(diagonal).at[index + 1].set(0.0)
         rhs_value = rhs[index]
-        rhs = rhs.at[index].set(cosine * rhs_value).at[index + 1].set(
-            -jnp.conj(sine) * rhs_value
+        rhs_next_i = cosine * rhs_value
+        rhs_next_i1 = -jnp.conj(sine) * rhs_value
+        estimate_cand = jnp.abs(rhs_next_i1)
+        accept_step, next_status = _step_cycle_status(
+            h_unrot, next_norm, diagonal, estimate_cand, tolerance, breakdown_scale
         )
-        residual_estimate = jnp.abs(rhs[index + 1])
 
-        triangular = triangular.at[:, index].set(column[:restart])
-        z_basis = _tree_basis_set(z_basis, index, z)
+        next_vector = jax.tree.map(
+            lambda x: jnp.where(accept_step, x / jnp.where(next_norm > 0, next_norm, 1.0), 0.0),
+            applied,
+        )
+        basis = _tree_basis_set(basis, index + 1, next_vector)
+        z_basis = _tree_basis_set(
+            z_basis, index, jax.tree.map(lambda x: jnp.where(accept_step, x, 0.0), z)
+        )
+        triangular = triangular.at[:, index].set(jnp.where(accept_step, column[:restart], 0.0))
         cosines = cosines.at[index].set(cosine)
         sines = sines.at[index].set(sine)
+        rhs = rhs.at[index].set(rhs_next_i).at[index + 1].set(rhs_next_i1)
+        residual_estimate = jnp.where(accept_step, estimate_cand, residual_estimate)
         return (
-            index + 1,
+            index + accept_step.astype(jnp.int32),
             basis,
             z_basis,
             triangular,
@@ -811,10 +1014,12 @@ def _pytree_fgmres_cycle(
             sines,
             rhs,
             residual_estimate,
+            next_status,
         )
 
+    zero_i32 = jnp.zeros_like(beta, jnp.int32)
     initial = (
-        jnp.zeros_like(beta, jnp.int32),
+        zero_i32,
         basis,
         preconditioned,
         triangular,
@@ -822,40 +1027,37 @@ def _pytree_fgmres_cycle(
         sines,
         rotated_rhs,
         beta,
+        zero_i32,
     )
     if fixed_work:
         def scan_body(carry, index):
-            used_count, basis, z_basis, triangular, cosines, sines, rhs, estimate = carry
-            active = estimate > tolerance
-            current = (
-                index, basis, z_basis, triangular, cosines, sines, rhs, estimate
-            )
+            active = (index < limit) & (carry[7] > tolerance) & (carry[8] == RUNNING)
+            current = carry
             candidate = lax.cond(active, body_fun, lambda state: state, current)
-            _, basis, z_basis, triangular, cosines, sines, rhs, estimate = candidate
-            return (
-                used_count + active.astype(jnp.int32), basis, z_basis,
-                triangular, cosines, sines, rhs, estimate,
-            ), None
+            return candidate, None
 
-        fixed_initial = (
-            jnp.int32(0), basis, preconditioned, triangular,
-            cosines, sines, rotated_rhs, beta,
-        )
         fixed_final, _ = lax.scan(
-            scan_body, fixed_initial, jnp.arange(restart, dtype=jnp.int32)
+            scan_body, initial, jnp.arange(restart, dtype=jnp.int32)
         )
-        used_count, _, z_basis, triangular, _, _, rhs, _ = fixed_final
+        used_count, basis, z_basis, triangular, _, _, rhs, _, cycle_status = fixed_final
     else:
-        used_count, _, z_basis, triangular, _, _, rhs, _ = lax.while_loop(
+        used_count, basis, z_basis, triangular, _, _, rhs, _, cycle_status = lax.while_loop(
             cond_fun, body_fun, initial
         )
+    cycle_status = _resolve_cycle_status(
+        cycle_status,
+        precond,
+        lambda: _tree_basis_get(basis, used_count),
+        lambda v: _tree_norm(v, inner_product),
+    )
     used = jnp.arange(restart) < used_count
     triangular = triangular + jnp.diag(jnp.where(used, 0.0, 1.0).astype(dtype))
     coefficients = solve_triangular(
         triangular, jnp.where(used, rhs[:restart], 0.0), lower=False
     )
-    correction = _tree_basis_sum(coefficients, z_basis)
-    return correction, used_count
+    y_ok = jnp.all(jnp.isfinite(coefficients))
+    correction = _tree_basis_sum(jnp.where(y_ok, coefficients, 0.0), z_basis)
+    return correction, used_count, cycle_status, y_ok
 
 
 def _pytree_gmres(
@@ -867,6 +1069,7 @@ def _pytree_gmres(
     restart: int,
     tolerance: jax.Array,
     max_restarts: int,
+    max_steps: int,
     dtype: jnp.dtype,
     zero_initial: bool,
     *,
@@ -874,38 +1077,48 @@ def _pytree_gmres(
 ):
     """Restarted FGMRES implementation for matching pytree operands."""
     residual = b if zero_initial else _tree_sub(b, _gmres_matvec(matvec, x0))
+    residual_norm = _tree_norm(residual, inner_product)
+    status0 = _initial_status(residual_norm, tolerance)
 
     def cond_fun(state):
-        _, _, residual_norm, _, cycles = state
-        return (residual_norm > tolerance) & (cycles < max_restarts)
+        _, _, _, iterations, cycles, status = state
+        return (status == RUNNING) & (cycles < max_restarts) & (iterations < max_steps)
 
     def body_fun(state):
-        x, residual, _, iterations, cycles = state
-        residual_norm = _tree_norm(residual, inner_product)
-        correction, used = _pytree_fgmres_cycle(
-            matvec, precond, inner_product, residual, residual_norm,
-            tolerance, restart, dtype, fixed_work=fixed_work
+        x, residual, res_prev, iterations, cycles, _ = state
+        beta = _tree_norm(residual, inner_product)
+        step_limit = jnp.minimum(restart, max_steps - iterations)
+        correction, used, cycle_status, y_ok = _pytree_fgmres_cycle(
+            matvec, precond, inner_product, residual, beta,
+            tolerance, restart, dtype, fixed_work=fixed_work, step_limit=step_limit
         )
-        x = _tree_add_scaled(x, 1.0, correction)
-        residual = _tree_sub(b, _gmres_matvec(matvec, x))
-        return (x, residual, _tree_norm(residual, inner_product),
-                iterations + used, cycles + 1)
+        x_cand = _tree_add_scaled(x, 1.0, correction)
+        r_cand = _tree_sub(b, _gmres_matvec(matvec, x_cand))
+        res_cand = _tree_norm(r_cand, inner_product)
+        cand_ok = jnp.isfinite(res_cand) & y_ok
+        keep_res = cand_ok | (used == 0)
+        x = jax.tree.map(lambda new, old: jnp.where(cand_ok, new, old), x_cand, x)
+        residual = jax.tree.map(lambda new, old: jnp.where(keep_res, new, old), r_cand, residual)
+        next_norm = jnp.where(keep_res, res_cand, res_prev)
+        next_status = _classify_cycle_status(next_norm, tolerance, cycle_status, cand_ok)
+        return (x, residual, next_norm, iterations + used, cycles + 1, next_status)
 
-    residual_norm = _tree_norm(residual, inner_product)
     count = jnp.zeros_like(residual_norm, jnp.int32)
-    initial = (x0, residual, residual_norm, count, count)
+    initial = (x0, residual, residual_norm, count, count, status0)
     if fixed_work:
         def scan_body(state, _):
-            active = state[2] > tolerance
+            active = (state[-1] == RUNNING) & (state[3] < max_steps)
             return lax.cond(active, body_fun, lambda value: value, state), None
 
         final, _ = lax.scan(scan_body, initial, xs=None, length=max_restarts)
-        x, _, residual_norm, iterations, _ = final
+        x, _, residual_norm, iterations, _, status = final
     else:
-        x, _, residual_norm, iterations, _ = lax.while_loop(
+        x, _, residual_norm, iterations, _, status = lax.while_loop(
             cond_fun, body_fun, initial
         )
-    return KrylovSolution(x, residual_norm, iterations, residual_norm <= tolerance, None)
+    status = jnp.where(status == RUNNING, MAX_ITERATIONS, status).astype(jnp.int32)
+    converged = (status == CONVERGED) | (status == HAPPY_BREAKDOWN)
+    return KrylovSolution(x, residual_norm, iterations, converged, None, None, status)
 
 
 def _gmres_impl(
@@ -918,7 +1131,8 @@ def _gmres_impl(
     restart: int = 30,
     rtol: float = 1e-8,
     atol: float = 0.0,
-    max_restarts: int = 50,
+    max_restarts: int | None = None,
+    max_steps: int | None = None,
     fixed_work: bool = False,
     fixed_precond: bool = False,
     axis_name: str | None = None,
@@ -958,7 +1172,12 @@ def _gmres_impl(
         restart: static Arnoldi cycle size ``m``.
         rtol: relative tolerance on ``||b||``.
         atol: absolute tolerance floor.
-        max_restarts: static maximum number of cycles.
+        max_restarts: optional static maximum number of cycles. Defaults to 50
+            when ``max_steps`` is omitted, and otherwise bounds cycles alongside
+            ``max_steps``.
+        max_steps: optional static upper bound on total Arnoldi iterations
+            across all cycles. The final cycle uses at most the remaining step
+            budget rather than rounding up to ``restart``.
         fixed_work: execute every statically configured Arnoldi and restart
             slot with converged updates masked. This replaces data-dependent
             ``while_loop`` control flow with reverse-mode-compatible
@@ -980,6 +1199,9 @@ def _gmres_impl(
     Returns:
         A :class:`KrylovSolution` with ``recycle=None``.
     """
+    cycle_size, max_cycles, step_budget = _resolve_budget(
+        restart, max_restarts, max_steps, fixed_work=fixed_work
+    )
     if axis_name is not None and (inner_product is not None or jnp.ndim(b) != 1):
         raise ValueError("axis_name needs a flat array b and no inner_product")
     if (inner_product is not None or jax.tree.structure(b) != jax.tree.structure(0)
@@ -1005,8 +1227,8 @@ def _gmres_impl(
         inner_product = _tree_dot if inner_product is None else inner_product
         tol = jnp.maximum(atol, rtol * _tree_norm(b, inner_product))
         return _pytree_gmres(
-            matvec, b, x0, precond, inner_product, restart, tol,
-            max_restarts, dtype, zero_initial, fixed_work=fixed_work
+            matvec, b, x0, precond, inner_product, cycle_size, tol,
+            max_cycles, step_budget, dtype, zero_initial, fixed_work=fixed_work
         )
 
     b = jnp.asarray(b)
@@ -1017,13 +1239,13 @@ def _gmres_impl(
     tol = jnp.maximum(atol, rtol * _array_norm(b, axis_name))
 
     empty = jnp.zeros((n, 0), b.dtype)
-    x, res, iters, converged, _, _, _ = _restarted(
-        matvec, b, x0, precond, restart, tol, max_restarts,
+    x, res, iters, converged, _, _, _, status = _restarted(
+        matvec, b, x0, precond, cycle_size, tol, max_cycles, step_budget,
         empty, empty, jnp.int32(0), recycling="none",
         fixed_work=fixed_work, zero_initial=zero_initial,
         fixed_precond=fixed_precond, axis_name=axis_name,
     )
-    return KrylovSolution(x, res, iters, converged, None)
+    return KrylovSolution(x, res, iters, converged, None, None, status)
 
 
 def _gcrot_impl(
@@ -1036,7 +1258,8 @@ def _gcrot_impl(
     k: int = 10,
     rtol: float = 1e-8,
     atol: float = 0.0,
-    max_restarts: int = 50,
+    max_restarts: int | None = None,
+    max_steps: int | None = None,
     recycle: tuple[jax.Array, jax.Array] | None = None,
     recycle_strategy: str = "fifo",
     fixed_precond: bool = False,
@@ -1089,7 +1312,10 @@ def _gcrot_impl(
         k: static number of recycle directions kept.
         rtol: relative tolerance on ``||b||``.
         atol: absolute tolerance floor.
-        max_restarts: static maximum number of outer cycles.
+        max_restarts: optional static maximum number of outer cycles. Defaults
+            to 50 when ``max_steps`` is omitted.
+        max_steps: optional static upper bound on total Arnoldi iterations
+            across all cycles.
         recycle: optional ``(C, U)`` pair of shape ``(n, k)`` from a
             previous :class:`KrylovSolution` to warm-start deflation.
         recycle_strategy: ``"fifo"`` or ``"harmonic"``, as above.
@@ -1112,8 +1338,17 @@ def _gcrot_impl(
             f"unknown recycle_strategy {recycle_strategy!r}; "
             "expected 'fifo' or 'harmonic'"
         )
+    if k < 0:
+        raise ValueError(f"k must be non-negative, got {k}")
     if recycle_strategy == "harmonic" and k > m:
         raise ValueError("harmonic recycling needs k <= m")
+    cycle_size, max_cycles, step_budget = _resolve_budget(
+        m,
+        max_restarts,
+        max_steps,
+        fixed_work=False,
+        min_cycle_size=k if recycle_strategy == "harmonic" else 1,
+    )
     if jax.tree.structure(b) != jax.tree.structure(0):
         raise ValueError(
             "gcrot operates on a single array; use gmres for multi-leaf pytrees"
@@ -1134,17 +1369,18 @@ def _gcrot_impl(
     precond = _identity if precond is None else precond
     tol = jnp.maximum(atol, rtol * _array_norm(b))
 
-    if recycle is None:
-        C = U = jnp.zeros_like(b, dtype, shape=(n, k))
-        fill = jnp.zeros_like(b, jnp.int32, shape=())
-        drift = jnp.zeros_like(b, jnp.real(b).dtype, shape=())
-    else:
+    if recycle is not None:
         C_in, U_in = recycle
         if C_in.shape != (n, k) or U_in.shape != (n, k):
             raise ValueError(
                 f"recycle pair must have shape {(n, k)}, got "
                 f"{C_in.shape} and {U_in.shape}"
             )
+    if recycle is None or k == 0:
+        C = U = jnp.zeros_like(b, dtype, shape=(n, k))
+        fill = jnp.zeros_like(b, jnp.int32, shape=())
+        drift = jnp.zeros_like(b, jnp.real(b).dtype, shape=())
+    else:
         # Re-establish A U = C for the *current* operator (Parks et al.
         # 2006, section 4): W = A U, thin QR W = Q R, then C <- Q,
         # U <- U R^{-1}. Numerically rank-deficient columns (zero padding
@@ -1189,22 +1425,21 @@ def _gcrot_impl(
         # are structural zeros from the padding.
         keep = jnp.arange(sines.shape[0]) < count
         drift = (jnp.sum(jnp.where(keep, sines, 0.0)) / count).real
-
-    x, res, iters, converged, C, U, _ = _restarted(
-        matvec, b, x0, precond, m, tol, max_restarts, C, U, fill,
+    x, res, iters, converged, C, U, _, status = _restarted(
+        matvec, b, x0, precond, cycle_size, tol, max_cycles, step_budget, C, U, fill,
         recycling=recycle_strategy, fixed_work=False, zero_initial=zero_initial,
         fixed_precond=fixed_precond,
     )
-    return KrylovSolution(x.reshape(shape), res, iters, converged, (C, U), drift)
+    return KrylovSolution(x.reshape(shape), res, iters, converged, (C, U), drift, status)
 
 
 gmres = reuse_compile(
     _gmres_impl,
     ("precond", "inner_product"),
-    ("restart", "max_restarts", "fixed_work", "fixed_precond", "axis_name"),
+    ("restart", "max_restarts", "max_steps", "fixed_work", "fixed_precond", "axis_name"),
 )
 gcrot = reuse_compile(
     _gcrot_impl,
     ("precond",),
-    ("m", "k", "max_restarts", "recycle_strategy", "fixed_precond"),
+    ("m", "k", "max_restarts", "max_steps", "recycle_strategy", "fixed_precond"),
 )

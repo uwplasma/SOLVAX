@@ -1,12 +1,28 @@
 """Tests for solvax.krylov: restarted FGMRES and GCROT recycling vs dense reference."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.linalg
 
-from solvax import gcrot, gmres
+from solvax import gcrot, gmres, krylov_status_name, linear_solve
+from solvax.krylov import (
+    BREAKDOWN,
+    CONVERGED,
+    HAPPY_BREAKDOWN,
+    MAX_ITERATIONS,
+    NONFINITE,
+    PRECONDITIONER_BREAKDOWN,
+    RUNNING,
+    STATUS_NAMES,
+    _classify_cycle_status,
+)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -257,6 +273,7 @@ def test_gmres_preserves_nonfinite_array_and_pytree_residuals():
         )(rhs)
         assert jnp.isnan(result.residual_norm)
         assert not bool(result.converged)
+        assert int(result.status) == NONFINITE
 
 
 def test_scalar_gmres():
@@ -838,3 +855,307 @@ def test_warm_start_svds_stay_k_sized():
     walk(jax.make_jaxpr(warm)(b).jaxpr)
     sol = gcrot(lambda v: a @ v, b, m=10, k=k, rtol=1e-10, recycle=first.recycle)
     assert sol.converged and 0.0 <= float(sol.recycle_drift) < 1e-6
+
+
+def _tree_problem(a, b, pytree, callback=None):
+    half = b.shape[0] // 2
+
+    def apply(v):
+        if callback is not None:
+            jax.debug.callback(callback)
+        if pytree:
+            out = a @ jnp.concatenate([v[0], v[1]])
+            return (out[:half], out[half:])
+        return a @ v
+
+    rhs = (b[:half], b[half:]) if pytree else b
+    flat = (lambda x: jnp.concatenate([x[0], x[1]])) if pytree else (lambda x: x)
+    return apply, rhs, flat
+
+
+@pytest.mark.parametrize("fixed_work", [False, True])
+@pytest.mark.parametrize("pytree", [False, True])
+@pytest.mark.parametrize("max_steps", [0, 7, 21])
+def test_gmres_exact_max_steps_budget(max_steps, pytree, fixed_work):
+    dense = jnp.asarray(advection_diffusion(48, peclet=1e3))
+    b = jnp.asarray(np.random.default_rng(19).standard_normal(48))
+    calls = []
+    apply, rhs, flat = _tree_problem(dense, b, pytree, lambda: calls.append(1))
+    sol = gmres(apply, rhs, restart=20, max_steps=max_steps, rtol=1e-14, fixed_work=fixed_work)
+    jax.block_until_ready(sol.x)
+    jax.effects_barrier()
+    assert (int(sol.iterations), bool(sol.converged), int(sol.status)) == (
+        max_steps,
+        False,
+        MAX_ITERATIONS,
+    )
+    assert krylov_status_name(sol.status) == "max_iterations"
+    assert len(calls) == max_steps + (max_steps + 19) // 20
+    true_res = float(jnp.linalg.norm(b - dense @ flat(sol.x)))
+    assert float(sol.residual_norm) == pytest.approx(true_res, rel=1e-12, abs=1e-12)
+
+
+def test_gcrot_max_steps_zero_recycle_and_validation():
+    dense = jnp.asarray(advection_diffusion(48, peclet=1e3))
+    b = jnp.asarray(np.random.default_rng(23).standard_normal(48))
+    sol = gcrot(lambda v: dense @ v, b, m=20, k=4, max_steps=21, rtol=1e-14)
+    assert (int(sol.iterations), bool(sol.converged)) == (21, False)
+    assert int(sol.status) == MAX_ITERATIONS
+
+    b4 = jnp.ones(4, dtype=jnp.float64)
+    for strat in ("fifo", "harmonic"):
+        for cap in (0, 1, None):
+            s1 = gcrot(lambda x: x, b4, m=3, k=0, max_steps=cap, recycle_strategy=strat)
+            assert s1.recycle[0].shape == (4, 0) and s1.recycle[1].shape == (4, 0)
+            s2 = gcrot(
+                lambda x: 2.0 * x,
+                b4,
+                m=3,
+                k=0,
+                max_steps=cap,
+                recycle=s1.recycle,
+                recycle_strategy=strat,
+            )
+            assert float(s2.recycle_drift) == 0.0
+            if cap == 0:
+                assert not bool(s1.converged) and int(s1.iterations) == 0
+                assert int(s1.status) == MAX_ITERATIONS and int(s2.status) == MAX_ITERATIONS
+            else:
+                assert bool(s1.converged) and np.allclose(np.asarray(s1.x), 1.0)
+                assert bool(s2.converged) and np.allclose(np.asarray(s2.x), 0.5)
+
+    for kw, msg in (
+        ({"restart": 0}, "restart"),
+        ({"max_restarts": -1}, "max_restarts"),
+        ({"max_steps": -1}, "max_steps"),
+    ):
+        with pytest.raises(ValueError, match=msg):
+            gmres(lambda v: v, b, **kw)
+    with pytest.raises(ValueError, match="Unknown Krylov status"):
+        krylov_status_name(99)
+    for code, name in STATUS_NAMES.items():
+        assert krylov_status_name(code) == name and krylov_status_name(jnp.int32(code)) == name
+
+
+@pytest.mark.parametrize("fixed_work", [False, True])
+@pytest.mark.parametrize("pytree", [False, True])
+@pytest.mark.parametrize("case", ["nilpotent_shift", "consistent_singular"])
+def test_gmres_lucky_breakdown_converges_exactly(case, pytree, fixed_work):
+    rng = np.random.default_rng(41)
+    if case == "nilpotent_shift":
+        blk = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]])
+        a = jnp.asarray(np.eye(12) + scipy.linalg.block_diag(*([blk] * 4)))
+        b, cap = jnp.asarray(rng.standard_normal(12)), 3
+    else:
+        a = jnp.asarray(np.diag([1.0] * 4 + [3.0] * 4 + [0.0] * 4))
+        b, cap = jnp.asarray(np.concatenate([rng.standard_normal(8), np.zeros(4)])), 2
+    apply, rhs, flat = _tree_problem(a, b, pytree)
+    sol = gmres(apply, rhs, restart=10, max_restarts=1, rtol=1e-12, fixed_work=fixed_work)
+    assert bool(sol.converged) and int(sol.status) == HAPPY_BREAKDOWN and int(sol.iterations) <= cap
+    assert float(jnp.linalg.norm(b - a @ flat(sol.x))) <= 1e-12 * float(jnp.linalg.norm(b))
+
+
+@pytest.mark.parametrize("fixed_work", [False, True])
+@pytest.mark.parametrize("pytree", [False, True])
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("zero_op", BREAKDOWN),
+        ("singular", BREAKDOWN),
+        ("nilpotent", BREAKDOWN),
+        ("nan_precond", PRECONDITIONER_BREAKDOWN),
+        ("zero_precond", PRECONDITIONER_BREAKDOWN),
+    ],
+)
+def test_gmres_breakdown_and_preconditioner_failure_avoid_nan(case, expected, pytree, fixed_work):
+    b = jnp.asarray([1.0, -2.0, 0.5, 1.5, -0.5, 2.0])
+    mats = {
+        "zero_op": jnp.zeros((6, 6)),
+        "singular": jnp.diag(jnp.array([1.0, 2.0, 3.0, 0.0, 0.0, 0.0])),
+        "nilpotent": jnp.diag(jnp.ones(5), k=1),
+    }
+    a = mats.get(case, jnp.eye(6) * 2.0)
+    precond = (
+        (lambda v: jax.tree.map(lambda z: jnp.full_like(z, jnp.nan), v))
+        if case == "nan_precond"
+        else (lambda v: jax.tree.map(jnp.zeros_like, v))
+        if case == "zero_precond"
+        else None
+    )
+    apply, rhs, flat = _tree_problem(a, b, pytree)
+    run = jax.jit(
+        lambda r: gmres(
+            apply, r, precond=precond, restart=6, max_restarts=2, rtol=1e-10, fixed_work=fixed_work
+        )
+    )
+    sol = run(rhs)
+    xf = flat(sol.x)
+    assert not bool(sol.converged) and int(sol.status) == expected
+    assert bool(jnp.all(jnp.isfinite(xf))) and bool(jnp.isfinite(sol.residual_norm))
+    true_res = float(jnp.linalg.norm(b - a @ xf))
+    assert float(sol.residual_norm) == pytest.approx(true_res, rel=1e-12, abs=1e-12)
+
+
+def test_gmres_vmap_mixed_statuses_and_true_residual_precedence():
+    blk = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]])
+    mats = jnp.stack(
+        [
+            jnp.asarray(np.eye(6) * 4.0 + 0.01 * np.random.default_rng(7).standard_normal((6, 6))),
+            jnp.asarray(np.eye(6) + scipy.linalg.block_diag(blk, blk)),
+            jnp.diag(jnp.array([1.0, 2.0, 0.0, 0.0, 0.0, 0.0])),
+            jnp.asarray(advection_diffusion(6, peclet=1e3)),
+        ]
+    )
+    rhs = jnp.broadcast_to(jnp.array([1.0, -0.5, 0.8, 1.2, -0.3, 0.7]), (4, 6))
+    solve_one = lambda a, b: gmres(lambda v: a @ v, b, restart=3, max_steps=5, rtol=1e-12)  # noqa: E731
+    sol = jax.jit(jax.vmap(solve_one))(mats, rhs)
+    assert [int(s) for s in sol.status] == [CONVERGED, HAPPY_BREAKDOWN, BREAKDOWN, MAX_ITERATIONS]
+    assert [bool(c) for c in sol.converged] == [True, True, False, False]
+    assert bool(jnp.all(jnp.isfinite(sol.x))) and int(sol.iterations[3]) == 5
+    assert int(sol.iterations[1]) <= 3
+
+    for st, exp in (
+        (RUNNING, CONVERGED),
+        (BREAKDOWN, CONVERGED),
+        (PRECONDITIONER_BREAKDOWN, CONVERGED),
+        (NONFINITE, CONVERGED),
+        (HAPPY_BREAKDOWN, HAPPY_BREAKDOWN),
+    ):
+        got = _classify_cycle_status(jnp.asarray(1e-8), jnp.asarray(1e-6), jnp.int32(st))
+        assert int(got) == exp
+    sol_ok = gmres(
+        lambda v: jnp.asarray([v[0], v[1] + 2e-2 * v[0] * (1.0 - v[0])], dtype=jnp.float64),
+        jnp.asarray([1.0, 0.0], dtype=jnp.float64),
+        precond=lambda v: jnp.where(jnp.abs(v[0]) > 0.5, 0.5 * v, jnp.zeros_like(v)),
+        restart=4,
+        max_restarts=1,
+        rtol=1e-3,
+        atol=0.0,
+    )
+    assert int(sol_ok.iterations) == 1 and float(sol_ok.residual_norm) <= 1e-3
+    assert bool(sol_ok.converged) and int(sol_ok.status) == CONVERGED
+
+
+@pytest.mark.parametrize("kind", ["real", "complex_hermitian", "complex_nonhermitian"])
+def test_gmres_real_and_complex_ad_and_transpose_parity(kind):
+    n, rng = 8, np.random.default_rng(55)
+    mat = lambda: rng.standard_normal((n, n)) / np.sqrt(n)  # noqa: E731
+    b0 = rng.standard_normal(n)
+    if kind == "real":
+        a0 = jnp.asarray(3.0 * np.eye(n) + 0.4 * mat())
+        da, bv = jnp.asarray(0.2 * mat()), jnp.asarray(b0)
+    else:
+        p1, p2 = mat() + 1j * mat(), mat() + 1j * mat()
+        if kind == "complex_hermitian":
+            a0 = jnp.asarray(3.0 * np.eye(n) + 0.15 * (p1 + p1.conj().T))
+            da = jnp.asarray(0.075 * (p2 + p2.conj().T))
+        else:
+            a0, da = jnp.asarray((3.0 + 0.4j) * np.eye(n) + 0.35 * p1), jnp.asarray(0.2 * p2)
+        bv = jnp.asarray(b0 + 1j * rng.standard_normal(n))
+    dense = lambda p: jnp.linalg.solve(a0 + p * da, bv)  # noqa: E731
+    kw = dict(restart=5, max_steps=16, rtol=1e-13)
+
+    def impl(p):
+        a = a0 + p * da
+        d = 1.0 / jnp.diag(a)
+        s = lambda mv, rhs: gmres(mv, rhs, precond=lambda v: d * v, **kw).x  # noqa: E731
+        return linear_solve(lambda v: a @ v, bv, solver=s, transpose_solver=s)
+
+    def unroll(p):
+        a = a0 + p * da
+        return gmres(
+            lambda v: a @ v, bv, precond=lambda v: v / jnp.diag(a), fixed_work=True, **kw
+        ).x
+
+    p0, dp, eps = jnp.asarray(0.3), jnp.asarray(1.0), 1e-6
+    rx, rdx = jax.jvp(dense, (p0,), (dp,))
+    rg = float(jax.grad(lambda p: jnp.sum(jnp.abs(dense(p)) ** 2))(p0))
+    hi = jnp.sum(jnp.abs(dense(p0 + eps)) ** 2)
+    lo = jnp.sum(jnp.abs(dense(p0 - eps)) ** 2)
+    fd = float((hi - lo) / (2.0 * eps))
+    for fn in (impl, unroll):
+        x, dx = jax.jit(lambda p, f=fn: jax.jvp(f, (p,), (dp,)))(p0)
+        g = float(jax.jit(jax.grad(lambda p, f=fn: jnp.sum(jnp.abs(f(p)) ** 2)))(p0))
+        assert float(jnp.linalg.norm(x - rx)) <= 1e-11 * float(jnp.linalg.norm(rx))
+        assert float(jnp.linalg.norm(dx - rdx)) <= 1e-10 * float(jnp.linalg.norm(rdx))
+        assert g == pytest.approx(rg, rel=1e-10, abs=1e-11)
+        assert g == pytest.approx(fd, rel=1e-6, abs=1e-8)
+
+
+_SHARDED_LOCAL_SOURCE_SCRIPT = """
+import inspect, jax, jax.numpy as jnp, numpy as np
+from jax.sharding import Mesh, PartitionSpec as P
+jax.config.update("jax_enable_x64", True)
+try:
+    from jax import shard_map
+except ImportError:
+    from jax.experimental.shard_map import shard_map
+flag = "check_vma" if "check_vma" in inspect.signature(shard_map).parameters else "check_rep"
+check_off = {flag: False}
+import solvax
+from solvax import axis_inner_product
+from solvax.krylov import CONVERGED, MAX_ITERATIONS, NONFINITE, PRECONDITIONER_BREAKDOWN
+
+mesh = Mesh(np.array(jax.devices()[:4]), ("x",))
+n = 32
+d = 2.5 + jnp.arange(n, dtype=jnp.float64) / n
+b_loc = jnp.zeros(n).at[3].set(1.0)
+b_spr = jnp.sin(1.0 + jnp.arange(n, dtype=jnp.float64))
+A = np.diag(np.array(d)) - np.diag(np.ones(n - 1), -1) - 0.7 * np.diag(np.ones(n - 1), 1)
+ref_loc, ref_spr = np.linalg.solve(A, np.array(b_loc)), np.linalg.solve(A, np.array(b_spr))
+
+def mv(v, dl):
+    L = jax.lax.ppermute(v[-1:], "x", [(i, i + 1) for i in range(3)])
+    R = jax.lax.ppermute(v[:1], "x", [(i + 1, i) for i in range(3)])
+    e = jnp.concatenate([L, v, R])
+    return dl * v - e[:-2] - 0.7 * e[2:]
+
+def run(mode, b_in, *, max_steps=None, fixed_precond=False, bad=None):
+    def f(bl, dl):
+        r0 = jax.lax.axis_index("x") == 0
+        ap = lambda v: jnp.where(r0, jnp.nan, mv(v, dl)) if bad == "matvec" else mv(v, dl)
+        pr = lambda v: jnp.where(r0, jnp.nan, v / dl) if bad == "precond" else v / dl
+        kw = dict(restart=30, max_steps=max_steps, rtol=1e-10)
+        if mode == "flat":
+            s = solvax.gmres(ap, bl, precond=pr, fixed_precond=fixed_precond, axis_name="x", **kw)
+            return s.x, s.converged[None], s.iterations[None], s.status[None]
+        s = solvax.gmres(
+            lambda t: {"u": ap(t["u"])}, {"u": bl}, precond=lambda t: {"u": pr(t["u"])},
+            inner_product=axis_inner_product("x"), **kw,
+        )
+        return s.x["u"], s.converged[None], s.iterations[None], s.status[None]
+    return jax.jit(shard_map(f, mesh=mesh, in_specs=P("x"), out_specs=P("x"), **check_off))(b_in, d)
+
+for mode, b_in, ref, exp in (
+    ("flat", b_loc, ref_loc, 24), ("pytree", b_loc, ref_loc, 24), ("pytree", b_spr, ref_spr, 23)
+):
+    x, c, it, st = run(mode, b_in)
+    assert float(np.abs(np.array(x) - ref).max()) < 1e-10 and bool(np.all(c))
+    assert np.all(np.array(it) == exp) and np.all(np.array(st) == CONVERGED)
+for mode in ("flat", "pytree"):
+    x, c, it, st = run(mode, b_loc, max_steps=10)
+    assert bool(np.all(jnp.isfinite(x))) and not bool(np.any(c))
+    assert np.all(np.array(it) == 10) and np.all(np.array(st) == MAX_ITERATIONS)
+    for bad, exp in (("precond", PRECONDITIONER_BREAKDOWN), ("matvec", NONFINITE)):
+        x, c, _, st = run(mode, b_loc, bad=bad)
+        assert bool(np.all(jnp.isfinite(x))) and not bool(np.any(c)) and np.all(np.array(st) == exp)
+x, c, _, st = run("flat", b_loc, fixed_precond=True, bad="precond")
+assert bool(np.all(jnp.isfinite(x))) and not bool(np.any(c))
+assert np.all(np.array(st) == PRECONDITIONER_BREAKDOWN)
+print("SHARDED-LOCAL-OK")
+"""
+
+
+def test_gmres_four_device_local_source_and_rank0_failures():
+    env = dict(os.environ, XLA_FLAGS="--xla_force_host_platform_device_count=4")
+    env["JAX_PLATFORM_NAME"] = "cpu"
+    res = subprocess.run(
+        [sys.executable, "-c", _SHARDED_LOCAL_SOURCE_SCRIPT],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert res.returncode == 0, res.stderr[-2000:]
+    assert "SHARDED-LOCAL-OK" in res.stdout
