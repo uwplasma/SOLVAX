@@ -282,10 +282,6 @@ def test_example_run_lines_name_themselves() -> None:
 
 def test_documented_slab_shift_and_transpose() -> None:
     """Run the two placement examples together on the public shard_map API."""
-    import jax
-
-    if not hasattr(jax, "shard_map"):
-        pytest.skip("The example uses the public jax.shard_map API")
     placement, shift = _python_blocks(SHARDING_DOC.read_text())[-2:]
     namespace: dict = {}
     exec(placement + "\n" + shift, namespace)  # noqa: S102
