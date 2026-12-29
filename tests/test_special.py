@@ -228,3 +228,50 @@ def test_complex_parameter_is_refused():
     """Complex m is outside the stated domain of ellipk and ellipe."""
     with pytest.raises(TypeError, match="real"):
         sp.ellipk(0.5 + 0.1j)
+
+
+# Reference (x, G(x), G'(x), G''(x)) values from 50-digit mpmath (exact at x = 0).
+_CHANDRA_REF = (
+    (0.0, 0.0, 0.37612638903183754, 0.0),
+    (1e-6, 3.7612638903161185e-7, 0.3761263890311605, -1.3540550005130031e-6),
+    (0.25, 0.09058286259366698, 0.3353512286267784, -0.3141652907049413),
+    (0.79, 0.2071233254355814, 0.08015882043143747, -0.4943275186048467),
+    (0.8, 0.20790026226694165, 0.07523513059011482, -0.4903767649030447),
+    (0.81, 0.2086281630819468, 0.07035194918242634, -0.4862267995043651),
+    (1.0, 0.21379664776456008, -0.012485798108525463, -0.3776501030950183),
+    (2.5, 0.07953178699253386, -0.06144714536367438, 0.06371646697678679),
+    (10.0, 5.0e-3, -1.0e-3, 3.0e-4),
+    (29.9, 5.592778604266172e-4, -3.740989032953961e-5, 3.753500701960496e-6),
+    (30.0, 5.555555555555556e-4, -3.703703703703704e-5, 3.703703703703704e-6),
+    (30.1, 5.518702884074127e-4, -3.666912215331646e-5, 3.654729782722571e-6),
+    (1e3, 5.0e-7, -1.0e-9, 3.0e-12),
+    (1e6, 5.0e-13, -1.0e-18, 3.0e-24),
+)
+
+
+def test_chandrasekhar_values_derivatives_and_dtypes():
+    import solvax
+
+    xs = jnp.array([r[0] for r in _CHANDRA_REF], dtype=jnp.float64)
+    val_ref = np.array([r[1] for r in _CHANDRA_REF])
+    d1_ref = np.array([r[2] for r in _CHANDRA_REF])
+    d2_ref = np.array([r[3] for r in _CHANDRA_REF])
+
+    val = np.asarray(jax.jit(solvax.chandrasekhar)(xs))
+    d1 = np.asarray(jax.vmap(jax.grad(solvax.chandrasekhar))(xs))
+    d2 = np.asarray(jax.vmap(jax.grad(jax.grad(solvax.chandrasekhar)))(xs))
+    np.testing.assert_allclose(val, val_ref, rtol=1e-15, atol=1e-16)
+    np.testing.assert_allclose(d1, d1_ref, rtol=1e-14, atol=1e-15)
+    np.testing.assert_allclose(d2, d2_ref, rtol=1e-13, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(solvax.chandrasekhar(-xs)), -val, rtol=0.0, atol=0.0)
+
+    # Infinity, integer promotion, float32 precision, and complex rejection.
+    infs = jnp.array([-jnp.inf, jnp.inf], dtype=jnp.float64)
+    assert np.all(np.asarray(solvax.chandrasekhar(infs)) == 0.0)
+    assert np.all(np.asarray(jax.vmap(jax.grad(solvax.chandrasekhar))(infs)) == 0.0)
+    assert solvax.chandrasekhar(jnp.array(1, dtype=jnp.int32)).dtype == jnp.float64
+    val32 = solvax.chandrasekhar(xs.astype(jnp.float32))
+    assert val32.dtype == jnp.float32
+    np.testing.assert_allclose(np.asarray(val32), val_ref.astype(np.float32), rtol=1e-6, atol=1e-7)
+    with pytest.raises(TypeError, match="real"):
+        solvax.chandrasekhar(jnp.array(1.0 + 0.5j))
