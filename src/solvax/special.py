@@ -1,4 +1,4 @@
-"""Special functions: Carlson elliptic integrals, Bessel J0 and J1, plasma dispersion function.
+"""Special functions: Carlson elliptic, Bessel J0/J1, plasma dispersion, and Chandrasekhar.
 
 Every function is written in plain ``jax.numpy``, composes with ``jit``, ``vmap``
 and ``grad``, and keeps the input precision. Accuracy is stated in float64; in
@@ -347,3 +347,43 @@ def plasma_dispersion(zeta):
         :func:`faddeeva`.
     """
     return 1j * math.sqrt(math.pi) * faddeeva(zeta)
+
+
+# Maclaurin coefficients of G(x) / x = (2 / sqrt(pi)) sum_{k>=0} (-1)^k x^{2k} / (k! (2k + 3)),
+# highest power first, through k = 16 (truncation below 1e-17 for |x| <= 0.8).
+_CHANDRA_COEF = tuple(
+    2.0 / math.sqrt(math.pi) * ((-1) ** k) / (math.factorial(k) * (2 * k + 3))
+    for k in range(16, -1, -1)
+)
+
+
+def chandrasekhar(x):
+    """Chandrasekhar function ``G(x) = (erf(x) - (2 / sqrt(pi)) x exp(-x**2)) / (2 x**2)``.
+
+    Odd entire function of real ``x`` with ``G(0) = 0`` and ``G'(0) = 2 / (3 sqrt(pi))``.
+    Uses a 17-term Maclaurin series for ``|x| < 0.8``, the direct formula for
+    ``0.8 <= |x| <= 30``, and the asymptotic form ``sign(x) / (2 x**2)`` beyond ``|x| = 30``
+    so primal values and first and second derivatives remain finite across the real line.
+    Complex ``x`` raises ``TypeError``.
+
+    Args:
+        x: Real argument, scalar or array. Integers are promoted to the default float dtype.
+
+    Returns:
+        ``G(x)`` with the shape and floating dtype of ``x`` (0 at ``0`` and ``+/-inf``).
+    """
+    x = _inexact(x)
+    if jnp.iscomplexobj(x):
+        raise TypeError("chandrasekhar takes a real argument")
+    ax = jnp.abs(x)
+    small = ax < 0.8
+    huge = ax > 30.0
+    xs = jnp.where(small, x, 0.0)
+    xm = jnp.where(small | huge, 1.0, x)
+    xl = jnp.where(huge, x, 1.0)
+    series = xs * _horner(_CHANDRA_COEF, xs * xs)
+    mid = (
+        jax.scipy.special.erf(xm) - (2.0 / math.sqrt(math.pi)) * xm * jnp.exp(-xm * xm)
+    ) / (2.0 * xm * xm)
+    far = (0.5 * jnp.sign(xl) / xl) / xl
+    return jnp.where(small, series, jnp.where(huge, far, mid))

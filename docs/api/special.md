@@ -24,6 +24,7 @@ below the real axis it differs from the Cauchy integral by `2 i sqrt(pi) exp(-ze
 | `ellipk`, `ellipe` | `R_F(0, 1-m, 1)`, `K - m R_D(0, 1-m, 1)/3` | 6e-15 relative, m in [-100, 1 - 1e-12] | arithmetic-geometric mean |
 | `bessel_j0`, `bessel_j1` | Cephes rational forms (Moshier, BSD-3 via SciPy): in `x**2` up to 5, Hankel form with rational P, Q above | 3.3e-16 absolute, `abs(x) <= 60`, 1e6, 1e8, 1e15; 0 at `inf` | 40-digit mpmath |
 | `faddeeva` | Weideman (1994) N = 40 below `abs(z) = 8`, continued fraction above, reflection below the axis | 1e-13 relative in modulus, `abs(Re z), abs(Im z) <= 30` | SciPy `wofz`, mpmath |
+| `chandrasekhar` | 17-term Maclaurin series below `abs(x) = 0.8`, direct `erf` form up to 30, `sign(x) / (2 x**2)` above | 4e-16 relative across `[-1e6, 1e6]` | 50-digit mpmath |
 
 Derivatives are closed forms: `dK/dm = (K - R_D/3) / (2 (1 - m))`, `dE/dm = -R_D / 6`, `J0' = -J1`,
 `J1' = J0 - J1/x`, `w' = -2 z w + 2 i / sqrt(pi)`; second derivatives follow from the same rules. In float32

@@ -181,7 +181,7 @@ within an order of magnitude of the limit as unconfirmed.
 | `solvax.least_squares` | Matrix-free nonlinear least squares with implicit stationarity derivatives |
 | `solvax.ode` | Embedded explicit Runge-Kutta steps and a PI step-size controller |
 | `solvax.splines` | Cubic interpolating splines in Hermite form |
-| `solvax.special` | Carlson elliptic integrals, Bessel J0 and J1, the plasma dispersion function |
+| `solvax.special` | Carlson elliptic integrals, Bessel J0 and J1, plasma dispersion, and the Chandrasekhar function |
 | `solvax.fields` | Magnetic field of a volume current density by batched Biot-Savart sums |
 | `solvax.parallel` | Device placement for independent batches and coupled slab solves |
 
@@ -496,6 +496,7 @@ page, which gives the arguments, return values and result fields.
 | `ellipk` | Complete elliptic integral of the first kind K(m). |
 | `ellipe` | Complete elliptic integral of the second kind E(m). |
 | `faddeeva` | Faddeeva function w(z). |
+| `chandrasekhar` | Chandrasekhar function G(x) of real argument. |
 | `plasma_dispersion` | Plasma dispersion function Z(zeta). |
 
 ### [Fields](https://solvax.readthedocs.io/en/latest/api/fields.html)
