@@ -29,7 +29,7 @@ Differentiating that solve with respect to generated block parameters uses the
 exact-window adjoint: with W = min(K+w, N) retained rows, the source cotangent
 and every retained row cotangent are exact at any window, and the only
 approximation is the omission of rows j >= W (see
-``_block_thomas_selected_fn_state`` and ``_retained_row_cotangents``).
+``_block_thomas_selected_fn_state`` and ``_windowed_pullback``).
 
 When the whole solution is needed and the same matrix is solved many times, the
 factors themselves are what has to fit in memory. Reusable factors nominally
@@ -1998,40 +1998,63 @@ def _generated_transpose_block_fn(block_fn, params, n_blocks: int):
     return transposed_block_fn
 
 
-def _retained_row_cotangents(lam_win: jax.Array, x_win: jax.Array):
-    """Exact block cotangents of the retained rows ``j < W``.
+def _windowed_pullback(block_fn, n_blocks, keep_lowest, adjoint_window, residuals, ct, mask=None):
+    """Parameter and source cotangents from the factors the primal sweep kept.
 
-    With exact adjoint blocks ``lam_win`` (length ``W``) and exact primal
-    blocks ``x_win`` (length ``M = min(W+1, N)``), the implicit rule
-    ``bar A = -lambda x^T`` (JAX cotangent convention; see :func:`_adjoint_t`)
-    restricted to row ``j`` gives
+    The Schur complements of ``A^T`` are the transposes of those of ``A``, so
+    the leading adjoint blocks follow from the retained factors by transposed
+    solves, with no second elimination. With ``c`` the output cotangent reduced
+    by ``c_j -= L_{j+1}^T Delta_{j+1}^{-T} c_{j+1}`` over the ``K`` source rows,
 
-        bar L_j = -lam_j x_{j-1}^T,
-        bar D_j = -lam_j x_j^T,
-        bar U_j = -lam_j x_{j+1}^T,
+        lam_j = Delta_j^{-T} (c_j - U_{j-1}^T lam_{j-1}),
 
-    with ``x_{-1} = 0`` and, when ``W = N``, ``x_N = 0``. Trailing
-    right-hand-side axes are contracted. Because both windows hold exact blocks
-    of the full solutions, every returned row cotangent is exact -- no decay
-    assumption is used here.
+    and row ``j`` contributes ``-lam_j (x_{j-1}, x_j, x_{j+1})^T`` through the
+    generator's own VJP, which also supplies ``U_j`` for the next row. Every
+    retained row is exact. Only the rows ``j >= W`` are omitted. Transposes are
+    plain, not conjugated: that is JAX's cotangent convention for complex values.
+    ``mask`` weights the rows of the parameter cotangent and nothing else.
     """
-    w_rows = lam_win.shape[0]
-    lam2 = lam_win.reshape(w_rows, lam_win.shape[1], -1)
-    x2 = x_win.reshape(x_win.shape[0], x_win.shape[1], -1)
-    zero = jnp.zeros((1,) + lam2.shape[1:], x2.dtype)
+    params, rhs_low, x_window, lus, pivs, lowers = residuals
+    rows, _ = _window_lengths(n_blocks, keep_lowest, adjoint_window)
+    ct = ct.astype(jnp.result_type(ct, lus))
+    zero = jnp.zeros_like(ct[0])
 
-    x_at = x2[:w_rows]
-    x_below = jnp.concatenate([zero, x2[: w_rows - 1]], axis=0) if w_rows > 1 else zero
-    above = x2[1 : w_rows + 1]
-    if above.shape[0] < w_rows:  # W == N: no halo, x_N = 0
-        above = jnp.concatenate([above, zero], axis=0)
+    def reduce_source(c_next, inputs):
+        c_j, lu, piv, lower = inputs
+        c_j = c_j - _matmul(lower.T, _lu_solve_mixed((lu, piv), c_next, trans=1))
+        return c_j, c_j
 
-    def outer(a, b):
-        # Plain (not conjugated) outer product: see _adjoint_t for why JAX's
-        # cotangent convention must not re-conjugate here.
-        return -_einsum("jmr,jnr->jmn", a, b)
+    head = slice(1, keep_lowest)
+    _, reduced = jax.lax.scan(
+        reduce_source, ct[-1], (ct[:-1], lus[head], pivs[head], lowers[head]), reverse=True
+    )
+    source = jnp.zeros((rows,) + ct.shape[1:], ct.dtype)
+    source = source.at[:keep_lowest].set(jnp.concatenate([reduced, ct[-1:]]))
+    x_above = x_window[1 : rows + 1]
+    if x_above.shape[0] < rows:  # the window is the whole chain: x_N = 0
+        x_above = jnp.concatenate([x_above, jnp.zeros_like(x_window[:1])])
+    weights = jnp.ones(rows) if mask is None else mask
 
-    return outer(lam2, x_below), outer(lam2, x_at), outer(lam2, above)
+    def row(carry, inputs):
+        total, coupling, x_below = carry
+        j, c_j, lu, piv, x_j, x_next, weight = inputs
+        lam = _lu_solve_mixed((lu, piv), c_j - coupling, trans=1)
+        blocks, pullback = jax.vjp(lambda p: block_fn(p, j), params)
+        scaled = -weight.astype(lam.real.dtype) * lam.reshape(lam.shape[0], -1)
+        (contribution,) = pullback(tuple(
+            _project_cotangent(_matmul(scaled, x.reshape(x.shape[0], -1).T), block)
+            for x, block in zip((x_below, x_j, x_next), blocks, strict=True)
+        ))
+        total = jax.tree.map(jnp.add, total, contribution)
+        return (total, _matmul(blocks[2].T, lam).astype(ct.dtype), x_j), lam
+
+    (params_bar, _, _), lam = jax.lax.scan(
+        row,
+        (jax.tree.map(jnp.zeros_like, params), zero, jnp.zeros_like(x_window[0])),
+        (jnp.arange(rows, dtype=jnp.int32), source, lus[:rows], pivs[:rows],
+         x_window[:rows], x_above, weights),
+    )
+    return params_bar, _project_cotangent(lam[:keep_lowest], rhs_low)
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(0, 1, 3, 4))
@@ -2054,62 +2077,19 @@ def _truncated_fn_fwd(block_fn, n_blocks, params, keep_lowest, adjoint_window, r
     # once, retaining the exact primal window x_0..x_{M-1} (physical head plus
     # the one-block halo the reverse rule needs). Only x_0..x_{K-1} is returned.
     _, primal_window = _window_lengths(n_blocks, keep_lowest, adjoint_window)
-    x_window, _, _, _, _ = _block_thomas_selected_fn_state(
+    x_window, lus, pivs, _, lowers = _block_thomas_selected_fn_state(
         lambda j: block_fn(params, j),
         n_blocks,
         rhs_low,
         keep_lowest,
         primal_window,
     )
-    return x_window[:keep_lowest], (params, rhs_low, x_window)
+    return x_window[:keep_lowest], (params, rhs_low, x_window, lus, pivs, lowers[:keep_lowest])
 
 
 def _truncated_fn_bwd(block_fn, n_blocks, keep_lowest, adjoint_window, residuals, ct):
-    """Exact-window reverse rule.
-
-    Both the right-hand-side cotangent and every retained row cotangent are
-    *exact* at any window: the adjoint is obtained from a full-tail
-    selected-head solve of the conjugate-transposed generated chain, so its
-    retained blocks are exact blocks of the full adjoint, and they are paired
-    with the exact primal window saved by the forward rule. The only
-    approximation is the omission of the operator rows ``j >= W``; nothing
-    inside the window is approximated (contrast the leading-principal closure
-    kept for ablation in :func:`_leading_principal_params_bar`).
-    """
-    params, rhs_low, x_window = residuals
-    n, k = n_blocks, keep_lowest
-    retained_rows, _ = _window_lengths(n, k, adjoint_window)
-
-    # Exact adjoint window: full-tail selected-head solve of A^H with the
-    # output cotangent as its (K-supported) source, retaining W exact blocks.
-    transposed_block_fn = _generated_transpose_block_fn(block_fn, params, n)
-    lam_window, _, _, _, _ = _block_thomas_selected_fn_state(
-        transposed_block_fn, n, ct, k, retained_rows
-    )
-
-    # Exact source cotangent: bar b = P_K lambda, independent of the window.
-    rhs_bar = _project_cotangent(lam_window[:k], rhs_low)
-
-    # Exact retained-row cotangents, pulled back through the generator's own
-    # VJP at each index. Live state is O((W+1) m^2) plus the params cotangent,
-    # independent of n_blocks.
-    lower_bar, diag_bar, upper_bar = _retained_row_cotangents(lam_window, x_window)
-
-    def accumulate(carry, inputs):
-        j, l_bar, d_bar, u_bar = inputs
-        primal_blocks, pullback = jax.vjp(lambda p: block_fn(p, j), params)
-        projected = jax.tree.map(
-            _project_cotangent, (l_bar, d_bar, u_bar), primal_blocks
-        )
-        (contribution,) = pullback(projected)
-        return jax.tree.map(jnp.add, carry, contribution), None
-
-    zero = jax.tree.map(jnp.zeros_like, params)
-    indices = jnp.arange(retained_rows, dtype=jnp.int32)
-    params_bar, _ = jax.lax.scan(
-        accumulate, zero, (indices, lower_bar, diag_bar, upper_bar)
-    )
-    return params_bar, rhs_bar
+    """Exact-window reverse rule: see :func:`_windowed_pullback`."""
+    return _windowed_pullback(block_fn, n_blocks, keep_lowest, adjoint_window, residuals, ct)
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(0, 1, 3, 4))
@@ -2140,10 +2120,11 @@ def _truncated_fn_masked_fwd(
     block_fn, n_blocks, params, keep_lowest, adjoint_window, rhs_low, row_mask
 ):
     _, primal_window = _window_lengths(n_blocks, keep_lowest, adjoint_window)
-    x_window, _, _, _, _ = _block_thomas_selected_fn_state(
+    x_window, lus, pivs, _, lowers = _block_thomas_selected_fn_state(
         lambda k: block_fn(params, k), n_blocks, rhs_low, keep_lowest, primal_window
     )
-    return x_window[:keep_lowest], (params, rhs_low, x_window, row_mask)
+    kept = (params, rhs_low, x_window, lus, pivs, lowers[:keep_lowest])
+    return x_window[:keep_lowest], (kept, row_mask)
 
 
 def _truncated_fn_masked_bwd(
@@ -2157,35 +2138,9 @@ def _truncated_fn_masked_bwd(
     depend on the window and masking it would introduce an error the uniform
     path does not have.
     """
-    params, rhs_low, x_window, row_mask = residuals
-    n, k = n_blocks, keep_lowest
-    retained_rows, _ = _window_lengths(n, k, adjoint_window)
-
-    transposed_block_fn = _generated_transpose_block_fn(block_fn, params, n)
-    lam_window, _, _, _, _ = _block_thomas_selected_fn_state(
-        transposed_block_fn, n, ct, k, retained_rows
-    )
-    rhs_bar = _project_cotangent(lam_window[:k], rhs_low)
-
-    lower_bar, diag_bar, upper_bar = _retained_row_cotangents(lam_window, x_window)
-    weights = row_mask.astype(lower_bar.dtype).reshape((-1,) + (1,) * (lower_bar.ndim - 1))
-    lower_bar = lower_bar * weights
-    diag_bar = diag_bar * weights
-    upper_bar = upper_bar * weights
-
-    def accumulate(carry, inputs):
-        j, l_bar, d_bar, u_bar = inputs
-        primal_blocks, pullback = jax.vjp(lambda p: block_fn(p, j), params)
-        projected = jax.tree.map(
-            _project_cotangent, (l_bar, d_bar, u_bar), primal_blocks
-        )
-        (contribution,) = pullback(projected)
-        return jax.tree.map(jnp.add, carry, contribution), None
-
-    zero = jax.tree.map(jnp.zeros_like, params)
-    indices = jnp.arange(retained_rows, dtype=jnp.int32)
-    params_bar, _ = jax.lax.scan(
-        accumulate, zero, (indices, lower_bar, diag_bar, upper_bar)
+    kept, row_mask = residuals
+    params_bar, rhs_bar = _windowed_pullback(
+        block_fn, n_blocks, keep_lowest, adjoint_window, kept, ct, row_mask
     )
     # The mask selects an approximation; it is not a quantity the primal
     # depends on, so its cotangent is exactly zero.
@@ -2282,7 +2237,8 @@ def _truncated_fn_residual_fwd(
         rhs_low,
         residual_rhs_index,
     )
-    return (x_window[:keep_lowest], residual), (params, rhs_low, x_window)
+    kept = (params, rhs_low, x_window, lus, pivs, lowers[:keep_lowest])
+    return (x_window[:keep_lowest], residual), kept
 
 
 def _truncated_fn_residual_bwd(
@@ -2354,10 +2310,11 @@ def block_thomas_truncated_fn(
     at ``O(n_blocks m^2)``). Passing ``params`` (any pytree) switches
     ``block_fn`` to the explicit form ``(params, k) -> (L_k, D_k, U_k)`` and
     selects a structure-preserving custom VJP governed by ``adjoint_window``:
-    the right-hand-side gradient is an exactly generated truncated solve of
-    ``A^T`` (three block assemblies per index), and the ``params`` gradient
-    pulls the windowed band cotangents back through ``block_fn``'s own VJP at
-    each of the leading ``keep_lowest + adjoint_window`` indices. Forward and
+    the adjoint blocks come from the factors kept by the primal sweep, so
+    ``A^T`` is not eliminated again. The right-hand-side gradient is exact, and
+    the ``params`` gradient pulls the band cotangents back through
+    ``block_fn``'s own VJP at each of the leading
+    ``keep_lowest + adjoint_window`` indices. Forward and
     reverse then both run at memory independent of ``n_blocks``, the band
     arrays are never materialized in either direction.
 

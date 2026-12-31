@@ -455,10 +455,10 @@ x_low = sx.block_thomas_truncated_fn(
 )
 ```
 
-The custom VJP then generates the *transposed* rows on the fly for the exact
-right-hand-side gradient (three block assemblies per index) and pulls the
-windowed band cotangents back through `block_fn`'s own derivative at each of
-the leading $K+w$ indices, so `jax.grad` with respect to `params` runs at
+The Schur complements of $A^T$ are the transposes of those of $A$, so the custom
+VJP takes the exact adjoint blocks from the factors the primal sweep kept,
+without a second elimination. It pulls the band cotangents back through
+`block_fn`'s own derivative at each of the leading $K+w$ indices, so `jax.grad` with respect to `params` runs at
 $O((K+w)m^2)$ scratch, **no band arrays exist in either direction**, and the
 reverse-mode footprint is measured flat from $N=32$ to $N=1024$ in the test
 suite and the transport-inversion benchmark.

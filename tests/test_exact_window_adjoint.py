@@ -28,7 +28,6 @@ jax.config.update("jax_enable_x64", True)
 
 from solvax.direct import (  # noqa: E402
     _block_thomas_selected_fn_state,
-    _retained_row_cotangents,
     block_thomas_truncated_fn,
 )
 
@@ -185,42 +184,50 @@ def test_rhs_cotangent_is_exact_and_window_independent(complex_):
 # --------------------------------------------- exact retained-row cotangents -
 
 
-def test_retained_row_cotangents_match_full_state_outer_products():
+@pytest.mark.parametrize("w", [0, 3, 8])
+@pytest.mark.parametrize("complex_", [False, True])
+def test_retained_row_cotangents_match_full_state_outer_products(w, complex_):
     """Every retained row ``j < W`` is exact, including the halo row ``W-1``.
 
     The halo row is the most likely off-by-one: its upper-block cotangent needs
     the primal block ``x_W`` that lies beyond the returned head.
     """
-    n_blocks, keep, w = 10, 2, 3
-    block_fn, dense = _chain(n_blocks, seed=7)
+    n_blocks, keep = 10, 2
+    block_fn, dense = _chain(n_blocks, seed=7, complex_=complex_)
     params = jnp.asarray([0.09, 0.03])
     rng = np.random.default_rng(8)
     rhs = jnp.asarray(rng.standard_normal((keep, M_BLOCK)))
 
     retained = min(keep + w, n_blocks)
-    halo = min(retained + 1, n_blocks)
 
     a = dense(params)
     full_b = jnp.zeros((n_blocks * M_BLOCK,)).at[: keep * M_BLOCK].set(rhs.reshape(-1))
     x_full = jnp.linalg.solve(a, full_b).reshape(n_blocks, M_BLOCK)
     ct = 2.0 * x_full[:keep]
-    full_q = jnp.zeros((n_blocks * M_BLOCK,)).at[: keep * M_BLOCK].set(ct.reshape(-1))
+    full_q = jnp.zeros((n_blocks * M_BLOCK,), ct.dtype).at[: keep * M_BLOCK].set(ct.reshape(-1))
     lam_full = jnp.linalg.solve(a.T, full_q).reshape(n_blocks, M_BLOCK)
 
-    lower_bar, diag_bar, upper_bar = _retained_row_cotangents(
-        lam_full[:retained], x_full[:halo]
+    # The bands themselves as parameters: their cotangents are the row cotangents.
+    bands = jax.vmap(lambda j: block_fn(params, j))(jnp.arange(n_blocks))
+    _, pullback = jax.vjp(
+        lambda q: block_thomas_truncated_fn(
+            lambda q, j: jax.tree.map(lambda band: band[j], q),
+            n_blocks, rhs.astype(a.dtype), keep, params=q, adjoint_window=w,
+        ),
+        bands,
     )
+    ((lower_bar, diag_bar, upper_bar),) = pullback(ct)
     for j in range(retained):
         below = x_full[j - 1] if j >= 1 else jnp.zeros((M_BLOCK,))
         above = x_full[j + 1] if j + 1 < n_blocks else jnp.zeros((M_BLOCK,))
         np.testing.assert_allclose(
-            np.asarray(lower_bar[j]), -np.outer(lam_full[j], below), atol=1e-10
+            np.asarray(lower_bar[j]), -np.outer(lam_full[j], below), rtol=0, atol=1e-14
         )
         np.testing.assert_allclose(
-            np.asarray(diag_bar[j]), -np.outer(lam_full[j], x_full[j]), atol=1e-10
+            np.asarray(diag_bar[j]), -np.outer(lam_full[j], x_full[j]), rtol=0, atol=1e-14
         )
         np.testing.assert_allclose(
-            np.asarray(upper_bar[j]), -np.outer(lam_full[j], above), atol=1e-10
+            np.asarray(upper_bar[j]), -np.outer(lam_full[j], above), rtol=0, atol=1e-14
         )
 
 
