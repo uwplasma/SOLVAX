@@ -45,6 +45,17 @@ import jax
 import jax.numpy as jnp
 import solvax as sx
 
+jax.config.update("jax_enable_x64", True)
+
+# A small test problem: 8 blocks of size 3
+eye = jnp.tile(jnp.eye(3), (8, 1, 1))
+lower, diag, upper = -eye, 4.0 * eye, -eye
+rhs = b = jnp.ones((8, 3))
+rhs2, x0 = 2.0 * rhs, jnp.zeros((8, 3))
+matvec = lambda x: 4.0 * x - jnp.roll(x, 1, 0) - jnp.roll(x, -1, 0)
+preconditioner = approx_inverse = lambda r: r / 4.0
+residual_fn = lambda x: matvec(x) + x**3 - rhs
+
 # Block-tridiagonal system L_k x_{k-1} + D_k x_k + U_k x_{k+1} = b_k
 x = sx.block_thomas(lower, diag, upper, rhs)
 factors = sx.block_thomas_factor(lower, diag, upper)   # reuse across right-hand sides
