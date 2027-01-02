@@ -268,7 +268,7 @@ class EigenpairResult(NamedTuple):
         converged: ``max(residuals) <= tol``, ``hermitian_defect <= tol``, and either
             ``excluded_residual <= tol`` or the gap is resolved: the error bounds
             ``e = ||r||_{G^-1}`` of the excluded pair and of the farthest-erring selected one sum
-            to at most ``gap / 2``. False if anything is not finite.
+            to at most ``gap / 2``. False if a residual is not finite.
         gap: ``|lam - target|`` of the nearest excluded Ritz value minus that of the
             farthest selected one. When ``converged`` it is known to within ``gap / 2``, but it
             only sees the subspace: an
@@ -464,6 +464,7 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit, start=N
         ``|mu|`` (``lam = sigma + 1 / mu``). Rayleigh-Ritz on ``F`` itself is indefinite near the
         target: a mixture of eigenvectors on both sides of it is a ghost pair with ``theta`` near
         the target and a large residual, which outranks, and then never leaves, the iteration.
+        A ``Y`` as wide as the problem has no ghost pairs; ``F`` is used if it should round less.
         """
         basis, images = [jnp.linalg.qr(Y)[0]], []
         for j in range(blocks):
@@ -477,7 +478,20 @@ def _subspace_iteration(F, G, target, count, tol, max_iter, dense_limit, start=N
         V, SV = jnp.concatenate(basis, 1), jnp.concatenate(images, 1)
         GV = apply(G, V)
         mu, C = _ritz(adjoint(GV) @ SV, adjoint(GV) @ V)
-        C = C[:, jnp.argsort(-jnp.abs(mu))[:width]]
+        order = jnp.argsort(-jnp.abs(mu))
+        C = C[:, order[:width]]
+        if width == size:
+            # Estimated rounding of a wanted value: ``eps max|mu| / mu**2`` with ``S`` and
+            # ``eps ||F|| / ||G||`` with ``F``. Take the smaller, and ``F`` if the solve failed.
+            far = jnp.abs(mu[order[count - 1]])
+            use_s = jnp.isfinite(mu).all() & (jnp.abs(mu[order[0]]) / far * nG <= nF * far)
+            if size > dense_limit:
+                use_s &= ~fallback
+            C, SV = jax.lax.cond(  # without ``S``, its images do not start the next sweep either
+                use_s,
+                lambda: (C, SV),
+                lambda: (_ritz(adjoint(V) @ apply(F, V), adjoint(GV) @ V)[1], V),
+            )
         X, GX = V @ C, GV @ C
         FX = apply(F, X)
         theta = jnp.real(jnp.sum(jnp.conj(X) * FX, 0))  # Rayleigh quotients, X^H G X = I
@@ -597,17 +611,19 @@ def generalized_eigenpairs(
     factoring ``F - sigma G`` with :func:`block_thomas_factor`. Each sweep applies the shift-invert
     operator ``S = (F - sigma G)^-1 G`` six times (a block Krylov space; fewer if it would exceed
     ``n_blocks m``) and extracts the pairs by Rayleigh-Ritz for ``S``, ranked by ``|mu|``, so that
-    Ritz ghosts between eigenvalues on either side of ``target`` cannot be selected. ``sigma`` is
-    ``target`` moved by ``sqrt(eps) (||F|| + |target| ||G||) / ||G||``, so that a target equal to an
-    eigenvalue does not give a singular factor. A probe solve checks every factorization (see
-    ``_shifted_solver``); its backward error is ``probe_residual``, and ``fallback`` is True
-    when it is above ``max(tol, eps**0.75)``. A dense pivoted LU then takes over, for the solve and
-    for the derivative solves (whose probes use ``eps**0.75``), only if
-    ``n_blocks * m <= dense_limit``, which is 0 by default: without it a breakdown gives large or
-    non-finite residuals and ``converged=False``. Under ``vmap`` a ``cond`` runs both branches, so
-    a nonzero ``dense_limit`` pays for the dense factorization on every call there. ``count`` and
-    ``dense_limit`` are static; everything else may be traced, so changing ``max_iter`` does not
-    compile again.
+    Ritz ghosts between eigenvalues on either side of ``target`` cannot be selected. If ``n_blocks m
+    <= 2 count + 8`` the basis spans the whole space, and the pairs come from ``F`` and ``G``
+    directly when that is estimated to round less, or when the shifted solve failed without a dense
+    one. ``sigma`` is ``target`` moved by ``sqrt(eps) (||F|| + |target| ||G||) / ||G||``, so that a
+    target equal to an eigenvalue does not give a singular factor. A probe solve checks every
+    factorization (see ``_shifted_solver``); its backward error is ``probe_residual``, and
+    ``fallback`` is True when it is above ``max(tol, eps**0.75)``. A dense pivoted LU then takes
+    over, for the solve and for the derivative solves (whose probes use ``eps**0.75``), only if
+    ``n_blocks * m <= dense_limit``, which is 0 by default: without it a breakdown in a larger
+    problem gives large or non-finite residuals and ``converged=False``. Under ``vmap`` a ``cond``
+    runs both branches, so a nonzero ``dense_limit`` pays for the dense factorization on every call
+    there. ``count`` and ``dense_limit`` are static; everything else may be traced, so changing
+    ``max_iter`` does not compile again.
 
     Derivatives are implicit, so the iteration is not differentiated, and are valid only when
     ``converged`` is True. They support ``jax.jvp``, ``jax.grad`` and ``jax.jacfwd/jacrev``.

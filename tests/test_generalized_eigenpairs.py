@@ -619,10 +619,62 @@ def test_shift_next_to_an_eigenvalue_with_pivot_growth_takes_the_dense_path():
     t = (1 - 1e-10 - 4 * root) / (1 + root)  # sigma = t + sqrt(eps) (||F|| + |t|) = 1 - 1e-10
     values = sla.eigh(*_dense_pencil(F, G), eigvals_only=True)
     assert np.isclose(_nearest(values, t, 2)[1], 1.0, rtol=0, atol=1e-15)
-    r = sx.generalized_eigenpairs(F, G, t, 2, dense_limit=n)
-    assert bool(r.fallback) and bool(r.converged)
-    np.testing.assert_allclose(r.values, _nearest(values, t, 2), rtol=0, atol=1e-14)
-    assert bool(sx.generalized_eigenpairs(F, G, t, 2).fallback)  # reported without a dense path
+    for limit in (n, 0):  # the probe failure is reported with and without a dense path
+        r = sx.generalized_eigenpairs(F, G, t, 2, dense_limit=limit)
+        assert bool(r.fallback) and bool(r.converged) and float(r.residuals.max()) < 1e-14
+        np.testing.assert_allclose(r.values, _nearest(values, t, 2), rtol=0, atol=1e-14)
+
+    def projector(s):
+        Fs = (None, F[1].at[1, 0, 0].add(s), F[2])
+        Y = sx.generalized_eigenpairs(Fs, G, t, 2, dense_limit=n).vectors.reshape(n, 2)
+        return Y @ Y.T
+
+    lam, W = sla.eigh(_dense_pencil(F, G)[0])
+    inside = np.isin(lam, _nearest(lam, t, 2))
+    weight = (inside[:, None] * 1.0 - inside) / np.where(
+        inside[:, None] == inside, 1, lam[:, None] - lam
+    )
+    P, dP = jax.jvp(projector, (0.0,), (1.0,))
+    np.testing.assert_allclose(P, W[:, inside] @ W[:, inside].T, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(dP, W @ (weight * np.outer(W[1], W[1])) @ W.T, rtol=0, atol=1e-11)
+
+
+@pytest.mark.parametrize("cplx", [False, True])
+def test_basis_of_the_whole_space_matches_dense_reference(cplx):
+    """``n_blocks m = 12 <= 2 count + 8``, with ``G`` not the identity."""
+    rng = np.random.default_rng(7)
+    F, G = _band(rng, 4, 3, cplx), _band(rng, 4, 3, cplx, 12)
+    Fd, Gd = _dense_pencil(F, G)
+    r = sx.generalized_eigenpairs(F, G, TARGET, COUNT)
+    Y = np.asarray(r.vectors).reshape(-1, COUNT)
+    assert bool(r.converged) and int(r.iterations) == 0
+    np.testing.assert_allclose(
+        r.values, _nearest(sla.eigh(Fd, Gd, eigvals_only=True), TARGET, COUNT), rtol=0, atol=1e-13
+    )
+    np.testing.assert_allclose(Fd @ Y, Gd @ Y * np.asarray(r.values), rtol=0, atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    "failed, limit, atol", [(False, 0, 1e-12), (True, 4, 1e-12), (True, 0, 1e-7)]
+)
+def test_small_problem_with_a_large_unwanted_eigenvalue(failed, limit, atol):
+    """``F`` alone can lose ``eps ||F|| / 255`` in the vectors of the last case, where 255 is the
+    distance to the other eigenvalues. With ``failed`` the shift is exactly 128, a zero pivot of
+    block Thomas in an invertible matrix."""
+    diag, upper = [1e10, 1, 2, 3], [0.0] * 4
+    if failed:
+        diag, upper = [2.0**33, 2, 128, 128], [0, 0, 129.0, 0]
+    F = (None, jnp.asarray(diag).reshape(4, 1, 1), jnp.asarray(upper).reshape(4, 1, 1))
+    G = (None, jnp.ones((4, 1, 1)), jnp.zeros((4, 1, 1)))
+    w = np.array([0, 0, 1, -1]) / np.sqrt(2) if failed else np.eye(4)[2]
+    exact = np.diag([0.0, 1, 0, 0]) + np.outer(w, w)
+    for more in ({}, {"tol": 0.0, "max_iter": 3}):  # further sweeps keep the accuracy
+        r = sx.generalized_eigenpairs(F, G, 0.0, 2, dense_limit=limit, **more)
+        Y = np.asarray(r.vectors).reshape(4, 2)
+        assert bool(r.fallback) == failed
+        assert bool(r.converged) or int(r.iterations) == more.get("max_iter")
+        np.testing.assert_allclose(r.values, [-1, 2] if failed else [1, 2], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(Y @ Y.T, exact, rtol=0, atol=atol)
 
 
 def test_complex_target_selects_the_eigenvalues_nearest_it(pencil):
