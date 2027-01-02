@@ -42,6 +42,19 @@ def test_sparse_operator_matrix_preserves_shape_and_drops_small_entries() -> Non
     np.testing.assert_allclose(matrix.toarray(), expected)
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.complex128, np.int32])
+def test_sparse_operator_matrix_keeps_rows_and_columns_at_zero_tolerance(dtype) -> None:
+    expected = np.array([[2, 0, 1], [0, 0, 3], [4, 5, 0]], dtype=dtype)
+    dense = jnp.asarray(expected)
+
+    matrix = sparse_operator_matrix(
+        lambda state: dense @ state, jnp.ones(3, dtype=dtype), batch_size=2
+    )
+
+    assert matrix.format == "csr" and matrix.nnz == 5
+    np.testing.assert_array_equal(matrix.toarray(), expected)
+
+
 def test_sparse_shift_invert_reuses_one_factorization_for_adjoint() -> None:
     matrix = sparse.csr_matrix(_matrix())
     shift = 0.4 + 0.2j

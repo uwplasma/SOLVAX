@@ -79,12 +79,19 @@ def sparse_operator_matrix(
     chunks = []
     for start in range(0, size, batch_size):
         indices = jnp.arange(start, min(start + batch_size, size))
-        block = np.asarray(
-            columns(jax.nn.one_hot(indices, size, dtype=prototype.dtype))
-        ).T.copy()
-        block[np.abs(block) <= drop_tolerance] = 0.0
-        chunks.append(sparse.csr_matrix(block))
-    return sparse.hstack(chunks, format="csr")
+        block = np.asarray(columns(jax.nn.one_hot(indices, size, dtype=prototype.dtype)))
+        # Retain absolute-value thresholding for signed integers, where the
+        # minimum representable value can wrap in abs().
+        if drop_tolerance != 0.0 or block.dtype.kind == "i":
+            block = block.copy()
+            block[np.abs(block) <= drop_tolerance] = 0.0
+        # Each sampled column is already contiguous. Sparsify in that
+        # orientation, then transpose the sparse block to its column layout.
+        chunks.append(sparse.csr_matrix(block).T)
+    # Keep SciPy's original CSR handling when there are no sampled columns.
+    stacked = sparse.hstack(chunks, format="csc" if chunks else "csr")
+    del chunks
+    return stacked.tocsr()
 
 
 def sparse_eigenpairs(
