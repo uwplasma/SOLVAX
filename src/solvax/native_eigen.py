@@ -76,15 +76,21 @@ def sparse_operator_matrix(
         return jnp.reshape(apply(jnp.reshape(vector, shape)), (size,))
 
     columns = jax.jit(jax.vmap(column))
-    chunks = []
+    data, rows, counts = [], [], [np.zeros(1, dtype=int)]
     for start in range(0, size, batch_size):
         indices = jnp.arange(start, min(start + batch_size, size))
-        block = np.asarray(
-            columns(jax.nn.one_hot(indices, size, dtype=prototype.dtype))
-        ).T.copy()
-        block[np.abs(block) <= drop_tolerance] = 0.0
-        chunks.append(sparse.csr_matrix(block))
-    return sparse.hstack(chunks, format="csr")
+        block = np.asarray(columns(jax.nn.one_hot(indices, size, dtype=prototype.dtype)))
+        # Each row of ``block`` is a column of the matrix. ``not <=`` keeps NaN.
+        kept = np.flatnonzero((block != 0) & ~(np.abs(block) <= drop_tolerance))
+        data.append(block.ravel()[kept])
+        rows.append((kept % size).astype(np.int32 if size < 2**31 else np.int64))
+        counts.append(np.bincount(kept // size, minlength=len(block)))
+    if not data:  # no columns: SciPy's own error
+        return sparse.hstack(data, format="csr")
+    sparse.csr_matrix(block[:1, :1])  # SciPy's own error for a type it does not support
+    parts = np.concatenate(data), np.concatenate(rows), np.cumsum(np.concatenate(counts))
+    del data, rows, block, kept  # before the conversion allocates a second matrix
+    return sparse.csc_matrix(parts, shape=(size, size)).tocsr()
 
 
 def sparse_eigenpairs(
