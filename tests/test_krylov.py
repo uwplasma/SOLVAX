@@ -168,6 +168,37 @@ def test_gmres_accepts_custom_inner_product():
 
 
 @pytest.mark.parametrize("fixed_work", [False, True])
+def test_pytree_gmres_correction_ignores_unused_overflowing_basis_vector(fixed_work):
+    @jax.jit
+    def solve(rhs, scale, coupling):
+        def matvec(value):
+            vector, field = value
+            return vector, field + coupling * vector.reshape(field.shape)
+
+        def inner_product(left, right):
+            def scale_field(field):
+                return (field * scale) * scale
+
+            return jnp.vdot(left[0], right[0]) + jnp.vdot(
+                scale_field(left[1]), scale_field(right[1])
+            )
+
+        return gmres(
+            matvec, rhs, inner_product=inner_product, restart=3, max_steps=3,
+            rtol=0.0, atol=0.0, fixed_work=fixed_work,
+        )
+
+    dtype = jnp.float32
+    rhs = (jnp.ones(1, dtype), jnp.zeros((1, 1), dtype))
+    result = solve(rhs, jnp.asarray(2.0**-64, dtype), jnp.asarray(2.0**96, dtype))
+    assert int(result.status) == BREAKDOWN
+    assert int(result.iterations) == 1
+    assert float(result.residual_norm) == 2.0**-32
+    for solution, expected in zip(result.x, rhs, strict=True):
+        np.testing.assert_array_equal(solution, expected)
+
+
+@pytest.mark.parametrize("fixed_work", [False, True])
 @pytest.mark.parametrize("case", [
     "real", "complex", "float32", "identity", "two_eigenvalues", "zero_rhs"])
 @pytest.mark.parametrize("restart", [1, 2, 6, 12])
@@ -458,6 +489,37 @@ def test_harmonic_recycle_pair_stays_consistent():
     # Rayleigh quotients sit decades below the clustered bulk.
     quotients = np.diag(np.asarray(u.T @ dense @ u)) / np.diag(np.asarray(u.T @ u))
     assert np.max(np.abs(quotients)) < 0.1
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.complex128])
+def test_harmonic_recycling_without_preconditioner_matches_stored_basis(dtype):
+    """Without a preconditioner the pencil uses the Arnoldi basis. A cycle that
+    stops early leaves a nonzero unused vector in it, which must not enter. The
+    scale makes its eigenvalue, one, larger than all others, so that a pencil
+    that keeps the vector selects it."""
+    dense, rhs = outlying_eigenvalue_system(n=120, seed=3)
+    dense, rhs = dense.astype(dtype), rhs.astype(dtype)
+    if jnp.issubdtype(dtype, jnp.complexfloating):
+        dense = dense + 0.1j * jnp.eye(120)
+        rhs = rhs * (1.0 + 0.5j)
+    dense = 1e4 * dense
+
+    def solve(precond):
+        return gcrot(
+            lambda v: dense @ v, rhs, precond=precond, m=12, k=4, rtol=1e-6,
+            recycle_strategy="harmonic",
+        )
+
+    single, stored = solve(None), solve(lambda v: v)
+    assert single.converged and stored.converged
+    assert int(single.iterations) == int(stored.iterations)
+    assert int(single.iterations) % 12 != 0  # the last cycle stopped early
+    np.testing.assert_allclose(single.x, stored.x, rtol=1e-9)
+    c, u = single.recycle
+    np.testing.assert_allclose(dense @ u, c, atol=1e-8)
+    np.testing.assert_allclose(c.conj().T @ c, np.eye(4), atol=1e-10)
+    c_stored = stored.recycle[0]
+    np.testing.assert_allclose(c @ c.conj().T, c_stored @ c_stored.conj().T, atol=1e-8)
 
 
 def test_harmonic_recycling_warm_starts_across_a_sequence():

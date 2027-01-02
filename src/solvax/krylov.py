@@ -659,11 +659,13 @@ def _fgmres_cycle(
     if store_z:
         dx = y_safe @ Z - U @ (B @ y_safe)
     else:
-        dx = lax.cond(
-            j_f > 0,
-            lambda: _gmres_precondition(precond, y_safe @ V[:m]) - U @ (B @ y_safe),
-            lambda: jnp.zeros_like(r0),
-        )
+        def correction():
+            raw = _gmres_precondition(precond, y_safe @ V[:m])
+            # Skip the empty recycle product inside a mapped conditional.
+            # Its varying-axis annotation can conflict with checked shard_map.
+            return raw - U @ (B @ y_safe) if k else raw
+
+        dx = lax.cond(j_f > 0, correction, lambda: jnp.zeros_like(r0))
     adx = (H @ y_safe) @ V
     return dx, adx, j_f, res_est, (V, Z, H, B), cycle_status, y_ok
 
@@ -767,6 +769,8 @@ def _harmonic_recycle(
     dtype = H.dtype
     used = jnp.arange(m) < j_f
     active = jnp.concatenate([jnp.ones((k,), bool), used])
+    identity_basis = Z.shape[0] == 0
+    source_basis = V[:m] if identity_basis else Z
 
     # Gbar = [[I_k, B], [0, Hbar]], with the unused Hessenberg columns padded
     # to the identity so the pencil keeps full column rank.
@@ -778,10 +782,17 @@ def _harmonic_recycle(
     gbar = jnp.concatenate([top, bottom], axis=0)
 
     # Y^H W, the only quantity that needs the long vectors (four products).
+    c_z = _adjoint(C) @ source_basis.T
+    v_z = jnp.conj(V) @ source_basis.T
+    if identity_basis:
+        # The last Arnoldi vector can still be nonzero after early exit. Mask
+        # its projected column as the stored Z would, without copying V.
+        c_z = jnp.where(used, c_z, 0)
+        v_z = jnp.where(used, v_z, 0)
     yw = jnp.concatenate(
         [
-            jnp.concatenate([_adjoint(C) @ U, _adjoint(C) @ Z.T], axis=1),
-            jnp.concatenate([jnp.conj(V) @ U, jnp.conj(V) @ Z.T], axis=1),
+            jnp.concatenate([_adjoint(C) @ U, c_z], axis=1),
+            jnp.concatenate([jnp.conj(V) @ U, v_z], axis=1),
         ],
         axis=0,
     )
@@ -797,7 +808,7 @@ def _harmonic_recycle(
         basis = left[:, :k].astype(dtype)
     basis = jnp.where(active[:, None], basis, 0.0)
 
-    u_new = U @ basis[:k] + Z.T @ basis[k:]
+    u_new = U @ basis[:k] + source_basis.T @ basis[k:]
     image = gbar @ basis
     c_new = C @ image[:k] + V.T @ image[k:]
     return _orthonormalize_recycle(c_new, u_new, threshold)
@@ -845,6 +856,11 @@ def _restarted(
     dtype = b.dtype
     eps = jnp.finfo(dtype).eps
     k = C.shape[1]
+    # The identity leaves the Arnoldi basis unchanged, including for harmonic
+    # recycling. A nontrivial preconditioner needs Z in the harmonic pencil.
+    store_z = precond is not _identity and (
+        not fixed_precond or (k > 0 and recycling == "harmonic")
+    )
     r0 = b if zero_initial else b - _gmres_matvec(matvec, x0)
     res0 = _array_norm(r0, axis_name)
     status0 = _initial_status(res0, tol)
@@ -865,7 +881,7 @@ def _restarted(
 
         dx, adx, k_done, _, factorization, cycle_status, y_ok = _fgmres_cycle(
             matvec, precond, r_base, beta, tol, m, C, U, fixed_work=fixed_work,
-            store_z=not fixed_precond or (k > 0 and recycling == "harmonic"),
+            store_z=store_z,
             axis_name=axis_name, step_limit=step_limit,
         )
         x_cand = x_base + dx
@@ -942,7 +958,8 @@ def _pytree_fgmres_cycle(
     limit = jnp.asarray(restart if step_limit is None else step_limit, dtype=jnp.int32)
     breakdown_scale = jnp.asarray(4.0, real_dtype) * jnp.finfo(real_dtype).eps
     basis = _tree_basis(residual, restart + 1)
-    preconditioned = _tree_basis(residual, restart)
+    store_z = precond is not _identity
+    preconditioned = _tree_basis(residual, restart) if store_z else None
     beta_safe = jnp.where(beta > 0, beta, 1.0)
     basis = _tree_basis_set(
         basis, jnp.int32(0), jax.tree.map(lambda x: x / beta_safe, residual)
@@ -997,9 +1014,10 @@ def _pytree_fgmres_cycle(
             applied,
         )
         basis = _tree_basis_set(basis, index + 1, next_vector)
-        z_basis = _tree_basis_set(
-            z_basis, index, jax.tree.map(lambda x: jnp.where(accept_step, x, 0.0), z)
-        )
+        if store_z:
+            z_basis = _tree_basis_set(
+                z_basis, index, jax.tree.map(lambda x: jnp.where(accept_step, x, 0.0), z)
+            )
         triangular = triangular.at[:, index].set(jnp.where(accept_step, column[:restart], 0.0))
         cosines = cosines.at[index].set(cosine)
         sines = sines.at[index].set(sine)
@@ -1056,7 +1074,14 @@ def _pytree_fgmres_cycle(
         triangular, jnp.where(used, rhs[:restart], 0.0), lower=False
     )
     y_ok = jnp.all(jnp.isfinite(coefficients))
-    correction = _tree_basis_sum(jnp.where(y_ok, coefficients, 0.0), z_basis)
+    safe_coefficients = jnp.where(y_ok, coefficients, 0.0)
+    if store_z:
+        correction = _tree_basis_sum(safe_coefficients, z_basis)
+    else:
+        # Only accepted vectors belong in the correction. The next normalized
+        # vector can overflow when the inner product weights a component lightly.
+        basis = _tree_basis_set(basis, used_count, jax.tree.map(jnp.zeros_like, residual))
+        correction = _tree_basis_sum(safe_coefficients, jax.tree.map(lambda v: v[:restart], basis))
     return correction, used_count, cycle_status, y_ok
 
 
@@ -1165,7 +1190,7 @@ def _gmres_impl(
         precond: right preconditioner ``v -> M^{-1} v`` (defaults to the
             identity). May be flexible, i.e. nonlinear or changing between
             inner steps. The update uses the stored preconditioned
-            vectors.
+            vectors. Without a preconditioner only ``V`` is stored.
         inner_product: optional ``(left, right) -> scalar`` product used for
             PyTree Arnoldi projections and norms. Defaults to the Euclidean
             product. Supplying it also selects the PyTree path for array inputs.
@@ -1322,7 +1347,8 @@ def _gcrot_impl(
         fixed_precond: declare ``precond`` a fixed linear map. The cycle
             then keeps only the ``V`` basis and applies ``M^{-1}`` once more
             per cycle to form the update, halving the basis memory (``"harmonic"``
-            still keeps ``Z`` for its eigenproblem); the
+            still keeps ``Z`` for its eigenproblem when there is a
+            preconditioner); the
             iterates match the flexible ones to roundoff. Leave ``False``
             for a flexible (nonlinear or varying) preconditioner, and for a
             nearly singular one: forming ``M^{-1}(V y)`` amplifies roundoff
